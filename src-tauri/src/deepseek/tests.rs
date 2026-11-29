@@ -1,5 +1,6 @@
 use super::calls::*;
 use super::config::*;
+use super::lang::*;
 use super::pipeline::*;
 use super::transport::*;
 use crate::db;
@@ -1318,5 +1319,297 @@ async fn test_build_client_failure_writes_db_log() {
         translate_retry_count(&conn, id),
         0,
         "建 client 阶段失败不应递增 retry 计数（与发请求后的失败区分）"
+    );
+}
+
+// ── 本地判语（字符集占比）────────────────────────────
+
+/// 足够长的中文正文（≥ MIN_LETTERS 个汉字），用来说明“主体是中文”。
+fn zh_body() -> String {
+    "本次更新修复了导出失败的问题，并优化了长列表滚动性能。同时调整了设置页布局，新增快捷键提示，改进了日志轮转策略，减少了空闲时的内存占用。".to_string()
+}
+
+/// 足够长的英文正文（≥ MIN_LETTERS 个拉丁字母）。
+fn en_body() -> String {
+    "This release fixes the export failure on Windows and improves scrolling performance for long lists. It also reworks the settings layout, adds keyboard shortcut hints, and tweaks log rotation.".to_string()
+}
+
+#[test]
+fn test_local_judge_pure_english_vs_chinese_target() {
+    assert_eq!(judge(&en_body(), "中文"), LocalVerdict::Different);
+    assert_eq!(judge(&en_body(), "English"), LocalVerdict::SameAsTarget);
+}
+
+#[test]
+fn test_local_judge_pure_chinese_vs_chinese_target() {
+    assert_eq!(judge(&zh_body(), "中文"), LocalVerdict::SameAsTarget);
+    assert_eq!(judge(&zh_body(), "English"), LocalVerdict::Different);
+}
+
+/// 代码块与 URL 必须先剔除：中文 release note 里夹的大段英文代码/链接
+/// 是拉丁字母的最大来源，不剔会把中文动态判成混合文本。
+#[test]
+fn test_local_judge_strips_code_blocks_and_urls() {
+    let text = format!(
+        "{}\n\n```rust\nfn main() {{ let handle = std::thread::spawn(move || {{ run_worker() }}); }}\n```\n\n\
+         详情见 https://github.com/o/r/blob/main/docs/getting-started-with-the-new-exporter.md\n\n\
+         行内 `SomeVeryLongIdentifierNameForTesting` 也已剔除。\n",
+        zh_body()
+    );
+    assert_eq!(judge(&text, "中文"), LocalVerdict::SameAsTarget);
+}
+
+/// 假名 / 谚文一律回落 LLM：日文常夹大量汉字，按占比硬判会算成中文，
+/// 误判成「已是目标语言」会把日文原文当译文静默写库。
+#[test]
+fn test_local_judge_japanese_and_korean_fall_back() {
+    let ja = "このリリースでは、エクスポートの失敗を修正し、長いリストのスクロール性能を改善しました。設定画面のレイアウトも刷新し、キーボードショートカットのヒントを追加しています。";
+    assert_eq!(judge(ja, "中文"), LocalVerdict::Unknown);
+    assert_eq!(judge(ja, "English"), LocalVerdict::Unknown);
+    let ko = "이번 릴리스에서는 내보내기 실패를 수정하고 긴 목록의 스크롤 성능을 개선했습니다. 설정 화면 레이아웃도 새로 정리했습니다.";
+    assert_eq!(judge(ko, "中文"), LocalVerdict::Unknown);
+}
+
+/// 短正文判不准（"Fixed a bug" 这类），必须回落 LLM。
+#[test]
+fn test_local_judge_short_text_falls_back() {
+    assert_eq!(judge("Fixed a bug", "中文"), LocalVerdict::Unknown);
+    assert_eq!(judge("修复了问题", "中文"), LocalVerdict::Unknown);
+}
+
+/// 带变音符的拉丁文更可能是法/德/西语：目标语言是 English 时不能当作“已是英文”，
+/// 但目标语言是中文时可以确定“不是中文”而直接进翻译。
+#[test]
+fn test_local_judge_accented_latin_is_not_english() {
+    let fr = "Cette version corrige l'échec de l'exportation sous Windows et améliore les performances de défilement des listes longues. La mise en page des paramètres a également été retravaillée, et les raccourcis clavier sont désormais documentés.";
+    assert_eq!(judge(fr, "English"), LocalVerdict::Unknown);
+    assert_eq!(judge(fr, "中文"), LocalVerdict::Different);
+}
+
+/// 未知目标语言不做任何假设（`read_translate_config` 目前只会给中/英，
+/// 但判语本身不该把未知值当成某一种）。
+#[test]
+fn test_local_judge_unknown_target_language() {
+    assert_eq!(judge(&en_body(), "Français"), LocalVerdict::Unknown);
+    assert_eq!(judge(&zh_body(), "Français"), LocalVerdict::Unknown);
+}
+
+/// 本地判语高置信「已是目标语言」：一次 AI 请求都不该发（检测与翻译都省掉），
+/// 原文直接落库为译文。
+#[tokio::test]
+async fn test_translation_local_verdict_skips_all_requests() {
+    let mock = MockServer::start().await;
+    let pool = crate::db::init::init_memory_pool().unwrap();
+    let body = zh_body();
+    let id = {
+        let conn = pool.get().unwrap();
+        enable_deepseek(&conn, &mock.uri());
+        db::settings::set_setting(&conn, KEY_DEEPSEEK_TRANSLATE_RELEASE, "true").unwrap();
+        insert_release_with_body(&conn, &body)
+    };
+    let sem = Arc::new(tokio::sync::Semaphore::new(2));
+    generate_translations_for_new(&pool, &sem, &[(id, Some(body.clone()))], false).await;
+
+    assert_eq!(
+        mock.received_requests().await.unwrap().len(),
+        0,
+        "本地判语命中目标语言时不应发出任何 AI 请求"
+    );
+    let conn = pool.get().unwrap();
+    let rel = db::releases::get_release(&conn, id).unwrap().unwrap();
+    assert_eq!(rel.body_translated.as_deref(), Some(body.as_str()));
+    assert_eq!(translate_retry_count(&conn, id), 0);
+    // 没有 AI 调用就不该有用量记录（检测这一行也不该凭空产生）
+    let usage_rows: i64 = conn
+        .query_row("SELECT COUNT(*) FROM ai_usage WHERE release_id = ?1", [id], |r| r.get(0))
+        .unwrap();
+    assert_eq!(usage_rows, 0, "本地判语不产生任何 AI 调用，用量表应为空");
+}
+
+/// 本地判语高置信「非目标语言」：省掉检测请求与它的完整 RTT，只发一次翻译。
+#[tokio::test]
+async fn test_translation_local_verdict_skips_detect_only() {
+    let mock = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(sample_translate_response()))
+        .mount(&mock)
+        .await;
+    let pool = crate::db::init::init_memory_pool().unwrap();
+    let body = en_body();
+    let id = {
+        let conn = pool.get().unwrap();
+        enable_deepseek(&conn, &mock.uri());
+        db::settings::set_setting(&conn, KEY_DEEPSEEK_TRANSLATE_RELEASE, "true").unwrap();
+        insert_release_with_body(&conn, &body)
+    };
+    let sem = Arc::new(tokio::sync::Semaphore::new(2));
+    generate_translations_for_new(&pool, &sem, &[(id, Some(body.clone()))], false).await;
+
+    let reqs = mock.received_requests().await.unwrap();
+    assert_eq!(reqs.len(), 1, "本地判语已定型时不应再发语言检测请求");
+    let sent = String::from_utf8_lossy(&reqs[0].body).to_string();
+    assert!(
+        !sent.contains("请判断以下文本的主体语言"),
+        "唯一一次请求必须是翻译，而非语言检测"
+    );
+    let conn = pool.get().unwrap();
+    let rel = db::releases::get_release(&conn, id).unwrap().unwrap();
+    assert_eq!(rel.body_translated.as_deref(), Some("这是译文内容"));
+}
+
+/// 未闭合的反引号绝不能吞掉整行：旧实现会把该行剩余英文全部当代码剔除，
+/// 把中英混排推向 `SameAsTarget`（最危险的误判方向）。
+#[test]
+fn test_local_judge_unclosed_backtick_does_not_swallow_line() {
+    let text = format!(
+        "{}\n\n注意这个配置项 `unclosed_backtick then English words that must still be counted here\n",
+        zh_body()
+    );
+    assert_eq!(judge(&text, "中文"), LocalVerdict::Unknown);
+}
+
+/// `~~~` 围栏与 ``` 同等对待；未闭合的 `](` 按普通字符处理（宁可不剔），
+/// 但它行尾那段拉丁字母会照旧计入，于是混排文本回落 LLM——这正是期望的行为。
+#[test]
+fn test_local_judge_strips_tilde_fence_and_link_targets() {
+    let code = "install the standalone binary and then restart the background service worker".repeat(2);
+    let text = format!(
+        "{}\n\n~~~bash\n{}\n~~~\n\n[安装文档](installation-guide-without-scheme-and-plenty-of-latin-letters)\n",
+        zh_body(),
+        code
+    );
+    assert_eq!(judge(&text, "中文"), LocalVerdict::SameAsTarget);
+    let broken = format!("{}\n\n[未闭合链接](installation-guide-without-scheme", zh_body());
+    assert_eq!(judge(&broken, "中文"), LocalVerdict::Unknown);
+}
+
+/// 中英篇幅接近的混排文本判不出主体，必须回落 LLM。
+#[test]
+fn test_local_judge_balanced_mix_falls_back() {
+    let text = format!(
+        "{}\n\n{}\n",
+        zh_body(),
+        "This release fixes the export failure on Windows and improves scrolling performance."
+    );
+    assert_eq!(judge(&text, "中文"), LocalVerdict::Unknown);
+    assert_eq!(judge(&text, "English"), LocalVerdict::Unknown);
+}
+
+/// 其他文字（西里尔等）占一定比例即交回 LLM，不猜。
+#[test]
+fn test_local_judge_other_scripts_fall_back() {
+    let ru = "В этом выпуске исправлена ошибка экспорта в Windows и улучшена производительность прокрутки длинных списков. Макет страницы настроек также переработан, добавлены подсказки по сочетаниям клавиш.";
+    assert_eq!(judge(ru, "中文"), LocalVerdict::Unknown);
+    assert_eq!(judge(ru, "English"), LocalVerdict::Unknown);
+}
+
+/// `Unknown` 必须保持既有行为：先 LLM 检测、再翻译（这正是回落路径存在的意义）。
+#[tokio::test]
+async fn test_translation_unknown_verdict_falls_back_to_llm_detect() {
+    use wiremock::matchers::body_string_contains;
+    let mock = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions"))
+        .and(body_string_contains("请判断以下文本的主体语言"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(sample_detect_response("日本語")))
+        .mount(&mock)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions"))
+        .and(body_string_contains("完整翻译成"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(sample_translate_response()))
+        .mount(&mock)
+        .await;
+    let pool = crate::db::init::init_memory_pool().unwrap();
+    let body = "このリリースでは、エクスポートの失敗を修正し、長いリストのスクロール性能を改善しました。設定画面のレイアウトも刷新し、キーボードショートカットのヒントを追加しています。".to_string();
+    let id = {
+        let conn = pool.get().unwrap();
+        enable_deepseek(&conn, &mock.uri());
+        db::settings::set_setting(&conn, KEY_DEEPSEEK_TRANSLATE_RELEASE, "true").unwrap();
+        insert_release_with_body(&conn, &body)
+    };
+    let sem = Arc::new(tokio::sync::Semaphore::new(2));
+    generate_translations_for_new(&pool, &sem, &[(id, Some(body))], false).await;
+
+    let reqs = mock.received_requests().await.unwrap();
+    assert_eq!(reqs.len(), 2, "未知语言应保持「检测 + 翻译」两次请求");
+    assert!(
+        String::from_utf8_lossy(&reqs[0].body).contains("请判断以下文本的主体语言"),
+        "第一次请求必须是语言检测"
+    );
+    let conn = pool.get().unwrap();
+    let rel = db::releases::get_release(&conn, id).unwrap().unwrap();
+    assert_eq!(rel.body_translated.as_deref(), Some("这是译文内容"));
+}
+
+/// force=true（用户点「翻译」要求重翻）不能被本地判语挡住：一次误判会把这条
+/// 永久锁死，必须回落 LLM 让检测重新说话。
+#[tokio::test]
+async fn test_force_translation_bypasses_local_same_verdict() {
+    use wiremock::matchers::body_string_contains;
+    let mock = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions"))
+        .and(body_string_contains("请判断以下文本的主体语言"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(sample_detect_response("English")))
+        .mount(&mock)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions"))
+        .and(body_string_contains("完整翻译成"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(sample_translate_response()))
+        .mount(&mock)
+        .await;
+    let pool = crate::db::init::init_memory_pool().unwrap();
+    let body = zh_body();
+    let id = {
+        let conn = pool.get().unwrap();
+        enable_deepseek(&conn, &mock.uri());
+        insert_release_with_body(&conn, &body)
+    };
+    let sem = Arc::new(tokio::sync::Semaphore::new(2));
+    generate_translations_for_new(&pool, &sem, &[(id, Some(body))], true).await;
+
+    let reqs = mock.received_requests().await.unwrap();
+    assert!(
+        !reqs.is_empty(),
+        "force=true 时本地判语必须让位，至少要有 LLM 检测请求"
+    );
+    let conn = pool.get().unwrap();
+    let rel = db::releases::get_release(&conn, id).unwrap().unwrap();
+    assert_eq!(
+        rel.body_translated.as_deref(),
+        Some("这是译文内容"),
+        "LLM 判为英文时应真的走翻译"
+    );
+}
+
+/// 目标语言为 English 时，中文正文同样走 `Different` 直接翻译（省掉检测）。
+#[tokio::test]
+async fn test_translation_local_verdict_with_english_target() {
+    let mock = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(sample_translate_response()))
+        .mount(&mock)
+        .await;
+    let pool = crate::db::init::init_memory_pool().unwrap();
+    let body = zh_body();
+    let id = {
+        let conn = pool.get().unwrap();
+        enable_deepseek(&conn, &mock.uri());
+        db::settings::set_setting(&conn, KEY_DEEPSEEK_TRANSLATE_RELEASE, "true").unwrap();
+        db::settings::set_setting(&conn, KEY_LANGUAGE, "en-US").unwrap();
+        insert_release_with_body(&conn, &body)
+    };
+    let sem = Arc::new(tokio::sync::Semaphore::new(2));
+    generate_translations_for_new(&pool, &sem, &[(id, Some(body))], false).await;
+
+    let reqs = mock.received_requests().await.unwrap();
+    assert_eq!(reqs.len(), 1, "English 目标语言下中文正文只需一次翻译请求");
+    assert!(
+        String::from_utf8_lossy(&reqs[0].body).contains("完整翻译成English"),
+        "唯一请求应是翻成 English"
     );
 }

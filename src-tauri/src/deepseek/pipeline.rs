@@ -4,6 +4,7 @@ use crate::db;
 use crate::db::ai_usage::CallUsage;
 use super::calls::{call_detect_language, call_summary, call_translate, call_translate_streaming};
 use super::config::{load_ai_network_config, read_config, read_translate_config};
+use super::lang::{self, LocalVerdict};
 use super::transport::{
     build_client, build_stream_client, DEEPSEEK_TIMEOUT_SECS_SUMMARY,
     DEEPSEEK_TIMEOUT_SECS_TRANSLATE, DEEPSEEK_TRANSLATE_TRUNCATE_CHARS,
@@ -399,22 +400,44 @@ pub(super) async fn run_translate_job(
         move |client, model, base_url, _prompt, text, sink| {
             let target_lang = target_lang.clone();
             async move {
-                // 语言检测短路：取 body 前 500 字符让 AI 判断主体语言，
-                // 若与目标语言一致则直接把原文返回（由 on_ok 写入 body_translated），
-                // 跳过翻译调用。检测失败时不阻塞翻译（视为语言不一致，照常翻译），
-                // 但检测侧已产生的用量仍要收集。
-                let sample: String = text.chars().take(500).collect();
+                // 语言检测短路：先做本地字符集判语（省一次请求与一个 RTT），
+                // 判不准才取 body 前 500 字符让 AI 判断主体语言。
+                // 若主体语言与目标语言一致则直接把原文返回（由 on_ok 写入
+                // body_translated），跳过翻译调用。检测失败时不阻塞翻译
+                // （视为语言不一致，照常翻译），但检测侧已产生的用量仍要收集。
+                let verdict = match lang::judge(&text, &target_lang) {
+                    // force=true 是用户显式要求重翻（可能上一版译文不满意）：
+                    // 本地判语不能再挡一次，否则一次误判就把这条锁死——重试走的
+                    // 还是同一个判定，用户永远拿不到译文。回落 LLM 检测。
+                    LocalVerdict::SameAsTarget if force => LocalVerdict::Unknown,
+                    v => v,
+                };
                 let mut usages: Vec<CallUsage> = Vec::new();
-                match call_detect_language(&client, &model, &base_url, &sample).await {
-                    Ok((detected, mut detect_usages)) => {
-                        usages.append(&mut detect_usages);
-                        if detected.trim() == target_lang {
-                            // 短路没有流式可言（原文即译文）：保持既有行为，
-                            // 一次性写库后由 ReleaseStateChanged 驱动前端切视图
-                            return Ok((TranslateOutcome::Skipped(text), usages));
+                match verdict {
+                    // 跳过日志由 on_ok 统一写（带 release_id），此处不重复
+                    LocalVerdict::SameAsTarget => {
+                        return Ok((TranslateOutcome::Skipped(text), usages));
+                    }
+                    LocalVerdict::Different => {
+                        log::info!(
+                            "本地判语跳过检测: 正文主体非目标语言({}), 直接翻译",
+                            target_lang
+                        );
+                    }
+                    LocalVerdict::Unknown => {
+                        let sample: String = text.chars().take(500).collect();
+                        match call_detect_language(&client, &model, &base_url, &sample).await {
+                            Ok((detected, mut detect_usages)) => {
+                                usages.append(&mut detect_usages);
+                                if detected.trim() == target_lang {
+                                    // 短路没有流式可言（原文即译文）：保持既有行为，
+                                    // 一次性写库后由 ReleaseStateChanged 驱动前端切视图
+                                    return Ok((TranslateOutcome::Skipped(text), usages));
+                                }
+                            }
+                            Err((_e, mut detect_usages)) => usages.append(&mut detect_usages),
                         }
                     }
-                    Err((_e, mut detect_usages)) => usages.append(&mut detect_usages),
                 }
                 // 不能用 `?`：Err 直接传播会把局部 usages（语言检测的用量）丢掉，
                 // 翻译失败时检测侧已消耗的调用就漏记了。
