@@ -4,6 +4,7 @@ import { defineComponent } from 'vue'
 import fs from 'node:fs'
 import path from 'node:path'
 import { t, setLocale } from '../i18n'
+import { AGENT_DIVIDER_WIDTH } from '../composables/useAgentPanelLayout'
 import { defaultSettings } from './helpers'
 
 // ========== Tauri 边界 Mocks（应用内模块一律走真实实现） ==========
@@ -477,11 +478,11 @@ describe('App.vue — Toast 系统', () => {
     // 面板关闭：常规右下角 20px
     expect(toastRight()).toBe('20px')
 
-    // 展开面板：右移「面板宽 440 + 分隔线 5 + 边距 20」
+    // 展开面板：右移「面板宽 440 + 分隔线 + 边距 20」
     await wrapper.find('.release-agent-btn').trigger('click')
     await flushPromises()
     expect(wrapper.find('.agent-divider').exists()).toBe(true)
-    expect(toastRight()).toBe('465px')
+    expect(toastRight()).toBe(`${440 + AGENT_DIVIDER_WIDTH + 20}px`)
 
     // 收起面板：回到常规右下角
     await wrapper.find('.release-agent-btn').trigger('click')
@@ -1246,7 +1247,7 @@ describe('App.vue — SettingsTab update 回调（事件入口）', () => {
 
 describe('App.vue — Agent 工作区窗口尺寸（L / R / W 三个宽度的账）', () => {
   // 面板展开期间窗口的最小宽度：主界面列宽 + 分隔线 + 面板 280
-  const minWidthFor = (mainW: number) => mainW + 5 + 280
+  const minWidthFor = (mainW: number) => mainW + AGENT_DIVIDER_WIDTH + 280
 
   // 动态 innerSize：setSize 后窗口真的变宽，开关循环的数字才自洽。
   // setWidth 用于模拟用户拖窗口边缘（物理 px）。
@@ -1272,9 +1273,9 @@ describe('App.vue — Agent 工作区窗口尺寸（L / R / W 三个宽度的账
     const btn = wrapper.find('.release-agent-btn')
     const calls = () => mockWindow.setSize.mock.calls.map((c) => [c[0].width, c[0].height])
 
-    await btn.trigger('click') // 展开：面板 440 + 分隔线 5，主界面仍是 1280
+    await btn.trigger('click') // 展开：面板 440 + 分隔线，主界面仍是 1280
     await flushPromises()
-    expect(calls()[0]).toEqual([1280 + 445, 900])
+    expect(calls()[0]).toEqual([1280 + 440 + AGENT_DIVIDER_WIDTH, 900])
     expect(wrapper.findComponent({ name: 'AgentWorkspace' }).props('width')).toBe(440)
 
     await btn.trigger('click') // 收起：缩掉面板与分隔线，回到 1280
@@ -1289,7 +1290,7 @@ describe('App.vue — Agent 工作区窗口尺寸（L / R / W 三个宽度的账
     }
     // 不累积放大，也不越缩越小
     const expected: number[][] = []
-    for (let i = 0; i < 3; i++) expected.push([1725, 900], [1280, 900])
+    for (let i = 0; i < 3; i++) expected.push([1280 + 440 + AGENT_DIVIDER_WIDTH, 900], [1280, 900])
     expect(calls().slice(2)).toEqual(expected)
     wrapper.unmount()
   })
@@ -1433,7 +1434,7 @@ describe('App.vue — Agent 工作区窗口尺寸（L / R / W 三个宽度的账
     await flushPromises()
 
     expect(mockWindow.setSize).toHaveBeenCalledTimes(1)
-    expect(mockWindow.setSize.mock.calls[0][0]).toMatchObject({ width: 1920 + 445, height: 1080 })
+    expect(mockWindow.setSize.mock.calls[0][0]).toMatchObject({ width: 1920 + 440 + AGENT_DIVIDER_WIDTH, height: 1080 })
     expect(wrapper.findComponent({ name: 'AgentWorkspace' }).props('width')).toBe(440)
     wrapper.unmount()
   })
@@ -1460,8 +1461,8 @@ describe('App.vue — Agent 工作区窗口尺寸（L / R / W 三个宽度的账
 
     await btn.trigger('click') // 收起
     await flushPromises()
-    // 收起后窗宽 = 主界面列宽 1555（打开时让位后的值），不再是打开前的 1920
-    expect(mockWindow.setSize.mock.calls[1][0]).toMatchObject({ width: 1555, height: 1080 })
+    // 收起后窗宽 = 主界面列宽（2000 - 440 - 分隔线），不再是打开前的 1920
+    expect(mockWindow.setSize.mock.calls[1][0]).toMatchObject({ width: 2000 - 440 - AGENT_DIVIDER_WIDTH, height: 1080 })
     wrapper.unmount()
   })
 
@@ -1473,14 +1474,15 @@ describe('App.vue — Agent 工作区窗口尺寸（L / R / W 三个宽度的账
     const btn = wrapper.find('.release-agent-btn')
     const ws = () => wrapper.findComponent({ name: 'AgentWorkspace' })
 
-    await btn.trigger('click') // 展开：1280 → 1725（面板 440）
+    await btn.trigger('click') // 展开：1280 → 1280 + 440 + 分隔线（面板 440）
     await flushPromises()
-    expect(read().width).toBe(1725)
+    const expandedW = 1280 + 440 + AGENT_DIVIDER_WIDTH
+    expect(read().width).toBe(expandedW)
     expect(ws().props('width')).toBe(440)
 
     // 用户拖窗口右边缘把面板拉宽 300：主界面不动，面板吃满
-    read.setWidth(2025)
-    setInnerWidth(2025)
+    read.setWidth(expandedW + 300)
+    setInnerWidth(expandedW + 300)
     window.dispatchEvent(new Event('resize'))
     await wrapper.vm.$nextTick()
     expect(ws().props('width')).toBe(740)
@@ -1514,11 +1516,12 @@ describe('App.vue — Agent 工作区窗口尺寸（L / R / W 三个宽度的账
 
     await btn.trigger('click') // 1. 展开：L 1280 + 分隔线 + R 440
     await flushPromises()
-    expect(read().width).toBe(1725)
+    const expandedW = 1280 + 440 + AGENT_DIVIDER_WIDTH
+    expect(read().width).toBe(expandedW)
     expect(ws().props('width')).toBe(440)
 
-    read.setWidth(2025) // 2. 整体调宽 300：只加到面板上
-    setInnerWidth(2025)
+    read.setWidth(expandedW + 300) // 2. 整体调宽 300：只加到面板上
+    setInnerWidth(expandedW + 300)
     window.dispatchEvent(new Event('resize'))
     await wrapper.vm.$nextTick()
     expect(ws().props('width')).toBe(740)
@@ -1547,7 +1550,7 @@ describe('App.vue — Agent 工作区窗口尺寸（L / R / W 三个宽度的账
     // 6. 再展开：L 跟随当前窗宽 1000，R 恢复上次关闭时的 640
     await btn.trigger('click')
     await flushPromises()
-    expect(lastSize()).toMatchObject({ width: 1000 + 645, height: 900 })
+    expect(lastSize()).toMatchObject({ width: 1000 + 640 + AGENT_DIVIDER_WIDTH, height: 900 })
     expect(ws().props('width')).toBe(640)
     wrapper.unmount()
   })
@@ -1558,7 +1561,7 @@ describe('App.vue — Agent 工作区窗口尺寸（L / R / W 三个宽度的账
     // setSize 已生效、resize 事件在 open() 还没落位时到达
     mockWindow.setMinSize.mockImplementation(async (size: { width: number }) => {
       if (size.width === minWidthFor(1280)) {
-        setInnerWidth(1725)
+        setInnerWidth(1280 + 440 + AGENT_DIVIDER_WIDTH)
         window.dispatchEvent(new Event('resize'))
       }
     })
@@ -1587,7 +1590,7 @@ describe('App.vue — Agent 工作区窗口尺寸（L / R / W 三个宽度的账
       await flushPromises()
       expect(mockWindow.setSize).not.toHaveBeenCalled()
       // 窗口 1000 装不下 主界面 710 + 面板 700：面板压到剩余宽度，而不是固定 280
-      expect(wrapper.findComponent({ name: 'AgentWorkspace' }).props('width')).toBe(285)
+      expect(wrapper.findComponent({ name: 'AgentWorkspace' }).props('width')).toBe(1000 - 710 - AGENT_DIVIDER_WIDTH)
 
       await btn.trigger('click') // 收起：最大化时不缩窄
       await flushPromises()
@@ -1640,7 +1643,7 @@ describe('App.vue — Agent 工作区窗口尺寸（L / R / W 三个宽度的账
     expect(ws().props('width')).toBe(280)
 
     // 再拖回原宽：主界面恢复原设定，面板回到 440（而不是把主界面永久压成 710）
-    setInnerWidth(1920 + 445)
+    setInnerWidth(1920 + 440 + AGENT_DIVIDER_WIDTH)
     window.dispatchEvent(new Event('resize'))
     await wrapper.vm.$nextTick()
     expect(ws().props('width')).toBe(440)
@@ -1680,8 +1683,8 @@ describe('App.vue — Agent 工作区窗口尺寸（L / R / W 三个宽度的账
       await wrapper.find('.release-agent-btn').trigger('click')
       await flushPromises()
 
-      // 窗口加宽 面板 700 + 分隔线 5（而非被当前窗口宽压缩到 280）
-      expect(mockWindow.setSize.mock.calls[0][0]).toMatchObject({ width: 750 + 705, height: 750 })
+      // 窗口加宽 面板 700 + 分隔线（而非被当前窗口宽压缩到 280）
+      expect(mockWindow.setSize.mock.calls[0][0]).toMatchObject({ width: 750 + 700 + AGENT_DIVIDER_WIDTH, height: 750 })
       expect(wrapper.findComponent({ name: 'AgentWorkspace' }).props('width')).toBe(700)
       wrapper.unmount()
     } finally {
@@ -1707,7 +1710,7 @@ describe('App.vue — Agent 工作区窗口尺寸（L / R / W 三个宽度的账
     for (let i = 0; i < 5; i++) {
       await btn.trigger('click') // 展开
       await flushPromises()
-      expect(outer().width).toBe(initialOuter.width + 445 * SCALE) // 仅宽度 +面板+分隔线
+      expect(outer().width).toBe(initialOuter.width + (440 + AGENT_DIVIDER_WIDTH) * SCALE) // 仅宽度 +面板+分隔线
       expect(outer().height).toBe(initialOuter.height) // 高度严格不变
       await btn.trigger('click') // 收起
       await flushPromises()

@@ -32,6 +32,9 @@ const emit = defineEmits<{
       @contextmenu.prevent.stop="emit('coverContextMenu', $event)"
     >
       <img v-if="thumbSrc" class="yt-thumb" :src="thumbSrc" alt="" loading="lazy" referrerpolicy="no-referrer" />
+      <span v-if="thumbSrc" class="yt-play-overlay" aria-hidden="true">
+        <svg><use href="/icons.svg#play-icon" /></svg>
+      </span>
       <span v-if="duration" class="yt-duration-badge">{{ duration }}</span>
       <span v-if="isLive" class="yt-live-badge">{{ t('release.yt_live') }}</span>
     </button>
@@ -93,10 +96,44 @@ const emit = defineEmits<{
   border-radius: var(--radius-sm);
   border: 1px solid var(--border);
   background: var(--bg-subtle);
+  transition: transform var(--dur-overlay) var(--ease-out), border-color var(--dur-hover) var(--ease-out);
 }
 
 .yt-thumb-btn:hover .yt-thumb {
   border-color: var(--border-strong);
+  transform: scale(1.03);
+}
+
+.yt-play-overlay {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 34px;
+  height: 34px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 50%;
+  background: rgba(16, 16, 20, 0.62);
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+  color: #ffffff;
+  opacity: 0;
+  pointer-events: none;
+  transform: translate(-50%, -50%) scale(0.9);
+  transition: opacity var(--dur-state) var(--ease-out), transform var(--dur-state) var(--ease-out);
+}
+
+.yt-play-overlay svg {
+  width: 14px;
+  height: 14px;
+  margin-left: 2px;
+}
+
+.yt-thumb-btn:hover .yt-play-overlay,
+.yt-thumb-btn:focus-visible .yt-play-overlay {
+  opacity: 1;
+  transform: translate(-50%, -50%) scale(1);
 }
 
 .yt-live-badge {
@@ -117,10 +154,13 @@ const emit = defineEmits<{
   position: absolute;
   left: 6px;
   bottom: 6px;
-  padding: 1px 5px;
+  padding: 1px 6px;
   border-radius: var(--radius-xs);
-  background: rgba(0, 0, 0, 0.75);
+  background: rgba(16, 16, 20, 0.72);
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
   color: #ffffff;
+  font-family: var(--mono-font);
   font-size: var(--fs-caption);
   font-weight: 600;
   letter-spacing: 0.02em;
@@ -145,6 +185,7 @@ const emit = defineEmits<{
   margin: 0;
   font-size: var(--fs-title);
   font-weight: 600;
+  text-wrap: pretty;
   width: 100%;
 }
 

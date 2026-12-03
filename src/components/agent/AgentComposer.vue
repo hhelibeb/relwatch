@@ -94,70 +94,72 @@ useOverlayEscape({
       </span>
       <span class="agent-ws-sr-only" aria-live="polite">{{ attachAnnouncement }}</span>
     </div>
-    <div class="agent-ws-input-row">
-      <textarea
-        :ref="agent.bindTextareaEl"
-        v-model="instruction"
-        class="agent-ws-textarea"
-        :placeholder="t('agent.placeholder')"
-        rows="3"
-        @input="agent.handleComposerInput()"
-        @keydown="agent.handleComposerKeydown($event)"
-      ></textarea>
-    </div>
-    <div class="agent-ws-input-actions">
-      <button class="agent-ws-model-btn" :class="{ open: showModelMenu }" :title="t('agent.model_pick')" @click="agent.toggleModelMenu()">
-        <svg class="agent-ws-model-icon" viewBox="0 0 16 16"><path d="M2.5 4.5h11M2.5 8h11M2.5 11.5h11" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" fill="none"/></svg>
-        <span class="agent-ws-model-label">{{ activeModelLabel }}</span>
-        <svg class="agent-ws-model-caret" viewBox="0 0 16 16"><path d="M4 6l4 4 4-4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" fill="none"/></svg>
-      </button>
-      <div class="agent-ws-input-actions-right">
-        <button class="agent-ws-attach-btn" :title="t('agent.attach_file')" @click="agent.handleAttachFiles()">
-          <svg viewBox="0 0 16 16"><path d="M13 7.5L8 12.5a3 3 0 01-4.2-4.2l5-5a2 2 0 012.8 2.8l-5 5a1 1 0 01-1.4-1.4l4.3-4.3" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" fill="none"/></svg>
-        </button>
-        <button
-          class="btn-primary agent-ws-submit"
-          :class="{ 'agent-ws-stop': canStop }"
-          :disabled="submitting && !canStop"
-          :title="canStop ? t('agent.stop_hint') : ''"
-          @click="canStop ? agent.handleCancel() : agent.handleSubmit()"
-        >
-          {{ canStop ? (cancelling ? t('agent.stopping') : t('agent.stop')) : submitting ? t('agent.running') : t('agent.submit') }}
-        </button>
+    <div class="agent-ws-composer-box">
+      <div class="agent-ws-input-row">
+        <textarea
+          :ref="agent.bindTextareaEl"
+          v-model="instruction"
+          class="agent-ws-textarea"
+          :placeholder="t('agent.placeholder')"
+          rows="3"
+          @input="agent.handleComposerInput()"
+          @keydown="agent.handleComposerKeydown($event)"
+        ></textarea>
       </div>
+      <div class="agent-ws-input-actions">
+        <button class="agent-ws-model-btn" :class="{ open: showModelMenu }" :title="t('agent.model_pick')" @click="agent.toggleModelMenu()">
+          <svg class="agent-ws-model-icon" viewBox="0 0 16 16"><path d="M2.5 4.5h11M2.5 8h11M2.5 11.5h11" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" fill="none"/></svg>
+          <span class="agent-ws-model-label">{{ activeModelLabel }}</span>
+          <svg class="agent-ws-model-caret" viewBox="0 0 16 16"><path d="M4 6l4 4 4-4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" fill="none"/></svg>
+        </button>
+        <div class="agent-ws-input-actions-right">
+          <button class="agent-ws-attach-btn" :title="t('agent.attach_file')" @click="agent.handleAttachFiles()">
+            <svg viewBox="0 0 16 16"><path d="M13 7.5L8 12.5a3 3 0 01-4.2-4.2l5-5a2 2 0 012.8 2.8l-5 5a1 1 0 01-1.4-1.4l4.3-4.3" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" fill="none"/></svg>
+          </button>
+          <button
+            class="btn-primary agent-ws-submit"
+            :class="{ 'agent-ws-stop': canStop }"
+            :disabled="submitting && !canStop"
+            :title="canStop ? t('agent.stop_hint') : ''"
+            @click="canStop ? agent.handleCancel() : agent.handleSubmit()"
+          >
+            {{ canStop ? (cancelling ? t('agent.stopping') : t('agent.stop')) : submitting ? t('agent.running') : t('agent.submit') }}
+          </button>
+        </div>
 
-      <div v-if="showModelMenu" class="agent-ws-menu agent-ws-menu-model">
-        <div class="agent-ws-menu-title">{{ t('agent.model_pick') }}</div>
-        <button
-          class="agent-ws-menu-item agent-ws-menu-once"
-          :class="{ selected: modelOnce }"
-          :title="t('agent.model_once_hint')"
-          @click="agent.toggleModelOnce()"
-        >
-          <span class="agent-ws-menu-check">{{ modelOnce ? '✓' : '' }}</span>
-          <span class="agent-ws-menu-main">{{ t('agent.model_once') }}</span>
-        </button>
-        <button
-          class="agent-ws-menu-item"
-          :class="{ selected: !effectiveModel }"
-          @mouseenter="modelMenuIndex = 0"
-          @click="agent.pickModel(null)"
-        >
-          <span class="agent-ws-menu-main">{{ t('agent.model_default') }}</span>
-          <span v-if="modelDefaultSub" class="agent-ws-menu-sub">{{ modelDefaultSub }}</span>
-        </button>
-        <button
-          v-for="(m, i) in availableModels"
-          :key="`${m.provider}:${m.id}`"
-          class="agent-ws-menu-item"
-          :class="{ selected: agent.isModelSelected(m) }"
-          @mouseenter="modelMenuIndex = i + 1"
-          @click="agent.pickModel(m)"
-        >
-          <span class="agent-ws-menu-main">{{ agent.modelLabel(m) }}</span>
-          <span class="agent-ws-menu-sub">{{ m.provider }} · {{ m.id }}</span>
-        </button>
-        <div v-if="availableModels.length === 0" class="agent-ws-menu-empty">{{ t('agent.model_none') }}</div>
+        <div v-if="showModelMenu" class="agent-ws-menu agent-ws-menu-model">
+          <div class="agent-ws-menu-title">{{ t('agent.model_pick') }}</div>
+          <button
+            class="agent-ws-menu-item agent-ws-menu-once"
+            :class="{ selected: modelOnce }"
+            :title="t('agent.model_once_hint')"
+            @click="agent.toggleModelOnce()"
+          >
+            <span class="agent-ws-menu-check">{{ modelOnce ? '✓' : '' }}</span>
+            <span class="agent-ws-menu-main">{{ t('agent.model_once') }}</span>
+          </button>
+          <button
+            class="agent-ws-menu-item"
+            :class="{ selected: !effectiveModel }"
+            @mouseenter="modelMenuIndex = 0"
+            @click="agent.pickModel(null)"
+          >
+            <span class="agent-ws-menu-main">{{ t('agent.model_default') }}</span>
+            <span v-if="modelDefaultSub" class="agent-ws-menu-sub">{{ modelDefaultSub }}</span>
+          </button>
+          <button
+            v-for="(m, i) in availableModels"
+            :key="`${m.provider}:${m.id}`"
+            class="agent-ws-menu-item"
+            :class="{ selected: agent.isModelSelected(m) }"
+            @mouseenter="modelMenuIndex = i + 1"
+            @click="agent.pickModel(m)"
+          >
+            <span class="agent-ws-menu-main">{{ agent.modelLabel(m) }}</span>
+            <span class="agent-ws-menu-sub">{{ m.provider }} · {{ m.id }}</span>
+          </button>
+          <div v-if="availableModels.length === 0" class="agent-ws-menu-empty">{{ t('agent.model_none') }}</div>
+        </div>
       </div>
     </div>
 
@@ -235,7 +237,7 @@ useOverlayEscape({
   position: relative;
   border-top: 1px solid var(--border);
   padding: 10px 14px 12px;
-  background: var(--bg);
+  background: var(--bg-panel);
 }
 .agent-ws-input-meta {
   display: flex;
@@ -283,6 +285,18 @@ useOverlayEscape({
   white-space: nowrap;
   border: 0;
 }
+.agent-ws-composer-box {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-card);
+  padding: 2px 2px 6px;
+  transition: border-color var(--dur-state) var(--ease-out), box-shadow var(--dur-state) var(--ease-out);
+}
+.agent-ws-composer-box:focus-within {
+  border-color: var(--primary);
+  box-shadow: var(--focus-ring);
+}
 .agent-ws-input-row {
   display: flex;
   gap: 8px;
@@ -291,27 +305,24 @@ useOverlayEscape({
 .agent-ws-textarea {
   flex: 1;
   resize: none;
-  padding: 8px 10px;
+  padding: 8px 10px 4px;
   font-size: var(--fs-body);
-  border: 1px solid var(--border);
+  border: none;
   border-radius: var(--radius-lg);
-  background: var(--bg);
+  background: transparent;
   color: var(--text);
   line-height: 1.5;
   font-family: inherit;
 }
 .agent-ws-textarea:focus {
   outline: none;
-  border-color: var(--primary);
-  box-shadow: var(--focus-ring);
 }
 .agent-ws-submit {
   flex-shrink: 0;
-  /* 对齐 composer 30px/8px 基线，覆盖全局 .btn-primary 的 padding/字号/圆角 */
-  height: 30px;
-  padding: 0 16px;
+  height: 28px;
+  padding: 0 14px;
   font-size: var(--fs-meta);
-  border-radius: var(--radius-lg);
+  border-radius: var(--radius);
 }
 .agent-ws-submit.agent-ws-stop {
   background: var(--danger);
@@ -322,45 +333,39 @@ useOverlayEscape({
   border-color: var(--danger-hover);
 }
 
-/* 底部操作行：模型选择（最左）+ 附件/发送（右侧成组），共占一行。
- * 三按钮统一几何基线：30px 高 + 8px 圆角（与输入框一致），
- * 次级（模型/附件）同款灰底细边框，主操作（发送）墨色实心——
- * 样式语言只有一种次级 + 一种主级，高度/圆角不再各吹各调 */
 .agent-ws-input-actions {
   position: relative;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  margin-top: 6px;
+  margin-top: 4px;
+  padding: 0 6px;
 }
-/* 右侧操作组：附件 + 发送/停止 */
 .agent-ws-input-actions-right {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
   flex-shrink: 0;
 }
-/* 附加本地文件按钮：与模型按钮同高的纯图标次级按钮（30px 基线） */
 .agent-ws-attach-btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
-  width: 30px;
-  height: 30px;
+  width: 28px;
+  height: 28px;
   padding: 0;
   color: var(--text-muted);
-  background: var(--bg-subtle);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-lg);
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: var(--radius);
   cursor: pointer;
   transition: border-color var(--dur-hover) var(--ease-out), background var(--dur-hover) var(--ease-out), color var(--dur-hover) var(--ease-out);
 }
 .agent-ws-attach-btn:hover {
   color: var(--text);
-  border-color: var(--primary);
-  background: var(--primary-soft-bg);
+  background: var(--hover-surface);
 }
 .agent-ws-attach-btn svg {
   width: 14px;
@@ -385,19 +390,23 @@ useOverlayEscape({
   align-items: center;
   gap: 6px;
   max-width: 100%;
-  height: 30px;
-  padding: 0 9px;
+  height: 28px;
+  padding: 0 8px;
   font-size: var(--fs-meta);
-  color: var(--text);
-  background: var(--bg-subtle);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-lg);
+  color: var(--text-muted);
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: var(--radius);
   cursor: pointer;
-  transition: border-color var(--dur-hover) var(--ease-out), background var(--dur-hover) var(--ease-out);
+  transition: border-color var(--dur-hover) var(--ease-out), background var(--dur-hover) var(--ease-out), color var(--dur-hover) var(--ease-out);
 }
-.agent-ws-model-btn:hover,
+.agent-ws-model-btn:hover {
+  color: var(--text);
+  background: var(--hover-surface);
+}
 .agent-ws-model-btn.open {
-  border-color: var(--primary);
+  color: var(--primary-soft-text);
+  border-color: var(--primary-soft-border);
   background: var(--primary-soft-bg);
 }
 .agent-ws-model-icon {

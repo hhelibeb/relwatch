@@ -439,15 +439,26 @@ onUnmounted(() => {
 }
 
 .agent-divider {
-  flex: 0 0 5px;
+  flex: 0 0 1px;
   cursor: col-resize;
-  background: var(--border);
-  transition: background var(--dur-state) var(--ease-out);
+  background: transparent;
   position: relative;
   z-index: var(--z-sticky);
 }
-.agent-divider:hover,
-.agent-divider.active {
+.agent-divider::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 50%;
+  width: 1px;
+  transform: translateX(-50%);
+  background: var(--border);
+  transition: background var(--dur-state) var(--ease-out), width var(--dur-hover) var(--ease-out);
+}
+.agent-divider:hover::before,
+:global(body.agent-resizing) .agent-divider::before {
+  width: 2px;
   background: var(--primary);
 }
 .agent-divider::after {

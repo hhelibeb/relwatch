@@ -229,6 +229,7 @@ function bashLiveText(block: { command: string; output: string }): string {
   margin-right: 14px;
   background: var(--surface);
   border: 1px solid var(--border);
+  box-shadow: var(--shadow-card);
   border-top-left-radius: var(--radius-xs);
 }
 .agent-ws-bubble-model {

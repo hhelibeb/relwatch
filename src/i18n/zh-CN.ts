@@ -149,7 +149,7 @@ export default {
   'settings.proxy': 'HTTP 代理地址',
   'settings.proxy_placeholder': '留空则不使用代理，如 http://127.0.0.1:7890',
   'settings.minimize_tray': '关闭窗口时最小化到托盘',
-  'settings.show_source_type_icons': '在监控源列表显示源类型图标',
+  'settings.show_source_type_icons': '在监控源与版本列表显示源类型图标',
   'settings.show_importance': '显示 AI 重要度（大/中/小）',
   'settings.show_importance_hint': '在版本卡片、详情弹窗与漏斗筛选中显示 AI 重要度。仅影响界面显示：AI 摘要仍会生成重要度，「按重要度通知」不受影响。',
   'settings.log_retention': '操作日志保留天数（0=永久保留）',

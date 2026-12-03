@@ -149,7 +149,7 @@ export default {
   'settings.proxy': 'HTTP Proxy',
   'settings.proxy_placeholder': 'Leave empty for no proxy, e.g. http://127.0.0.1:7890',
   'settings.minimize_tray': 'Minimize to tray on close',
-  'settings.show_source_type_icons': 'Show source type icons in the source list',
+  'settings.show_source_type_icons': 'Show source type icons in source and release lists',
   'settings.show_importance': 'Show AI importance (High/Medium/Low)',
   'settings.show_importance_hint': 'Show AI importance on release cards, the detail modal and the filter panel. Display only: AI summaries still generate importance; "Notify by Importance" is unaffected.',
   'settings.log_retention': 'Log retention days (0=forever)',

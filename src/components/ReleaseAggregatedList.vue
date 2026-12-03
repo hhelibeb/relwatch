@@ -159,7 +159,7 @@ function handleOpenUrl(url: string) {
         <svg><use href="/icons.svg#chevron-down-icon"/></svg>
       </button>
       <span class="repo-name" :title="repoGroupName(group)">{{ repoGroupName(group) }}</span>
-      <span class="repo-latest-tag" :title="group.releases[0].tag_name">{{ group.releases[0].tag_name }}</span>
+      <span class="repo-latest-tag" :class="{ 'is-prerelease': group.releases[0].prerelease }" :title="group.releases[0].tag_name">{{ group.releases[0].tag_name }}</span>
       <button class="btn-icon-link" @click.stop="handleOpenUrl(group.releases[0].html_url)" @contextmenu.prevent.stop="handleRepoContextMenu($event, group.releases[0].html_url)" :title="t('release.open_link')">
         <svg><use href="/icons.svg#link-icon"/></svg>
       </button>
@@ -230,14 +230,26 @@ function handleOpenUrl(url: string) {
 }
 
 .repo-group-header .repo-latest-tag {
+  font-family: var(--mono-font);
   font-weight: 600;
-  font-size: var(--fs-body);
-  color: var(--primary);
+  font-size: var(--fs-meta);
+  line-height: 1.45;
+  padding: 1px 7px;
+  border-radius: var(--radius-sm);
+  background: var(--primary-soft-bg);
+  border: 1px solid var(--primary-soft-border);
+  color: var(--primary-soft-text);
   /* 与卡片同一策略：等权收缩 + 省略号，不设 min-width（它会撑宽短版本号） */
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.repo-group-header .repo-latest-tag.is-prerelease {
+  background: var(--neutral-soft-bg);
+  border: 1px dashed var(--border-strong);
+  color: var(--neutral-soft-text);
 }
 
 .repo-group-header .repo-latest-date {

@@ -102,11 +102,14 @@ function isTerminalRun(run: AgentRunSummary): boolean {
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 6px 14px;
+  margin: 8px 14px 0;
+  padding: 6px 12px;
   font-size: var(--fs-meta);
-  min-height: 38px;
-  border-bottom: 1px solid var(--border);
-  background: var(--bg-subtle);
+  min-height: 36px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+  box-shadow: var(--shadow-card);
 }
 /* 横幅按钮固定高度：避免中文/ASCII 字体行盒差异导致展开/折叠时条高变化 */
 .agent-ws-banner .btn-sm {
@@ -117,7 +120,18 @@ function isTerminalRun(run: AgentRunSummary): boolean {
   white-space: nowrap;
 }
 .agent-ws-banner-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
   font-weight: 600;
+}
+.agent-ws-banner-status::before {
+  content: '';
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+  flex-shrink: 0;
 }
 .agent-ws-banner-error {
   color: var(--danger);

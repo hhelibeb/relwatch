@@ -217,7 +217,7 @@ onUnmounted(() => {
   height: 100%;
   display: flex;
   flex-direction: column;
-  background: var(--bg);
+  background: var(--bg-panel);
   color: var(--text);
   overflow: hidden;
 }
@@ -259,7 +259,7 @@ onUnmounted(() => {
   justify-content: space-between;
   padding: 10px 14px;
   border-bottom: 1px solid var(--border);
-  background: var(--bg);
+  background: var(--bg-panel);
 }
 .agent-ws-header.drop-over {
   outline: 2px dashed var(--primary);
@@ -337,6 +337,6 @@ onUnmounted(() => {
   min-width: 0;
   display: flex;
   flex-direction: column;
-  background: var(--bg);
+  background: var(--bg-panel);
 }
 </style>

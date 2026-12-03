@@ -449,7 +449,7 @@ function toggleFind() {
     <div class="release-detail-header" @pointerdown="startDrag">
       <div class="release-detail-heading">
         <span v-if="showReleaseRepo" class="release-detail-repo" :title="`${release.owner}/${release.repo}`">{{ release.owner }}/{{ release.repo }}</span>
-        <span class="release-detail-tag" :title="release.tag_name">{{ release.tag_name }}</span>
+        <span class="release-detail-tag" :class="{ 'is-prerelease': release.prerelease }" :title="release.tag_name">{{ release.tag_name }}</span>
         <span v-if="showImportance && releaseImportanceText(release)" class="release-importance-chip" :class="releaseImportanceClass(release)">{{ releaseImportanceText(release) }}</span>
         <span v-if="release.prerelease" class="pre-release-badge">{{ t('release.prerelease') }}</span>
         <span class="status-inline" :class="statusClass(release.notification_status, release.snooze_until)">{{ statusLabel(release.notification_status, release.snooze_until) }}</span>
@@ -722,13 +722,25 @@ function toggleFind() {
 }
 
 .release-detail-tag {
+  font-family: var(--mono-font);
   font-weight: 600;
-  font-size: var(--fs-title);
-  color: var(--primary);
+  font-size: var(--fs-meta);
+  line-height: 1.45;
+  padding: 1px 7px;
+  border-radius: var(--radius-sm);
+  background: var(--primary-soft-bg);
+  border: 1px solid var(--primary-soft-border);
+  color: var(--primary-soft-text);
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.release-detail-tag.is-prerelease {
+  background: var(--neutral-soft-bg);
+  border: 1px dashed var(--border-strong);
+  color: var(--neutral-soft-text);
 }
 
 .release-detail-close {

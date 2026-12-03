@@ -2,23 +2,23 @@
 :root {
   color-scheme: light;
 
-  /* 基础色：白底 + 近黑文字，层次靠发丝边框与灰阶拉开 */
-  --bg: #ffffff;
-  --bg-subtle: #f4f4f5;
-  --bg-hover: #e9e9ec;
+  /* 基础色：极淡灰白画布 + 纯白卡片，自然拉开「纸张浮于桌面」的层次 */
+  --bg: #f5f6f8;
+  --bg-panel: #fafafc;
+  --bg-header-glass: rgba(245, 246, 248, 0.84);
+  --bg-subtle: #edeff2;
+  --bg-hover: #e4e7ed;
   --surface: #ffffff;
   --input-bg: #ffffff;
   --control-active: #ffffff;
 
   /* 悬停面：所有 hover 的背景都取它，不复用 --bg-subtle。
-     深色下 --bg-subtle(#1b1b20) 与 --surface(#18181c) 只差 1.03:1，
-     整行/整项扫过时等于没有反馈。浅色沿用原值，观感不变。 */
-  --hover-surface: #f4f4f5;
+     浅色需同时压过 --surface(#ffffff) 与画布 --bg(#f5f6f8)，保证卡片与平铺行均有清晰反馈。 */
+  --hover-surface: #eef0f4;
 
   /* 第二级悬停面：嵌在已抬升容器内的可点块（卡片里的摘要文本、行内按钮）。
-     它们若与容器的 hover 同色，就被容器自身底色吃掉；再抬一档后，
      深浅两套都保持相对 --hover-surface 约 1.10:1 的一步，与「底 → 一级悬停」同幅度。 */
-  --hover-surface-nested: #e9e9ec;
+  --hover-surface-nested: #e2e5eb;
 
   /* 唯一强调色：只用于链接、版本号、焦点与关键选中态 */
   --primary: #3e63dd;
@@ -38,10 +38,11 @@
   --on-ink: #ffffff;
 
   --text: #1c1c1f;
-  --text-muted: #71717a;
+  --text-secondary: #3f3f46;
+  --text-muted: #64646e;
   --text-faint: #a1a1aa;
-  --border: #eaeaed;
-  --border-strong: #d4d4d8;
+  --border: #e5e7ec;
+  --border-strong: #d1d5de;
 
   /* 语义色：低饱和，只以小圆点/小字出现 */
   --success: #15803d;
@@ -87,8 +88,8 @@
   --data-series-6: #9c5a4a;
   --data-series-other: #8b8b94;
 
-  /* 等宽字族：工具输出、代码块、时间戳 */
-  --mono-font: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  /* 等宽字族：工具输出、代码块、版本号、时间戳 */
+  --mono-font: 'JetBrains Mono', 'Cascadia Code', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
 
   /* 主滚动区纵向内边距；sticky 贴顶时按此值抵消（见 .app-main 与 .log-search-*） */
   --app-padding-y: 16px;
@@ -135,8 +136,10 @@
      指针跨卡时必然经过不属于任何卡的空白，没有延时会看到一暗一明的闪烁。 */
   --delay-hover-out: 120ms;
 
-  /* 阴影数级：仅浮层（下拉/菜单/Toast/Tooltip）使用，内容层一律无阴影 */
+  /* 阴影数级：卡片取极轻复合微阴影，浮层取 md/lg */
   --shadow-sm: none;
+  --shadow-card: 0 1px 2px rgba(23, 23, 26, 0.045), 0 1px 1px rgba(23, 23, 26, 0.02);
+  --shadow-sticky: 0 4px 12px -6px rgba(23, 23, 26, 0.10);
   --shadow-md: 0 4px 16px -4px rgba(23, 23, 26, 0.12);
   --shadow-lg: 0 12px 32px -8px rgba(23, 23, 26, 0.18);
 
@@ -161,6 +164,8 @@
   color-scheme: dark;
 
   --bg: #101013;
+  --bg-panel: #131317;
+  --bg-header-glass: rgba(16, 16, 19, 0.84);
   --bg-subtle: #1b1b20;
   --bg-hover: #26262c;
   --surface: #18181c;
@@ -185,6 +190,7 @@
   --on-ink: #17171a;
 
   --text: #e4e4e7;
+  --text-secondary: #c4c4cc;
   --text-muted: #9d9da6;
   --text-faint: #63636b;
   --border: #26262c;
@@ -229,6 +235,8 @@
   --data-series-other: #7c7c86;
 
   --shadow-sm: none;
+  --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.22);
+  --shadow-sticky: 0 6px 14px -6px rgba(0, 0, 0, 0.45);
   --shadow-md: 0 4px 16px -4px rgba(0, 0, 0, 0.5);
   --shadow-lg: 0 12px 32px -8px rgba(0, 0, 0, 0.6);
 

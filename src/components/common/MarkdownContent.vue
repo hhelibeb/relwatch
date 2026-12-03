@@ -245,8 +245,9 @@ onBeforeUnmount(() => {
 .markdown-body :deep(code) {
   font-family: var(--mono-font);
   font-size: 0.9em;
-  padding: 1px 4px;
+  padding: 1px 5px;
   background: var(--bg-subtle);
+  border: 1px solid var(--border);
   border-radius: var(--radius-xs);
 }
 
@@ -265,6 +266,7 @@ onBeforeUnmount(() => {
 
 .markdown-body :deep(pre code) {
   padding: 0;
+  border: none;
   background: transparent;
   font-size: var(--fs-meta);
   line-height: 1.5;

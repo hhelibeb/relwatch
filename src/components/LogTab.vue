@@ -226,19 +226,6 @@ onUnmounted(() => {
   </section>
 </template>
 <style scoped>
-.log-search {
-  position: sticky;
-  top: 0;
-  z-index: var(--z-sticky);
-  display: flex;
-  gap: 8px;
-  align-items: center;
-  margin-bottom: 12px;
-  padding: 0;
-  background: var(--bg);
-  transition: top var(--dur-state) var(--ease-out);
-}
-
 .btn-icon {
   display: inline-flex;
   align-items: center;

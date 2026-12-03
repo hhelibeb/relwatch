@@ -75,8 +75,8 @@ const emit = defineEmits<{
   flex-direction: column;
   align-items: flex-end;
   margin-top: 4px;
-  color: var(--text);
-  line-height: 1.55;
+  color: var(--text-secondary);
+  line-height: 1.65;
 }
 
 .release-content {
@@ -91,10 +91,10 @@ const emit = defineEmits<{
 
 .release-body-text {
   margin-top: 4px;
-  color: var(--text);
+  color: var(--text-secondary);
   font-size: var(--fs-body);
-  line-height: 1.6;
-  max-height: 9em;
+  line-height: 1.65;
+  max-height: calc(1.65em * 5);
   overflow: hidden;
   border-radius: var(--radius-sm);
   cursor: pointer;

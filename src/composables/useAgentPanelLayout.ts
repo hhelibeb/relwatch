@@ -9,7 +9,7 @@ export const AGENT_PANEL_DEFAULT_WIDTH = 440
 export const AGENT_PANEL_MIN_WIDTH = 280
 export const MAIN_MIN_WIDTH = 710
 export const MAIN_MIN_HEIGHT = 450
-export const AGENT_DIVIDER_WIDTH = 5
+export const AGENT_DIVIDER_WIDTH = 1
 
 export function clampMainWidth(w: number, totalW: number): number {
   const maxW = Math.max(MAIN_MIN_WIDTH, totalW - AGENT_DIVIDER_WIDTH - AGENT_PANEL_MIN_WIDTH)

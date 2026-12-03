@@ -49,7 +49,7 @@ const settingsStore = useSettingsStore()
 const catalog = useCatalogStore()
 const agentStore = useAgentStore()
 
-const { aiEnabled, showImportance, autoReadDetail } = storeToRefs(settingsStore)
+const { aiEnabled, showImportance, autoReadDetail, showSourceTypeIcons } = storeToRefs(settingsStore)
 const { agentEnabled } = storeToRefs(catalog)
 const { panelOpen: agentPanelOpen } = storeToRefs(agentStore)
 
@@ -401,9 +401,12 @@ function hideHfTooltip() {
 }
 
 // ── 源布局与视频元数据 ──
-const showReleaseRepo = computed(() => getSourceTypeDef(props.release.source_type)?.showRepoPrefix === true)
-const isYoutube = computed(() => getSourceTypeDef(props.release.source_type)?.youtubeLayout === true)
-const showReleaseTag = computed(() => getSourceTypeDef(props.release.source_type)?.showTag !== false)
+const sourceTypeDef = computed(() => getSourceTypeDef(props.release.source_type))
+const sourceTypeIcon = computed(() => sourceTypeDef.value?.icon ?? '/icons.svg#github-mark')
+const sourceTypeTitle = computed(() => (sourceTypeDef.value ? t(sourceTypeDef.value.titleKey) : t('source.type_github')))
+const showReleaseRepo = computed(() => sourceTypeDef.value?.showRepoPrefix === true)
+const isYoutube = computed(() => sourceTypeDef.value?.youtubeLayout === true)
+const showReleaseTag = computed(() => sourceTypeDef.value?.showTag !== false)
 const cardTitle = computed(() => {
   if (isYoutube.value) return ''
   return releaseTitleRedundant(props.release) ? '' : releaseDisplayTitle(props.release)
@@ -447,7 +450,7 @@ const youtubeViewTitle = computed(() =>
 // ── 搜索命中高亮 ──
 const cardEl = ref<HTMLElement | null>(null)
 const highlightOwner = {}
-const HIGHLIGHT_SKIP = 'button, time, .status-inline, .release-importance-chip, .release-flag-chip, .release-header-right, .release-hit-snippet, .md-code-lang'
+const HIGHLIGHT_SKIP = 'button, time, .status-inline, .release-source-badge, .release-importance-chip, .release-flag-chip, .release-header-right, .release-hit-snippet, .md-code-lang'
 
 function applySearchHighlight() {
   const tokens = tokenizeQuery(props.searchQuery ?? '')
@@ -531,6 +534,15 @@ onUnmounted(() => {
             @click="onSelectCheckboxClick"
           />
         </label>
+        <span
+          v-if="showSourceTypeIcons"
+          class="release-source-badge"
+          :class="release.source_type"
+          :title="sourceTypeTitle"
+          aria-hidden="true"
+        >
+          <svg><use :href="sourceTypeIcon" /></svg>
+        </span>
         <span v-if="showReleaseRepo" class="release-repo" :title="`${release.owner}/${release.repo}`">{{ release.owner }}/{{ release.repo }}</span>
         <span v-else-if="isYoutube" class="release-repo release-repo-yt" :title="youtubeChannelName">{{ youtubeChannelName }}</span>
         <span
@@ -688,6 +700,7 @@ onUnmounted(() => {
   background: var(--surface);
   border-radius: var(--radius);
   border: 1px solid var(--border);
+  box-shadow: var(--shadow-card);
   transition: background-color var(--dur-hover) var(--ease-out);
   container-type: inline-size;
 }
@@ -755,6 +768,42 @@ onUnmounted(() => {
   flex: 1;
 }
 
+.release-source-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+}
+
+.release-source-badge svg {
+  width: 11px;
+  height: 11px;
+}
+
+.release-source-badge.github {
+  background: #181717;
+  color: #ffffff;
+}
+
+.release-source-badge.huggingface {
+  background: #ffffff;
+  color: #ffd21e;
+  border: 1px solid var(--border);
+}
+
+.release-source-badge.youtube {
+  background: #ff0000;
+  color: #ffffff;
+}
+
+.release-source-badge.bilibili {
+  background: #fb7299;
+  color: #ffffff;
+}
+
 .release-repo {
   font-size: var(--fs-body);
   font-weight: 600;
@@ -766,13 +815,25 @@ onUnmounted(() => {
 }
 
 .release-tag {
+  font-family: var(--mono-font);
   font-weight: 600;
-  font-size: var(--fs-title);
-  color: var(--primary);
+  font-size: var(--fs-meta);
+  line-height: 1.45;
+  padding: 1px 7px;
+  border-radius: var(--radius-sm);
+  background: var(--primary-soft-bg);
+  border: 1px solid var(--primary-soft-border);
+  color: var(--primary-soft-text);
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.is-prerelease .release-tag:not(.release-tag-hf) {
+  background: var(--neutral-soft-bg);
+  border: 1px dashed var(--border-strong);
+  color: var(--neutral-soft-text);
 }
 
 .release-repo-yt {
@@ -803,6 +864,12 @@ onUnmounted(() => {
 
 .release-tag-hf {
   cursor: help;
+  font-family: inherit;
+  font-size: var(--fs-body);
+  padding: 0;
+  background: transparent;
+  border: none;
+  color: var(--primary);
   text-decoration: underline dotted var(--primary-soft-border);
 }
 
