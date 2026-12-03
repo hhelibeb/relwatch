@@ -1072,6 +1072,10 @@ describe('ReleaseItem.vue — 摘要截断测量（窗口缩放回归）', () =>
     Object.defineProperty(el, 'clientWidth', { configurable: true, value: w })
   }
 
+  function nextFrame() {
+    return new Promise<void>((resolve) => requestAnimationFrame(() => resolve()))
+  }
+
   it('窗口缩窄触发截断后，重复测量不会在两态间振荡（按钮闪现/盖字回归）', async () => {    let roCallback: (() => void) | null = null
     class FakeResizeObserver {
       constructor(cb: () => void) { roCallback = cb }
@@ -1104,12 +1108,14 @@ describe('ReleaseItem.vue — 摘要截断测量（窗口缩放回归）', () =>
       // avail = 100 - 62 - 8 = 30 → 第三行最多再放 3 字符（20~22）
       setClientWidth(textEl(), 100)
       roCallback!()
+      await nextFrame()
       await nextTick()
       expect(line().classes()).toContain('has-third-line')
       expect(textEl().textContent).toBe('a'.repeat(23) + '…')
 
       // 宽度未变时 RO 回调被守卫跳过，状态保持稳定（不随高度变化反复重测）
       roCallback!()
+      await nextFrame()
       await nextTick()
       expect(line().classes()).toContain('has-third-line')
       expect(textEl().textContent).toBe('a'.repeat(23) + '…')
@@ -1119,6 +1125,7 @@ describe('ReleaseItem.vue — 摘要截断测量（窗口缩放回归）', () =>
       // avail = 92 - 62 - 8 = 22 → 第三行最多再放 2 字符（20~21）
       setClientWidth(textEl(), 92)
       roCallback!()
+      await nextFrame()
       await nextTick()
       expect(line().classes()).toContain('has-third-line')
       expect(textEl().textContent).toBe('a'.repeat(22) + '…')
@@ -1179,6 +1186,7 @@ describe('ReleaseItem.vue — 摘要截断测量（窗口缩放回归）', () =>
 
       setClientWidth(textEl, 100)
       roCallback!()
+      await nextFrame()
       await nextTick()
 
       const shown = textEl.textContent ?? ''
@@ -1245,6 +1253,7 @@ describe('ReleaseItem.vue — 摘要截断测量（窗口缩放回归）', () =>
 
       setClientWidth(textEl, 100) // avail = 100 - 62 - 8 = 30，恰好等于第三行宽度
       roCallback!()
+      await nextFrame()
       await nextTick()
 
       // 第三行宽 30px 恰好放得下，但后面还有两行：必须仍有手动截断（3 行内 + 省略号）

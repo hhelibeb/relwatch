@@ -272,6 +272,10 @@ describe('VirtualList.vue — v-show 隐藏容器显示后行高重测', () => {
     Object.defineProperty(HTMLElement.prototype, 'offsetHeight', originalDescriptor)
   })
 
+  function nextFrame() {
+    return new Promise<void>((resolve) => requestAnimationFrame(() => resolve()))
+  }
+
   function fireResize() {
     for (const inst of roInstances) inst.cb([], inst as any)
   }
@@ -314,6 +318,7 @@ describe('VirtualList.vue — v-show 隐藏容器显示后行高重测', () => {
 
     // 模拟 v-show 从隐藏变为可见 → 观察容器自身的 ResizeObserver 触发重测
     fireResize()
+    await nextFrame()
     await flushPromises()
 
     // 首屏行（id 1/2/3）测出真实高度后总高收敛：38400 + (300-120) * 2 = 38760
@@ -379,6 +384,7 @@ describe('VirtualList.vue — 行内高度变化重测', () => {
     const rowRo = roInstances.find((inst) => inst.targets.some((t) => t.hasAttribute('data-vkey')))!
     const firstRow = rowRo.targets.find((t) => (t as HTMLElement).dataset.vkey === '1')!
     rowRo.cb([{ target: firstRow } as unknown as ResizeObserverEntry], rowRo as unknown as ResizeObserver)
+    await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()))
     await flushPromises()
 
     expect(tops()[1]).toContain('308px')

@@ -27,9 +27,27 @@ export function useLineClamp(opts: {
   const hasThirdLine = ref(false)
   const EXPAND_GAP = opts.gap ?? 8
   let resizeObserver: ResizeObserver | null = null
+  let rafId = 0
   // 上次测量时的行宽：ResizeObserver 仅在宽度变化时重测（行数/截断点只受宽度影响），
   // 避免「截断状态切换 → 容器高度变化 → 触发观察 → 再切换」的自激振荡回路
   let lastWidth = -1
+
+  function cancelScheduledMeasure() {
+    if (rafId) {
+      cancelAnimationFrame(rafId)
+      rafId = 0
+    }
+  }
+
+  function scheduleMeasure() {
+    if (rafId) return
+    rafId = requestAnimationFrame(() => {
+      rafId = 0
+      const w = textRef.value?.clientWidth ?? -1
+      if (w === lastWidth) return
+      measureLayout()
+    })
+  }
 
   function rangeLineCount(node: Node, end: number): number {
     const range = document.createRange()
@@ -159,6 +177,7 @@ export function useLineClamp(opts: {
   }
 
   function refresh() {
+    cancelScheduledMeasure()
     void nextTick(measureLayout)
     // ResizeObserver 监听容器宽度变化（窗口缩放 → 行数/截断点变化）
     resizeObserver?.disconnect()
@@ -166,10 +185,11 @@ export function useLineClamp(opts: {
     const parent = textRef.value?.parentElement
     if (parent && typeof ResizeObserver !== 'undefined') {
       resizeObserver = new ResizeObserver(() => {
-        // 仅宽度变化才重测：截断状态切换本身会改变容器高度，不过滤会形成振荡回路
+        // 仅宽度变化才重测，且推迟到 rAF：回调内同步改写 hasThirdLine/display 会
+        // 在同帧 ResizeObserver 周期内改变自身与祖先 .virtual-item 高度，触发 loop 报错
         const w = textRef.value?.clientWidth ?? -1
         if (w === lastWidth) return
-        measureLayout()
+        scheduleMeasure()
       })
       resizeObserver.observe(parent)
     }
@@ -177,7 +197,10 @@ export function useLineClamp(opts: {
 
   watch(() => opts.text(), refresh)
   onMounted(refresh)
-  onUnmounted(() => resizeObserver?.disconnect())
+  onUnmounted(() => {
+    cancelScheduledMeasure()
+    resizeObserver?.disconnect()
+  })
 
   return { textRef, display, hasThirdLine, refresh }
 }

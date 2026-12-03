@@ -23,6 +23,7 @@ const props = withDefaults(defineProps<{
 const EDGE_PADDING = 12
 
 const containerEl = ref<HTMLElement | null>(null)
+const visibilityProbeEl = ref<HTMLElement | null>(null)
 const scrollTop = ref(0)
 const viewport = ref(0)
 // 行高缓存：shallowRef 保证测量写回后触发 measured/visibleRows 重算，行重排收敛
@@ -31,6 +32,8 @@ const heights = shallowRef(new Map<string, number>())
 let scrollParent: HTMLElement | null = null
 let ro: ResizeObserver | null = null
 let roSelf: ResizeObserver | null = null
+let viewportRafId = 0
+let remeasureRafId = 0
 
 const virtualizing = computed(() => props.items.length > props.virtualizeThreshold)
 
@@ -88,7 +91,9 @@ const visibleRows = computed(() => {
 // 图片到达）改变高度时父级不会重发 ref，绝对定位的 .virtual-item 仍按旧高度摆位，
 // 高了就压住下一张、矮了就留空。故每行另挂一个 ResizeObserver，高度一变就回写缓存。
 const observedRows = new Map<string, HTMLElement>()
+const pendingItemNodes = new Set<HTMLElement>()
 let itemRo: ResizeObserver | null = null
+let itemRafId = 0
 
 function writeHeight(key: string, h: number): void {
   if (h > 0 && heights.value.get(key) !== h) {
@@ -96,14 +101,33 @@ function writeHeight(key: string, h: number): void {
   }
 }
 
+function flushPendingItemHeights() {
+  itemRafId = 0
+  let next: Map<string, number> | null = null
+  for (const node of pendingItemNodes) {
+    const key = node.dataset.vkey
+    if (!key || observedRows.get(key) !== node) continue
+    const h = node.offsetHeight
+    if (h > 0 && (next ?? heights.value).get(key) !== h) {
+      if (!next) next = new Map(heights.value)
+      next.set(key, h)
+    }
+  }
+  pendingItemNodes.clear()
+  if (next) heights.value = next
+}
+
 function ensureItemRo(): ResizeObserver | null {
   if (typeof ResizeObserver === 'undefined') return null
   if (!itemRo) {
+    // 推迟到 rAF 批量回写：ResizeObserver 回调内同步更新 heights 会在同帧 microtask 改变
+    // 列表高度与滚动条，触发祖先/同层节点的 ResizeObserver loop 报错
     itemRo = new ResizeObserver((entries) => {
       for (const entry of entries) {
-        const node = entry.target as HTMLElement
-        const key = node.dataset.vkey
-        if (key) writeHeight(key, node.offsetHeight)
+        pendingItemNodes.add(entry.target as HTMLElement)
+      }
+      if (!itemRafId) {
+        itemRafId = requestAnimationFrame(flushPendingItemHeights)
       }
     })
   }
@@ -116,6 +140,7 @@ function recordRow(row: { item: T; index: number }, el: unknown) {
     const prev = observedRows.get(key)
     if (prev) {
       itemRo?.unobserve(prev)
+      pendingItemNodes.delete(prev)
       observedRows.delete(key)
     }
     return
@@ -133,10 +158,17 @@ function recordRow(row: { item: T; index: number }, el: unknown) {
 function remeasureVisibleRows() {
   const root = containerEl.value
   if (!root || root.offsetHeight === 0) return
+  let next: Map<string, number> | null = null
   for (const el of root.querySelectorAll<HTMLElement>('.virtual-item')) {
     const key = el.dataset.vkey
-    if (key) writeHeight(key, el.offsetHeight)
+    if (!key) continue
+    const h = el.offsetHeight
+    if (h > 0 && (next ?? heights.value).get(key) !== h) {
+      if (!next) next = new Map(heights.value)
+      next.set(key, h)
+    }
   }
+  if (next) heights.value = next
 }
 
 function findScrollParent(el: HTMLElement): HTMLElement | null {
@@ -168,12 +200,22 @@ async function setupScroll() {
   parent.addEventListener('scroll', onScroll, { passive: true })
   if (typeof ResizeObserver !== 'undefined') {
     ro = new ResizeObserver(() => {
-      viewport.value = parent.clientHeight
+      if (viewportRafId) return
+      viewportRafId = requestAnimationFrame(() => {
+        viewportRafId = 0
+        if (scrollParent) viewport.value = scrollParent.clientHeight
+      })
     })
     ro.observe(parent)
-    // 观察容器自身：v-show 隐藏→可见时尺寸 0→非0 触发，重新测量行高
-    roSelf = new ResizeObserver(remeasureVisibleRows)
-    roSelf.observe(root)
+    // 观察独立固定高度探针而非容器自身，且回写推迟到 rAF，避免总高变化唤醒重测或同帧 loop
+    roSelf = new ResizeObserver(() => {
+      if (remeasureRafId) return
+      remeasureRafId = requestAnimationFrame(() => {
+        remeasureRafId = 0
+        remeasureVisibleRows()
+      })
+    })
+    roSelf.observe(visibilityProbeEl.value ?? root)
   }
 }
 
@@ -182,6 +224,19 @@ function teardownScroll() {
     scrollParent.removeEventListener('scroll', onScroll)
     scrollParent = null
   }
+  if (viewportRafId) {
+    cancelAnimationFrame(viewportRafId)
+    viewportRafId = 0
+  }
+  if (remeasureRafId) {
+    cancelAnimationFrame(remeasureRafId)
+    remeasureRafId = 0
+  }
+  if (itemRafId) {
+    cancelAnimationFrame(itemRafId)
+    itemRafId = 0
+  }
+  pendingItemNodes.clear()
   ro?.disconnect()
   ro = null
   roSelf?.disconnect()
@@ -290,6 +345,7 @@ onUnmounted(teardownScroll)
 
 <template>
   <div v-if="virtualizing" ref="containerEl" class="virtual-list" :style="{ height: measured.total + 'px' }">
+    <div ref="visibilityProbeEl" class="virtual-probe" aria-hidden="true"></div>
     <div
       v-for="row in visibleRows"
       :key="keyOf(row.item, row.index)"
@@ -311,6 +367,16 @@ onUnmounted(teardownScroll)
 <style scoped>
 .virtual-list {
   position: relative;
+}
+
+.virtual-probe {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 1px;
+  pointer-events: none;
+  visibility: hidden;
 }
 
 .virtual-item {
