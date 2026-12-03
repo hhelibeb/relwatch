@@ -171,13 +171,31 @@ describe('ReleaseItem.vue — 渲染', () => {
     expect(wrapper.find('.release-item').classes()).not.toContain('is-prerelease')
   })
 
-  it('snoozed 且 snooze_until 有值时显示提醒时间', () => {
-    const wrapper = mountRelease(createRelease({
+  it('snoozed 未到期时显示提醒时间，到期转为未读后不再显示过期时间', () => {
+    const future = new Date(Date.now() + 86_400_000).toISOString()
+    const active = mountRelease(createRelease({
+      notification_status: 'snoozed',
+      snooze_until: future,
+    }))
+    expect(active.text()).toContain(t('release.snooze_until', '2024-06-15'))
+    expect(active.find('.release-item').classes()).not.toContain('is-unread')
+
+    const expired = mountRelease(createRelease({
       notification_status: 'snoozed',
       snooze_until: '2025-06-10T00:00:00Z',
     }))
+    expect(expired.find('.release-item').classes()).toContain('is-unread')
+    expect(expired.text()).not.toContain(t('release.snooze_until', '2024-06-15'))
+  })
 
-    expect(wrapper.text()).toContain(t('release.snooze_until', '2024-06-15'))
+  it('已读卡片静默隐藏 status-inline，未读卡片标记 is-unread', () => {
+    const readCard = mountRelease(createRelease({ notification_status: 'clicked' }))
+    expect(readCard.find('.release-item').classes()).toContain('is-read')
+    expect(readCard.find('.status-inline').exists()).toBe(false)
+
+    const unreadCard = mountRelease(createRelease({ notification_status: 'pending' }))
+    expect(unreadCard.find('.release-item').classes()).toContain('is-unread')
+    expect(unreadCard.find('.status-inline').exists()).toBe(true)
   })
 
   it('AI 摘要存在时渲染摘要行', () => {

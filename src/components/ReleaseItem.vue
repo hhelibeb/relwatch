@@ -401,6 +401,9 @@ function hideHfTooltip() {
 }
 
 // ── 源布局与视频元数据 ──
+// isUnread 传入 snooze_until 用于视觉状态（到期即视为未读）；右侧忽略按钮不传 snooze_until，以便未到期时仍可取消提醒
+const isUnread = computed(() => isUnreadStatus(props.release.notification_status, props.release.snooze_until))
+const isRead = computed(() => isReadStatus(props.release.notification_status))
 const sourceTypeDef = computed(() => getSourceTypeDef(props.release.source_type))
 const sourceTypeIcon = computed(() => sourceTypeDef.value?.icon ?? '/icons.svg#github-mark')
 const sourceTypeTitle = computed(() => (sourceTypeDef.value ? t(sourceTypeDef.value.titleKey) : t('source.type_github')))
@@ -515,6 +518,8 @@ onUnmounted(() => {
     :class="[
       {
         'is-prerelease': release.prerelease,
+        'is-unread': isUnread,
+        'is-read': isRead,
         'release-highlight': props.highlighted,
         'release-selected': props.selected,
         'release-checked': props.selectable && props.checked,
@@ -560,12 +565,12 @@ onUnmounted(() => {
         <span v-if="showImportance && releaseImportanceText(release)" class="release-importance-chip" :class="releaseImportanceClass(release)">
           {{ releaseImportanceText(release) }}
         </span>
-        <span class="status-inline" :class="statusClass(release.notification_status, release.snooze_until)">
+        <span v-if="!isRead" class="status-inline" :class="statusClass(release.notification_status, release.snooze_until)">
           {{ statusLabel(release.notification_status, release.snooze_until) }}
         </span>
       </div>
       <div class="release-header-right">
-        <span v-if="release.notification_status === 'snoozed' && release.snooze_until" class="release-status-meta">
+        <span v-if="release.notification_status === 'snoozed' && release.snooze_until && !isUnread" class="release-status-meta">
           {{ t('release.snooze_until', formatDate(release.snooze_until)) }}
         </span>
         <button
@@ -707,6 +712,22 @@ onUnmounted(() => {
 
 .release-item:hover {
   background: var(--hover-surface);
+}
+
+.release-item.is-unread::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 7px;
+  bottom: 7px;
+  width: 3px;
+  border-radius: 0 var(--radius-xs) var(--radius-xs) 0;
+  background: var(--primary);
+}
+
+.release-item.is-read .release-repo:not(.release-repo-yt) {
+  color: var(--text-secondary);
+  font-weight: 500;
 }
 
 .release-item.release-highlight {
