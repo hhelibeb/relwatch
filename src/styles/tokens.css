@@ -256,3 +256,89 @@
 
   --select-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12'%3E%3Cpath fill='none' stroke='%239d9da6' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round' d='M3 4.5l3 3 3-3'/%3E%3C/svg%3E");
 }
+
+[data-theme="paper"] {
+  color-scheme: light;
+
+  --bg: #f3f0e8;
+  --bg-panel: #f6f3ec;
+  --bg-header-glass: rgba(243, 240, 232, 0.86);
+  --bg-subtle: #ebe6db;
+  --bg-hover: #e2dcd0;
+  --surface: #faf8f3;
+  --input-bg: #fcfbf7;
+  --control-active: #fcfbf7;
+
+  --hover-surface: #ece8de;
+  --hover-surface-nested: #e1dcd0;
+
+  --primary: #3659c7;
+  --primary-hover: #2c4bb0;
+  --on-primary: #faf8f3;
+
+  --ink: #2c2822;
+  --ink-hover: #1d1a16;
+  --on-ink: #faf8f3;
+
+  --text: #27241f;
+  --text-secondary: #49443c;
+  --text-muted: #666056;
+  --text-faint: #968f83;
+  --border: #e3ddd0;
+  --border-strong: #cdc5b4;
+
+  --success: #1b7340;
+  --warning: #9a5d0c;
+  --danger: #b42318;
+  --danger-hover: #911c13;
+
+  --primary-soft-bg: #e7ecf7;
+  --primary-soft-border: #c9d5ef;
+  --primary-soft-text: #2c4bb0;
+  --success-soft-bg: #e4efe6;
+  --success-soft-text: #1b7340;
+  --warning-soft-bg: #f4ead2;
+  --warning-soft-text: #8c540a;
+  --danger-soft-bg: #f6e4e1;
+  --danger-soft-text: #b42318;
+  --info-soft-bg: #e7ecf7;
+  --info-soft-text: #2c4bb0;
+  --purple-soft-bg: #ebe6db;
+  --purple-soft-text: #666056;
+  --orange-soft-bg: #ebe6db;
+  --orange-soft-text: #666056;
+  --neutral-soft-bg: #ebe6db;
+  --neutral-soft-text: #666056;
+
+  --heat-1: #e7ecf7;
+  --heat-2: #c9d5ef;
+  --heat-3: #9eb3e5;
+  --heat-4: #728fda;
+
+  --data-series-1: #4161b8;
+  --data-series-2: #2b7570;
+  --data-series-3: #996918;
+  --data-series-4: #7454a3;
+  --data-series-5: #2a7548;
+  --data-series-6: #965242;
+  --data-series-other: #7d766b;
+
+  --shadow-sm: none;
+  --shadow-card: 0 1px 2px rgba(39, 36, 31, 0.05), 0 1px 1px rgba(39, 36, 31, 0.025);
+  --shadow-sticky: 0 4px 12px -6px rgba(39, 36, 31, 0.10);
+  --shadow-md: 0 4px 16px -4px rgba(39, 36, 31, 0.12);
+  --shadow-lg: 0 12px 32px -8px rgba(39, 36, 31, 0.18);
+
+  --flag-1: #c83236;
+  --flag-2: #d96909;
+  --flag-3: #a87e00;
+  --flag-4: #157515;
+  --flag-5: #0f65b5;
+  --flag-6: #7d59bd;
+
+  --focus-ring: 0 0 0 3px rgba(54, 89, 199, 0.20);
+  --accent-prerelease: #666056;
+  --accent-medium: #9a5d0c;
+
+  --select-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12'%3E%3Cpath fill='none' stroke='%23666056' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round' d='M3 4.5l3 3 3-3'/%3E%3C/svg%3E");
+}

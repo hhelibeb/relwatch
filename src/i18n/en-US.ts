@@ -197,6 +197,7 @@ export default {
   'settings.theme': 'Theme',
   'settings.theme_system': 'Follow System',
   'settings.theme_light': 'Light',
+  'settings.theme_paper': 'Paper (Warm)',
   'settings.theme_dark': 'Dark',
   'settings.font_scale': 'Font size',
   'settings.font_scale_90': 'Small (90%)',

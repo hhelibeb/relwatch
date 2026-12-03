@@ -22,6 +22,7 @@ const languageOptions = computed(() =>
 const themeOptions = computed(() => [
   { value: 'system', label: t('settings.theme_system') },
   { value: 'light', label: t('settings.theme_light') },
+  { value: 'paper', label: t('settings.theme_paper') },
   { value: 'dark', label: t('settings.theme_dark') },
 ])
 

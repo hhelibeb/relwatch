@@ -161,13 +161,25 @@ describe('设计 token 守卫', () => {
     expect(LEGACY_PALETTE.filter((c) => css.includes(c))).toEqual([])
   })
 
-  it('语义色在深浅两套主题下成对定义', () => {
+  it('语义色在全部主题下成对定义', () => {
     const light = declarationsIn(':root {')
     const dark = declarationsIn('[data-theme="dark"] {')
+    const paper = declarationsIn('[data-theme="paper"] {')
     expect(light.length).toBeGreaterThan(0)
     expect(dark.length).toBeGreaterThan(0)
+    expect(paper.length).toBeGreaterThan(0)
     expect(THEMED_TOKENS.filter((t) => !light.includes(t))).toEqual([])
     expect(THEMED_TOKENS.filter((t) => !dark.includes(t))).toEqual([])
+    expect(THEMED_TOKENS.filter((t) => !paper.includes(t))).toEqual([])
+  })
+
+  it('paper 主题覆盖 dark 主题的全部 token 声明', () => {
+    const dark = new Set(declarationsIn('[data-theme="dark"] {'))
+    const paper = new Set(declarationsIn('[data-theme="paper"] {'))
+    const missingInPaper = [...dark].filter((t) => !paper.has(t))
+    const extraInPaper = [...paper].filter((t) => !dark.has(t))
+    expect(missingInPaper).toEqual([])
+    expect(extraInPaper).toEqual([])
   })
 
   it('补齐的变量已定义，且引用处不再藏 fallback 色值', () => {
@@ -336,8 +348,8 @@ describe('列表 hover 语言守卫', () => {
     return (hi + 0.05) / (lo + 0.05)
   }
 
-  it('二级悬停面在深浅两套都比一级高一档', () => {
-    for (const theme of [':root {', '[data-theme="dark"] {']) {
+  it('二级悬停面在全部主题下都比一级高一档', () => {
+    for (const theme of [':root {', '[data-theme="dark"] {', '[data-theme="paper"] {']) {
       const base = tokenValue(theme, HOVER_TOKENS.base)
       const nested = tokenValue(theme, HOVER_TOKENS.nested)
       expect(base && nested, `${theme} 缺少悬停面 token`).toBeTruthy()
@@ -437,15 +449,17 @@ describe('图表系列色守卫', () => {
     return (hi + 0.05) / (lo + 0.05)
   }
 
-  it('系列色在深浅两套主题下成对定义', () => {
+  it('系列色在全部主题下成对定义', () => {
     const light = declarationsIn(':root {')
     const dark = declarationsIn('[data-theme="dark"] {')
+    const paper = declarationsIn('[data-theme="paper"] {')
     expect(SERIES.filter((t) => !light.includes(t))).toEqual([])
     expect(SERIES.filter((t) => !dark.includes(t))).toEqual([])
+    expect(SERIES.filter((t) => !paper.includes(t))).toEqual([])
   })
 
   it('每段色块对所在主题的背景至少 3:1', () => {
-    for (const theme of [':root {', '[data-theme="dark"] {']) {
+    for (const theme of [':root {', '[data-theme="dark"] {', '[data-theme="paper"] {']) {
       const surface = hexOf(theme, '--surface')
       expect(surface, `${theme} 缺少 --surface`).toBeTruthy()
       for (const token of SERIES) {

@@ -197,6 +197,7 @@ export default {
   'settings.theme': '主题',
   'settings.theme_system': '跟随系统',
   'settings.theme_light': '白天模式',
+  'settings.theme_paper': '暖纸模式',
   'settings.theme_dark': '夜间模式',
   'settings.font_scale': '字体大小',
   'settings.font_scale_90': '小 (90%)',
