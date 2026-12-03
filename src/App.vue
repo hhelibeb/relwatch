@@ -303,9 +303,29 @@ onUnmounted(() => {
     >
       <div class="app">
         <header class="app-header">
-          <div class="header-top">
-            <h1>{{ t('app.title') }}</h1>
+          <div class="header-bar">
+            <div class="header-left">
+              <h1>{{ t('app.title') }}</h1>
+              <span class="header-brand-divider" aria-hidden="true"></span>
+              <nav class="tabs">
+                <button :class="{ active: activeTab === 'sources' }" :title="t('tab.sources') + ' (Ctrl+1)'" @click="activeTab = 'sources'"><svg class="tab-icon"><use href="/icons.svg#sources-icon" /></svg>{{ t('tab.sources') }}</button>
+                <button :class="{ active: activeTab === 'releases' }" :title="t('tab.releases') + ' (Ctrl+2)'" @click="activeTab = 'releases'"><svg class="tab-icon"><use href="/icons.svg#release-icon" /></svg>{{ t('tab.releases') }}</button>
+                <button :class="{ active: activeTab === 'logs' }" :title="t('tab.logs') + ' (Ctrl+3)'" @click="activeTab = 'logs'"><svg class="tab-icon"><use href="/icons.svg#log-icon" /></svg>{{ t('tab.logs') }}</button>
+                <button :class="{ active: activeTab === 'settings' }" :title="t('tab.settings') + ' (Ctrl+4)'" @click="activeTab = 'settings'"><svg class="tab-icon"><use href="/icons.svg#settings-icon" /></svg>{{ t('tab.settings') }}</button>
+              </nav>
+            </div>
             <div class="header-top-actions">
+              <span
+                v-if="countdown"
+                class="countdown-text"
+                :title="t('app.next_check') + countdown"
+              >
+                <svg class="countdown-icon" viewBox="0 0 16 16" aria-hidden="true">
+                  <circle cx="8" cy="8" r="6" fill="none" stroke="currentColor" stroke-width="1.4" />
+                  <path d="M8 4.8V8l2.2 1.4" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" />
+                </svg>
+                <span>{{ countdown }}</span>
+              </span>
               <button
                 v-if="agentConfig?.enabled"
                 class="release-agent-btn"
@@ -317,19 +337,11 @@ onUnmounted(() => {
                 <svg class="release-agent-btn-arrow"><use :href="agentPanelOpen ? '/icons.svg#chevron-left-icon' : '/icons.svg#chevron-right-icon'" /></svg>
               </button>
               <span v-if="agentConfig?.enabled" class="header-actions-divider"></span>
-              <button class="btn-primary" :disabled="polling || sourceChecking" :title="t('app.check_now') + ' (Ctrl+R)'" @click="catalog.handlePoll()">
-                {{ polling || sourceChecking ? t('app.checking') : t('app.check_now') }}
+              <button class="btn-primary header-check-btn" :disabled="polling || sourceChecking" :title="t('app.check_now') + ' (Ctrl+R)'" @click="catalog.handlePoll()">
+                <svg class="header-check-icon" :class="{ spinning: polling || sourceChecking }" aria-hidden="true"><use href="/icons.svg#refresh-icon" /></svg>
+                <span>{{ polling || sourceChecking ? t('app.checking') : t('app.check_now') }}</span>
               </button>
             </div>
-          </div>
-          <div class="header-bottom">
-            <nav class="tabs">
-              <button :class="{ active: activeTab === 'sources' }" :title="t('tab.sources') + ' (Ctrl+1)'" @click="activeTab = 'sources'"><svg class="tab-icon"><use href="/icons.svg#sources-icon" /></svg>{{ t('tab.sources') }}</button>
-              <button :class="{ active: activeTab === 'releases' }" :title="t('tab.releases') + ' (Ctrl+2)'" @click="activeTab = 'releases'"><svg class="tab-icon"><use href="/icons.svg#release-icon" /></svg>{{ t('tab.releases') }}</button>
-              <button :class="{ active: activeTab === 'logs' }" :title="t('tab.logs') + ' (Ctrl+3)'" @click="activeTab = 'logs'"><svg class="tab-icon"><use href="/icons.svg#log-icon" /></svg>{{ t('tab.logs') }}</button>
-              <button :class="{ active: activeTab === 'settings' }" :title="t('tab.settings') + ' (Ctrl+4)'" @click="activeTab = 'settings'"><svg class="tab-icon"><use href="/icons.svg#settings-icon" /></svg>{{ t('tab.settings') }}</button>
-            </nav>
-            <span class="countdown-text" v-if="countdown">{{ t('app.next_check') }}{{ countdown }}</span>
           </div>
         </header>
 
@@ -428,7 +440,8 @@ onUnmounted(() => {
 .header-top-actions {
   display: flex;
   align-items: center;
-  gap: 14px;
+  gap: 10px;
+  flex-shrink: 0;
 }
 
 .header-actions-divider {
@@ -436,6 +449,45 @@ onUnmounted(() => {
   height: 16px;
   background: var(--border);
   flex-shrink: 0;
+}
+
+.header-check-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 12px;
+  white-space: nowrap;
+}
+
+.header-check-icon {
+  width: 13px;
+  height: 13px;
+  flex-shrink: 0;
+}
+
+.header-check-icon.spinning {
+  animation: header-spin 0.9s linear infinite;
+}
+
+@container (max-width: 680px) {
+  .header-check-btn {
+    padding: 6px 8px;
+  }
+
+  .header-check-btn span {
+    display: none;
+  }
+}
+
+@keyframes header-spin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .header-check-icon.spinning {
+    animation: none;
+  }
 }
 
 .agent-divider {

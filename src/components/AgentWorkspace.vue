@@ -257,7 +257,9 @@ onUnmounted(() => {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 10px 14px;
+  height: var(--header-height);
+  padding: 0 14px;
+  flex-shrink: 0;
   border-bottom: 1px solid var(--border);
   background: var(--bg-panel);
 }
