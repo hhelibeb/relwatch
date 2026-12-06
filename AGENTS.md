@@ -1,28 +1,41 @@
-# Release 工作流
+# 项目概览与日常约定
 
-准备发布新版本时，必须先加载 `.pi/skills/release/SKILL.md` 中的 release skill，严格按照其中的流程执行。
+本项目是 Tauri v2 桌面应用 **RelWatch**（前端 Vue 3 + TypeScript + Vite，后端 Rust + SQLite）。
 
-# Commit 工作流
+- **包管理器**：统一使用 `pnpm`（见 `package.json` 的 `packageManager`），不要使用 `npm` / `npx`。
+- **目录边界**：前端在根目录 `src/`，Rust 工程在 `src-tauri/`（执行 `cargo` 命令需进入 `src-tauri/`）。
+- **前后端类型绑定**：`src/bindings.ts` 由 `tauri-specta` 自动生成，**不要手改**。修改 Rust 侧 Tauri command、event 或导出类型后，必须运行 `(cd src-tauri && cargo test export_typescript_bindings)` 重新生成并一并提交。
+- **不要本地直跑 `tauri build`**：`src-tauri/tauri.conf.json` 开启了 `bundle.createUpdaterArtifacts: true`，本地缺少签名私钥环境变量会直接构建失败；打包与更新产物验证走 CI Draft Release。
+- **CI 门禁提醒**：除类型、Lint、单测、Clippy 和 `bindings.ts` 同步检查外，CI 还包含前后端覆盖率门槛（前端见 `vitest.config.ts`，后端 `cargo llvm-cov --fail-under-lines 70`）。
 
-未经用户允许，不要自行commit、push。准备Commit时，必须先加载 `.pi/skills/commit/SKILL.md` 中的 commit skill
+# 工作流
+
+- **Commit**：未经用户明确要求，不要自行 `git commit` 或 `git push`。准备提交时，先加载 `.pi/skills/commit/SKILL.md` 并按其中流程执行。
+- **Release**：准备发布新版本时，先加载 `.pi/skills/release/SKILL.md` 并按其中流程执行。
 
 # 术语约定
 
-本项目是 Tauri 桌面应用 **relwatch**。用户提到的以下术语**默认指 relwatch 应用内置功能**，与任何外部 Agent 工具（如 pi 自身）无关：
+用户提到的以下术语**默认指 RelWatch 应用自身的功能**，除非明确说明，否则不要和外部 Agent 工具（如 pi 自身的 subagent、worktree 等）混淆：
 
-- **"Agent 工作区"**：relwatch 右侧聊天面板（`src/components/AgentWorkspace.vue`），可拖入监控源/版本、@ 选 Skill、与本地 pi Agent（RPC 常驻进程）对话。
-  - 后端：`src-tauri/src/agent.rs`、`src-tauri/src/agent_rpc.rs`、`src-tauri/src/db/agent.rs`
-  - 数据：SQLite `agent_runs` 表；会话文件 `%APPDATA%\RelWatch\agent-sessions\ws-<session_key>.jsonl`
+- **Agent 工作区**：RelWatch 右侧内置聊天面板，支持拖入监控源/版本、`@` 选 Skill、通过 RPC 与本地 pi 常驻进程交互。
+  - 前端：`src/components/AgentWorkspace.vue` 及 `src/components/agent/`
+  - 后端：`src-tauri/src/agent/`、`src-tauri/src/agent_rpc/`、`src-tauri/src/agent_session.rs`、`src-tauri/src/commands/agent.rs`、`src-tauri/src/services/agent_service.rs`、`src-tauri/src/db/agent.rs`
+  - 本地数据：Windows 在 `%APPDATA%\RelWatch\`，Linux 在 `$XDG_DATA_HOME/RelWatch/`（含 `database.db` 的 `agent_runs` 表，以及会话文件 `agent-sessions/ws-<session_key>.jsonl`）。
 
-若指外部 Agent 工具功能（如 pi 的 subagent / Agent 面板 / worktree / watchdog），会明确说明。排查问题优先查 relwatch 代码与 `%APPDATA%\RelWatch\` 数据。
+排查问题时，优先查看 RelWatch 源码与上述本地数据目录。
 
-# 时区规则（重要，比对之前先统一时区）
+# 时区约定
 
-排查时经常要比较两类时间，**二者基准不同，比对前必须先换算成同一时区，否则方向/先后会判反**：
+排查日志、数据库和会话记录时，先确认时间基准，避免跨时区误判先后顺序：
 
-- **UTC**：relwatch 的会话数据文件 `%APPDATA%\RelWatch\agent-sessions\ws-<session_key>.jsonl` 里每个事件的 `timestamp` 字段是 UTC，且带 `Z`（如 `2026-08-20T11:43:02.565Z`）。网页/API 返回的发布时间（如 YouTube 的 `2026-08-20T11:00:17Z`）也多为 UTC。
-- **本地时间（本机 +0800）**：`stat`/`ls -l`/`dir` 列出的文件修改时间、SQLite `app_settings` 等写入时间、`date` 输出，均为本地时间（本机为 UTC+8）。
+- **UTC**：
+  - 会话文件 `agent-sessions/ws-<session_key>.jsonl` 中各事件的 `timestamp`（带 `Z`）
+  - SQLite 各业务表时间戳（`agent_runs`、`logs`、`sources`、`releases`、`ai_usage.created_at`）与降级日志 `logs/fallback.log`（均用 `Utc::now().to_rfc3339()`）
+  - 大多数外部平台 API 返回的发布时间（如 GitHub、YouTube）
+- **本地时间（系统时区）**：
+  - 文件系统修改时间（`stat` / `ls -l` / `dir`）与终端 `date` 输出
+  - 按自然日统计的 `day` 字段（`usage` / `ai_usage` 表）、会话 Markdown 导出时间及备份文件名时间戳
 
-# 注释规则
+# 注释规范
 
-几乎不要写注释，只在复杂场景下解释为什么，而不需要解释做什么，让代码自解释做了什么。不要把注释当做笔记使用。
+优先通过清晰的命名和代码结构表达意图；仅在存在非显而易见的约束、边界条件、历史坑点或架构权衡时写注释说明**为什么**，不解释代码**做了什么**，也不把注释当作开发笔记。

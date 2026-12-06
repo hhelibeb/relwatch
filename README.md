@@ -64,7 +64,7 @@ GitHub Release 监控桌面应用，使用 DeepSeek 开发。支持 GitHub / Hug
 | 开机自启 | Windows（注册表）/ Linux（.desktop） |
 | 批量管理 | 监控源搜索、排序、批量暂停 / 恢复 / 静默 / 删除 |
 | 多语言 | 中文 / English |
-| 主题切换 | 浅色 / 深色一键切换 |
+| 主题切换 | 浅色 / 深色 / 暖纸多主题切换 |
 | 操作日志 | 本地日志页，可配置保留天数 |
 | 备份 | 导出含时间戳与主机名的备份文件，支持导入恢复 |
 | 功能统计 | 可选的使用埋点，本机存储，开发者面板可查看 |
@@ -91,7 +91,7 @@ Tauri v2 · Rust · Vue 3 · TypeScript · SQLite · pnpm
 pnpm install
 pnpm run tauri dev    # 桌面开发模式
 pnpm run test         # 运行前端测试
-pnpm run tauri build  # 构建安装包
+pnpm run tauri build  # 构建安装包（需配置 TAURI_SIGNING_PRIVATE_KEY 等签名环境变量）
 ```
 
 ## License

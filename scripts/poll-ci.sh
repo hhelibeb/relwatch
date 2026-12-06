@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# CI 轮询脚本 — 前台阻塞，等待 main 分支全部 PR 门禁 workflow 和可选 tag Release 通过。
+# CI 轮询脚本 — 前台阻塞，等待 push 到 main 的门禁 workflow 和可选 tag Release 通过。
 # 已完成且失败的 workflow 是终态，立即退出（等待不会改变结果）。
 # Usage: ./scripts/poll-ci.sh [tag]
 set -euo pipefail
@@ -85,10 +85,10 @@ check_workflows() {
 
 # 返回码同 check_workflows；tag run 尚未创建也算 2（它只会在推送后才出现）
 check_tag_release() {
-  local tag="$1"
+  local tag="$1" sha="$2"
   local row status conclusion
-  row=$(gh run list --limit 15 --json name,status,conclusion,headBranch \
-    --jq "[.[] | select(.name==\"Release\" and .headBranch==\"$tag\")][0] | \"\(.status)//\(.conclusion)\"" 2>/dev/null || true)
+  row=$(gh run list --limit 15 --json name,status,conclusion,headBranch,headSha \
+    --jq "[.[] | select(.name==\"Release\" and .headBranch==\"$tag\" and .headSha==\"$sha\")][0] | \"\(.status)//\(.conclusion)\"" 2>/dev/null || true)
   status="${row%%//*}"
   conclusion="${row##*//}"
   if [ -z "$status" ]; then
@@ -100,6 +100,9 @@ check_tag_release() {
       if [ "$conclusion" = "success" ]; then
         printf "  \xe2\x9c\x85 %-15s  %s\n" "Release" "$conclusion"
         return 0
+      elif [ "$conclusion" = "skipped" ]; then
+        printf "  \xe2\x9a\xa0\xef\xb8\x8f %-15s  %s（未执行，视为未通过）\n" "Release" "$conclusion"
+        return 1
       else
         printf "  \xe2\x9d\x8c %-15s  %s\n" "Release" "$conclusion"
         return 1
@@ -120,7 +123,7 @@ for i in $(seq 1 "$MAX"); do
 
   tag_rc=0
   if [ -n "$TAG" ]; then
-    if check_tag_release "$TAG"; then tag_rc=0; else tag_rc=$?; fi
+    if check_tag_release "$TAG" "$SHA"; then tag_rc=0; else tag_rc=$?; fi
   fi
 
   echo ""

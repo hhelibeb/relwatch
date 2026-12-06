@@ -5,5 +5,6 @@ src/bindings.ts text eol=lf
 # 并消除 "LF will be replaced by CRLF" 警告。
 *.rs text eol=lf
 *.toml text eol=lf
+*.sh text eol=lf
 Cargo.lock text eol=lf
 .gitattributes text eol=lf

@@ -1,14 +1,9 @@
 #!/usr/bin/env node
-// CHANGELOG 详略自检 —— release skill Step 4.1.1
+// CHANGELOG 详略自检（release skill Step 4.2）
 // Usage: node scripts/check-changelog-length.mjs [版本号]
 //   不传版本号时检查 [Unreleased] 区块
 //
-// 设计原则（重要）：控制的是「力度」不是「总量」。
-//   - 条数不受限：改了多少点就该有多少条
-//   - 总量不受限：不设单版总字数上限
-//   - 只对「明显在讲实现」的超长条目报警，供人工判断
-//   - 安全条目（含 RUSTSEC / CVE / GHSA 编号）不报警
-// 退出码恒为 0 —— 这是辅助视线，不是裁判，不阻断流程。
+// 不限制条数与总字数，仅标记超过 150 字的非安全条目供人工复核；退出码恒为 0，不阻断流程。
 import fs from 'node:fs'
 
 const WARN_ITEM = 150 // 超过此长度才提示「可能在讲实现」
