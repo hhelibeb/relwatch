@@ -257,8 +257,12 @@ mod tests {
         assert!(!sibling_temp_path(&missing).exists());
     }
 
+    // import_backup_from_path 使用进程级全局锁防并发导入，单测间须串行执行避免互撞 err.backup_import_busy
+    static IMPORT_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
     #[tokio::test]
     async fn export_then_import_roundtrip_restores_sources_and_syncs_gate() {
+        let _import_guard = IMPORT_TEST_LOCK.lock().await;
         let dir = TempDirGuard::new("roundtrip");
         let backup_file = dir.path().join("roundtrip.db");
 
@@ -303,6 +307,7 @@ mod tests {
     /// 在推，留着会永久占住对应会话（active_run_count > 0 挡住新提交）直到重启应用。
     #[tokio::test]
     async fn import_cleans_stale_agent_runs_from_backup() {
+        let _import_guard = IMPORT_TEST_LOCK.lock().await;
         let dir = TempDirGuard::new("stale_runs");
         let backup_file = dir.path().join("stale_runs.db");
 
@@ -368,6 +373,7 @@ mod tests {
 
     #[tokio::test]
     async fn import_old_schema_backup_migrates_missing_columns() {
+        let _import_guard = IMPORT_TEST_LOCK.lock().await;
         let dir = TempDirGuard::new("old_schema");
         let backup_path = dir.path().join("old_schema.db");
 
