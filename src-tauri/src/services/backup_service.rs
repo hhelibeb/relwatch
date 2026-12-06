@@ -124,6 +124,12 @@ pub async fn import_backup_from_path(
         crate::db::init::migrate(&dst_conn).map_err(|e| {
             AppError::validation_args("err.backup_migrate_failed", [e.to_string()])
         })?;
+        // 备份里的 run 可能停在 pending/running（导出时正在跑，或导出后进程被强杀）：
+        // 导入后这些行没有任何调度任务在推，不清掉就会永久占住该会话
+        // （active_run_count > 0 挡住新提交）直到重启应用。清理语义与启动时一致。
+        crate::db::init::cleanup_stale_agent_runs(&dst_conn).map_err(|e| {
+            AppError::validation_args("err.backup_reinit_failed", [e.to_string()])
+        })?;
         let cleared_keys = crate::crypto::verify_master_key_consistency(&dst_conn);
         if !cleared_keys.is_empty() {
             eprintln!(
@@ -284,6 +290,72 @@ mod tests {
         assert!(logs
             .iter()
             .any(|l| l.message_key.as_deref() == Some("backup.imported")));
+    }
+
+    /// 备份里的遗留 run（导出时排队/在跑）导入后必须归入终态：这些行没有任何调度任务
+    /// 在推，留着会永久占住对应会话（active_run_count > 0 挡住新提交）直到重启应用。
+    #[tokio::test]
+    async fn import_cleans_stale_agent_runs_from_backup() {
+        let dir = TempDirGuard::new("stale_runs");
+        let backup_file = dir.path().join("stale_runs.db");
+
+        let src_pool = init_memory_pool().unwrap();
+        let (pending_id, running_id) = {
+            let conn = src_pool.get().unwrap();
+            let pending_id = crate::db::agent::create_run(
+                &conn,
+                &crate::db::agent::NewRun {
+                    session_key: "ws-p",
+                    skill_path: None,
+                    entities: &[],
+                    instruction: "排队中",
+                    model: None,
+                    session_path: None,
+                    files: None,
+                },
+            )
+            .unwrap();
+            let running_id = crate::db::agent::create_run(
+                &conn,
+                &crate::db::agent::NewRun {
+                    session_key: "ws-r",
+                    skill_path: None,
+                    entities: &[],
+                    instruction: "执行中",
+                    model: None,
+                    session_path: None,
+                    files: None,
+                },
+            )
+            .unwrap();
+            crate::db::agent::mark_run_started(&conn, running_id).unwrap();
+            (pending_id, running_id)
+        };
+        export_backup_to_path(&src_pool, backup_file.clone())
+            .await
+            .unwrap();
+
+        let dst_pool = init_memory_pool().unwrap();
+        let gate = ConcurrencyGate::new(1);
+        import_backup_from_path(&dst_pool, &gate, backup_file)
+            .await
+            .unwrap();
+
+        let conn = dst_pool.get().unwrap();
+        let status = |id: i64| -> String {
+            conn.query_row("SELECT status FROM agent_runs WHERE id = ?1", [id], |r| {
+                r.get(0)
+            })
+            .unwrap()
+        };
+        // 语义与启动清理一致：没启动过 → cancelled，启动过（结果未知）→ unknown
+        assert_eq!(status(pending_id), "cancelled");
+        assert_eq!(status(running_id), "unknown");
+        assert_eq!(
+            crate::db::agent::active_run_count_for_session(&conn, "ws-r").unwrap(),
+            0,
+            "遗留 run 不得继续占住会话"
+        );
     }
 
     #[tokio::test]
