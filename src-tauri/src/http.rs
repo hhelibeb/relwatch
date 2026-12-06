@@ -509,7 +509,7 @@ pub fn is_private_or_reserved(ip: std::net::IpAddr) -> bool {
 }
 
 /// IPv4-mapped IPv6 还原为 IPv4，避免 `::ffff:192.168.1.1` 绕过判定。
-fn normalize_ip(ip: std::net::IpAddr) -> std::net::IpAddr {
+pub(crate) fn normalize_ip(ip: std::net::IpAddr) -> std::net::IpAddr {
     match ip {
         std::net::IpAddr::V6(v6) => match v6.to_ipv4_mapped() {
             Some(v4) => std::net::IpAddr::V4(v4),
@@ -543,10 +543,10 @@ fn is_local_host_name(host: &str) -> bool {
             .any(|suffix| h.ends_with(suffix))
 }
 
-/// 已校验的目标：域名 + 应当固定给 client 的公网 IP。
+/// 已校验的目标：域名 + 应当固定给 client 的 IP。
 ///
-/// `ips` 为空表示**不要固定**，让 reqwest 用自己的解析器连接——fake-ip 环境下本地
-/// 解析结果不可用，交由 TUN/代理按域名处理。
+/// `ips` 恒非空（解析成功但零地址、或全部被拒都返回 Err）：只有「一定有 IP 可固定」
+/// 才谈得上堵住二次解析，允许空列表等于放行。
 #[derive(Debug)]
 pub struct PublicTarget {
     pub host: String,
@@ -563,9 +563,9 @@ pub struct PublicTarget {
 /// - host 为域名：DNS 解析**全部**地址，任一落在私网即拒绝（fail-closed）；
 /// - DNS 解析失败（故障/NXDOMAIN/无网络）：**拒绝**（fail-closed）——fail-open 会放行
 ///   IPv6 zone-id 等无法解析的私网形式，且解析失败时请求本身也无法成功，放行没有收益；
-/// - 解析结果全在 fake-ip 段：仅当 `allow_fake_ip`（即出口交给代理/TUN，DNS 在
-///   那一侧解析）时返回空 `ips`（不固定），见 `collect_public_ips`；直连模式下
-///   fake-ip 段与其它保留地址一样直接拒绝。
+/// - 解析结果全在 fake-ip 段：`allow_fake_ip`（即出口可能交给代理/TUN）时照旧
+///   **固定**这些虚拟地址（固定不改变连接目标，见 `collect_public_ips`），且当主机名
+///   本身指向本机/内网时拒绝；直连模式下 fake-ip 段与其它保留地址一样直接拒绝。
 ///
 /// 错误统一为 `err.*` 格式（i18n 由调用方负责）。
 pub async fn resolve_public_host(
@@ -601,38 +601,48 @@ pub async fn resolve_public_host(
     let addrs = tokio::net::lookup_host((host.clone(), port))
         .await
         .map_err(|e| format!("err.dns_resolve_failed|{}", e))?;
-    let verified = collect_public_ips(addrs.map(|a| a.ip()), allow_fake_ip)?;
+    let (verified, all_fake) = collect_public_ips(addrs.map(|a| a.ip()), allow_fake_ip)?;
     // fake-ip 下公网域名也解析成虚拟地址，无法再区分本地名与远端名：
     // 主机名本身明显指向本机/内网时直接拒绝，避免借 fake-ip 绕回环/内网。
-    if verified.is_empty() && is_local_host_name(&host) {
+    if all_fake && is_local_host_name(&host) {
         return Err("err.private_url_blocked".to_string());
     }
     Ok(PublicTarget { host, ips: verified })
 }
 
-/// 把一组 DNS 解析结果收敛为「已通过公网校验的 IP 列表」：
-/// - fake-ip 段地址在 `allow_fake_ip` 时剔除（TUN/代理的虚拟地址不代表真实目标），
-///   不参与校验也不固定；**直连时不予豁免**——直连没有任何一侧能还原目标，
-///   豁免只会让「首答全落在 fake-ip 段」的域名拿不到 IP 固定，从而在下一次
-///   解析里被重绑定到内网（`198.18.0.0/15` 本就属保留段，公网权威 DNS 不应返回）；
+/// 把一组 DNS 解析结果收敛为「已通过公网校验、应当固定给 client 的 IP 列表」。
+///
+/// - fake-ip 段地址在 `allow_fake_ip` 时**保留并固定**（理由见下），不参与私网判定；
+///   **直连时不予豁免**——`198.18.0.0/15` 本就属保留段，公网权威 DNS 不应返回；
 /// - 其余地址任一落在私网/保留段 → 整批拒绝，不看其余地址；
 /// - 解析成功但一个地址都没返回 → 拒绝（否则会把空列表固定给 client，
-///   语义上等于"校验通过"，与 fail-closed 自述不符）；
-/// - 剔除后为空（全是 fake-ip）→ 返回空列表，表示「不固定，交给系统/TUN 解析」。
-///   该降级有界：内网域名在 fake-ip 配置里通常被排除（`fake-ip-filter`），解析出的仍是
-///   真实内网地址，照旧被拒；IP 字面量不经过 DNS，也照旧被拒。
+///   语义上等于"校验通过"，与 fail-closed 自述不符）。
+///
+/// 返回值第二项为「全部答案都是 fake-ip 段」，供调用方再做主机名判定。
+///
+/// # fake-ip 为什么必须固定而不是丢弃
+///
+/// TUN 的虚拟地址本身不携带目标信息，真实目标由 TUN 按「IP → 域名」映射转发；固定与
+/// 否，reqwest 最终连接的都是这个虚拟地址，固定并不改变连接目标。丢弃固定却把
+/// 「首答全落 fake-ip 段 → 本函数返回空列表 → reqwest 连接前再解析一次」的窗口留给
+/// 攻击者，正是 DNS 重绑定（TOCTOU）的入口。故 fake-ip 一律固定，`ips` 永不为空。
 fn collect_public_ips<I: IntoIterator<Item = std::net::IpAddr>>(
     addrs: I,
     allow_fake_ip: bool,
-) -> Result<Vec<std::net::IpAddr>, String> {
+) -> Result<(Vec<std::net::IpAddr>, bool), String> {
     let mut verified = Vec::new();
     let mut total = 0usize;
+    let mut all_fake = true;
     for ip in addrs {
         total += 1;
+        let ip = normalize_ip(ip);
         if allow_fake_ip && is_fake_ip(ip) {
+            if !verified.contains(&ip) {
+                verified.push(ip);
+            }
             continue;
         }
-        let ip = normalize_ip(ip);
+        all_fake = false;
         if is_private_or_reserved(ip) {
             return Err("err.private_url_blocked".to_string());
         }
@@ -643,7 +653,7 @@ fn collect_public_ips<I: IntoIterator<Item = std::net::IpAddr>>(
     if total == 0 {
         return Err("err.dns_resolve_failed|no addresses".to_string());
     }
-    Ok(verified)
+    Ok((verified, all_fake))
 }
 
 /// 带 SSRF 逐跳校验的公开资源下载核心：供「下载任意 URL」与 media:// 协议共用。
@@ -688,13 +698,12 @@ pub async fn fetch_public_bytes(
 /// # fake-ip 环境（TUN + `198.18.0.0/15`）
 ///
 /// 本机 DNS 被代理客户端的 fake-ip 接管时，任何域名都解析成 `198.18.x.x` 虚拟地址，
-/// 地址与真实目标无关：既无法据此判私网（会把全部请求误杀为 `err.private_url_blocked`），
-/// 也不应由本函数固定（固定后请求直连虚拟地址，只能依赖 TUN 的反查映射）。
-/// 这两种地址被剔除，`ips` 为空时不固定，由 TUN/代理按域名解析——即把出口交给
-/// 已被用户显式信任的网络层。该豁免只在**存在代理出口**时成立：直连（`none`/
-/// `custom` 但 url 为空）下没有任何一侧能按域名还原目标，此时 fake-ip 段按保留段
-/// 拒绝，否则攻击者可让首答只落在该网段来关闭 DNS 固定，再在第二次解析时返回回环地址。
-/// IP 字面量与本地主机名仍然直接拒绝。
+/// 地址与真实目标无关，因此不能据此判私网（会把全部请求误杀为
+/// `err.private_url_blocked`）。这类地址在存在代理出口可能时被放行，但**照旧固定**
+/// ——固定不改变连接目标（TUN 与否，最终连的都是这个虚拟地址），却保证不再发生第二次
+/// 解析，攻击者无法用"首答全落 fake-ip 段"来关闭 IP 固定再重绑定到回环/内网。
+/// 直连（`none` / `custom` 但 url 为空）下没有任何一侧能按域名还原目标，fake-ip 段
+/// 按保留段拒绝。IP 字面量与本地主机名仍然直接拒绝。
 pub async fn fetch_public_with_headers(
     config: &HttpClientConfig<'_>,
     url: &str,
@@ -703,6 +712,10 @@ pub async fn fetch_public_with_headers(
     if !(url.starts_with("https://") || url.starts_with("http://")) {
         return Err("err.invalid_url".to_string());
     }
+    // 只有「可能有代理出口」（custom 代理 / system 交给平台探测）才容忍 fake-ip 答案：
+    // 显式直连（none / custom 空 url）下没有任何一侧能按域名还原目标，fake-ip 段按保留段
+    // 拒绝。system 模式下系统代理实际为空时本判据偏宽松，但容忍它已无害——fake-ip 答案
+    // 会被固定（见 collect_public_ips），不存在第二次解析可被重绑定。
     let allow_fake_ip = !matches!(
         crate::net::ProxyPolicy::resolve(config.proxy_mode, config.proxy_url)?,
         crate::net::ProxyDecision::NoProxy
@@ -711,13 +724,11 @@ pub async fn fetch_public_with_headers(
     for _ in 0..10 {
         // 解析 + 公网校验，拿到校验通过的 IP 列表（fail-closed）
         let target = resolve_public_host(&current, allow_fake_ip).await?;
-        // 固定校验过的 IP 时 reqwest 不再二次解析；fake-ip 环境（ips 为空）则不固定，
-        // 让 TUN/代理按域名解析。两种情况下 Host/SNI 都是原始域名，证书校验不受影响。
-        let overrides: Vec<(&str, &[std::net::IpAddr])> = if target.ips.is_empty() {
-            Vec::new()
-        } else {
-            vec![(target.host.as_str(), target.ips.as_slice())]
-        };
+        // 校验过的 IP 一律固定：reqwest 因此不再二次解析，实际连接的 IP 与校验通过的
+        // IP 必然同一组（含 fake-ip 段的虚拟地址，理由见 collect_public_ips）。
+        // Host/SNI 仍是原始域名，证书校验与 TUN 的按域名转发都不受影响。
+        let overrides: Vec<(&str, &[std::net::IpAddr])> =
+            vec![(target.host.as_str(), target.ips.as_slice())];
         let client = build_http_client_with_dns(
             HttpClientConfig {
                 proxy_url: config.proxy_url,
@@ -1338,9 +1349,10 @@ mod tests {
 
     #[tokio::test]
     async fn test_resolve_public_host_dns_failure_fails_closed() {
-        // .invalid 保留域名不得产出可固定的 IP。两种环境的失败形态不同：
-        // 真实 DNS 返回解析失败（fail-closed），TUN fake-ip 下则返回虚拟地址（ips 为空）。
-        // 直连（allow_fake_ip=false）下 fake-ip 段视同保留地址，一律拒绝。
+        // .invalid 保留域名不得产出「看似可用的公网固定 IP」。两种环境的失败形态不同：
+        // 真实 DNS 返回解析失败（fail-closed），TUN fake-ip 下则返回虚拟地址（照样固定，
+        // 但该地址只对 TUN 有意义）。直连（allow_fake_ip=false）下 fake-ip 段视同保留地址，
+        // 一律拒绝。
         for allow_fake_ip in [true, false] {
             match resolve_public_host("https://ssrf-test.invalid/x", allow_fake_ip).await {
                 Err(e) => assert!(
@@ -1348,12 +1360,15 @@ mod tests {
                     "{}",
                     e
                 ),
-                Ok(target) => assert!(
-                    allow_fake_ip && target.ips.is_empty(),
-                    "不存在的域名不得得到可固定的 IP (allow_fake_ip={}): {:?}",
-                    allow_fake_ip,
-                    target.ips
-                ),
+                Ok(target) => {
+                    assert!(allow_fake_ip, "直连不得放行不存在的域名");
+                    assert!(
+                        target.ips.iter().all(|ip| is_fake_ip(*ip)),
+                        "不存在的域名只可能得到 fake-ip 虚拟地址 (allow_fake_ip={}): {:?}",
+                        allow_fake_ip,
+                        target.ips
+                    );
+                }
             }
         }
     }
@@ -1426,21 +1441,25 @@ mod tests {
     }
 
     #[test]
-    fn test_collect_public_ips_drops_fake_ip_instead_of_rejecting() {
+    fn test_collect_public_ips_pins_fake_ip_instead_of_dropping() {
         // TUN fake-ip 下所有域名都解析成 198.18.x：不能当私网拒绝（会掐断全部图片请求），
-        // 也不应固定虚拟地址 → 返回空列表，交由系统/TUN 解析
+        // 也不能丢弃固定——丢弃会让 reqwest 连接前再解析一次，那是 DNS 重绑定的入口。
         let ips: Vec<std::net::IpAddr> = vec!["198.18.0.213".parse().unwrap()];
-        assert!(collect_public_ips(ips, true).unwrap().is_empty());
+        let (verified, all_fake) = collect_public_ips(ips, true).unwrap();
+        assert_eq!(
+            verified,
+            vec!["198.18.0.213".parse::<std::net::IpAddr>().unwrap()]
+        );
+        assert!(all_fake);
 
-        // 混合（真实 IP + fake-ip）：只固定真实公网 IP，跳过虚拟地址
+        // 混合（真实 IP + fake-ip）：两者都固定，绝不返回空列表
         let ips: Vec<std::net::IpAddr> = vec![
             "198.18.0.213".parse().unwrap(),
             "93.184.216.34".parse().unwrap(),
         ];
-        assert_eq!(
-            collect_public_ips(ips, true).unwrap(),
-            vec!["93.184.216.34".parse::<std::net::IpAddr>().unwrap()]
-        );
+        let (verified, all_fake) = collect_public_ips(ips, true).unwrap();
+        assert_eq!(verified.len(), 2);
+        assert!(!all_fake);
 
         // fake-ip 与真实私网共存：真实私网仍整批拒绝，fake-ip 不是绕过通道
         let ips: Vec<std::net::IpAddr> = vec![
@@ -1453,19 +1472,20 @@ mod tests {
 
     #[test]
     fn test_collect_public_ips_rejects_fake_ip_when_direct() {
-        // 直连时没有任何一侧能按域名还原目标，fake-ip 豁免只会让首答全落该网段的域名
-        // 拿不到 IP 固定 → 第二次解析被重绑定到回环/内网。故直连一律拒绝。
+        // 直连时没有任何一侧能按域名还原目标：fake-ip 段按保留段拒绝
         let fake: std::net::IpAddr = "198.18.0.1".parse().unwrap();
         let err = collect_public_ips(vec![fake], false).unwrap_err();
         assert!(err.contains("err.private_url_blocked"), "{}", err);
 
-        // 混入真实公网 IP 也不豁免 fake-ip：那同样会丢掉固定（回归到 DNS 重绑定）
+        // 混入真实公网 IP 也不豁免 fake-ip
         let ips: Vec<std::net::IpAddr> = vec!["198.19.0.1".parse().unwrap(), "8.8.8.8".parse().unwrap()];
         assert!(collect_public_ips(ips, false).is_err());
 
         // 全公网则正常固定
         let ips: Vec<std::net::IpAddr> = vec!["8.8.8.8".parse().unwrap()];
-        assert_eq!(collect_public_ips(ips, false).unwrap().len(), 1);
+        let (verified, all_fake) = collect_public_ips(ips, false).unwrap();
+        assert_eq!(verified.len(), 1);
+        assert!(!all_fake);
     }
 
     #[test]
