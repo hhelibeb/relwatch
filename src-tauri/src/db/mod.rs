@@ -12,6 +12,7 @@ pub mod usage;
 pub mod ai_usage;
 pub mod save;
 pub mod agent;
+pub mod automation;
 
 pub async fn run_blocking<T, F>(pool: &DbPool, f: F) -> crate::error::AppResult<T>
 where

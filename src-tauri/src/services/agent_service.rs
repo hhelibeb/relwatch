@@ -117,7 +117,17 @@ pub async fn enqueue_agent_job(
     agent_rpc: &RpcManager,
     input: AgentJobInput,
 ) -> AppResult<i64> {
-    enqueue_agent_job_in(pool, agent_rpc, input, None).await
+    enqueue_agent_job_in(pool, agent_rpc, input, None, None).await
+}
+
+pub async fn enqueue_automation_agent_job(
+    pool: &DbPool,
+    agent_rpc: &RpcManager,
+    input: AgentJobInput,
+    rule_id: i64,
+    session_title: Option<String>,
+) -> AppResult<i64> {
+    enqueue_agent_job_in(pool, agent_rpc, input, None, Some((rule_id, session_title))).await
 }
 
 async fn enqueue_agent_job_in(
@@ -125,6 +135,7 @@ async fn enqueue_agent_job_in(
     agent_rpc: &RpcManager,
     input: AgentJobInput,
     sessions_dir_override: Option<PathBuf>,
+    automation_meta: Option<(i64, Option<String>)>,
 ) -> AppResult<i64> {
     let session_key = input.session_key.trim().to_string();
     if !is_valid_session_key(&session_key) {
@@ -236,6 +247,9 @@ async fn enqueue_agent_job_in(
                 files: files_json.as_deref(),
             },
         )?;
+        if let Some((rule_id, ref session_title)) = automation_meta {
+            db_agent::mark_run_as_automation(&tx, run_id, rule_id, session_title.as_deref())?;
+        }
         tx.commit()?;
         Ok(run_id)
     })
@@ -738,6 +752,7 @@ mod tests {
                 files: None,
             },
             Some(tmp_dir.clone()),
+            None,
         )
         .await
         .unwrap_err();
@@ -760,6 +775,7 @@ mod tests {
                 files: None,
             },
             Some(tmp_dir.clone()),
+            None,
         )
         .await
         .unwrap_err();
@@ -777,6 +793,7 @@ mod tests {
                 files: None,
             },
             Some(tmp_dir.clone()),
+            None,
         )
         .await
         .unwrap();
@@ -794,6 +811,7 @@ mod tests {
                 files: None,
             },
             Some(tmp_dir.clone()),
+            None,
         )
         .await
         .unwrap_err();

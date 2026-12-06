@@ -275,9 +275,12 @@ pub(super) async fn run_single_summary_batch(
     .unwrap_or_default();
     if !ok_ids.is_empty() {
         log::info!("后台摘要补全批完成，{} 条已落库", ok_ids.len());
-        for id in ok_ids {
+        for &id in &ok_ids {
             emitter.emit_release_state_changed(id);
         }
+        emitter.emit_automation_event(crate::automation::DomainEvent::ReleaseAiAnalyzed {
+            release_ids: ok_ids,
+        });
     }
     // 与翻译批同理：无论成败都写了日志，收尾时通知前端刷新日志 tab
     emitter.emit_log_appended();

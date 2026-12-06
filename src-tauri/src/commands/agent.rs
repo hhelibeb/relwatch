@@ -23,9 +23,14 @@ pub async fn save_agent_config(
     state: tauri::State<'_, AppState>,
     config: AgentConfig,
 ) -> Result<(), String> {
+    let max_concurrency = config.max_concurrency;
     agent_service::save_agent_config(&state.db, &state.agent_gate, &state.agent_rpc, config)
         .await
-        .map_err(|e| e.to_ipc_string())
+        .map_err(|e| e.to_ipc_string())?;
+    state
+        .automation_gate
+        .set_limit(crate::automation::automation_gate_limit(max_concurrency));
+    Ok(())
 }
 
 #[tauri::command]

@@ -1062,6 +1062,8 @@ describe('AgentWorkspace 冒烟', () => {
         updated_at: '2026-08-20T11:43:02.000Z',
         last_status: 'success',
         run_count: 3,
+        origin: 'manual',
+        automation_rule_id: null,
       },
     ])
     const showToast = vi.spyOn(useUiStore(), 'showToast')
@@ -1092,6 +1094,8 @@ describe('AgentWorkspace 冒烟', () => {
         updated_at: '2026-08-20T11:43:02.000Z',
         last_status: '',
         run_count: 0,
+        origin: 'manual',
+        automation_rule_id: null,
       },
     ])
     const wrapper = mount(AgentWorkspace, { global: { provide: {} } })
@@ -1113,6 +1117,8 @@ describe('AgentWorkspace 冒烟', () => {
         updated_at: '2026-08-20T11:43:02.000Z',
         last_status: 'success',
         run_count: 1,
+        origin: 'manual',
+        automation_rule_id: null,
       },
     ])
     const showToast = vi.spyOn(useUiStore(), 'showToast')

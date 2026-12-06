@@ -4,6 +4,12 @@ import { defineComponent } from 'vue'
 import { storeToRefs } from 'pinia'
 import SettingsTab from '../components/SettingsTab.vue'
 import { useSettingsStore } from '../stores/settings'
+import { useAutomationStore } from '../stores/automation'
+import {
+  defaultAutomationSettings,
+  getAutomationSettings,
+  saveAutomationSettings,
+} from '../api/automation'
 import type { AppSettings } from '../api/settings'
 import {
   updateSettings,
@@ -33,6 +39,15 @@ vi.mock('../api/settings', async (importOriginal) => {
 vi.mock('../api/client', () => ({
   openReleaseUrl: vi.fn(),
 }))
+
+vi.mock('../api/automation', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../api/automation')>()
+  return {
+    ...actual,
+    getAutomationSettings: vi.fn().mockResolvedValue(actual.defaultAutomationSettings()),
+    saveAutomationSettings: vi.fn().mockImplementation(async (s) => s),
+  }
+})
 
 // i18n 为纯内存模块：不 mock，直接用真实字典
 const updateSettingsMock = vi.mocked(updateSettings)
@@ -309,5 +324,34 @@ describe('SettingsTab — 保存原子性（P0 #2）', () => {
     } finally {
       warnSpy.mockRestore()
     }
+  })
+
+  it('自动化设置子页追踪 dirty 并在保存时保留 store 中的 paused 状态', async () => {
+    const initial = { ...defaultAutomationSettings(), paused: true }
+    vi.mocked(getAutomationSettings).mockResolvedValueOnce(initial)
+    const automationStore = useAutomationStore()
+    await automationStore.loadSettings()
+
+    const wrapper = mountSettings()
+    await flushPromises()
+    await clickSidebar(wrapper, 'settings.automation')
+
+    const maxAgeInput = wrapper.findAll('input[type="number"]')[0]
+    await maxAgeInput.setValue('24')
+    await flushPromises()
+
+    const saveBtn = wrapper.get('.setting-actions .btn-primary')
+    expect((saveBtn.element as HTMLButtonElement).disabled).toBe(false)
+    await saveBtn.trigger('click')
+    await flushPromises()
+
+    expect(saveAutomationSettings).toHaveBeenCalledWith(
+      expect.objectContaining({
+        enabled: true,
+        paused: true,
+        default_max_age_hours: 24,
+      }),
+    )
+    wrapper.unmount()
   })
 })

@@ -233,6 +233,19 @@ pub fn create_run(conn: &Connection, run: &NewRun<'_>) -> DbResult<i64> {
     Ok(conn.last_insert_rowid())
 }
 
+pub fn mark_run_as_automation(
+    conn: &Connection,
+    run_id: i64,
+    rule_id: i64,
+    session_title: Option<&str>,
+) -> DbResult<()> {
+    conn.execute(
+        "UPDATE agent_runs SET origin = 'automation', automation_rule_id = ?2, session_title = ?3 WHERE id = ?1",
+        params![run_id, rule_id, session_title],
+    )?;
+    Ok(())
+}
+
 pub fn mark_run_started(conn: &Connection, run_id: i64) -> DbResult<()> {
     let now = chrono::Utc::now().to_rfc3339();
     conn.execute(
@@ -448,18 +461,34 @@ pub struct SessionRunDigest {
     pub last_status: Option<String>,
     pub last_created_at: Option<String>,
     pub run_count: i64,
+    pub origin: String,
+    pub automation_rule_id: Option<i64>,
+    pub session_title: Option<String>,
 }
 
 pub fn latest_run_digests(
     conn: &Connection,
 ) -> DbResult<std::collections::HashMap<String, SessionRunDigest>> {
     let mut stmt = conn.prepare(
-        "SELECT r.session_key, r.status, r.created_at, c.cnt
+        "SELECT r.session_key, r.status, r.created_at, c.cnt,
+                COALESCE(first_auto.origin, r.origin, 'manual'),
+                COALESCE(first_auto.automation_rule_id, r.automation_rule_id),
+                COALESCE(first_auto.session_title, r.session_title)
          FROM agent_runs r
          JOIN (
              SELECT session_key, MAX(id) AS mid, COUNT(*) AS cnt
              FROM agent_runs GROUP BY session_key
-         ) c ON r.id = c.mid",
+         ) c ON r.id = c.mid
+         LEFT JOIN (
+             SELECT a.session_key, a.origin, a.automation_rule_id, a.session_title
+             FROM agent_runs a
+             JOIN (
+                 SELECT session_key, MIN(id) AS fid
+                 FROM agent_runs
+                 WHERE origin = 'automation'
+                 GROUP BY session_key
+             ) f ON a.id = f.fid
+         ) first_auto ON r.session_key = first_auto.session_key",
     )?;
     let rows = stmt.query_map([], |row| {
         Ok((
@@ -467,17 +496,23 @@ pub fn latest_run_digests(
             row.get::<_, String>(1)?,
             row.get::<_, String>(2)?,
             row.get::<_, i64>(3)?,
+            row.get::<_, String>(4)?,
+            row.get::<_, Option<i64>>(5)?,
+            row.get::<_, Option<String>>(6)?,
         ))
     })?;
     let mut out = std::collections::HashMap::new();
     for row in rows {
-        let (key, status, created_at, cnt) = row?;
+        let (key, status, created_at, cnt, origin, automation_rule_id, session_title) = row?;
         out.insert(
             key,
             SessionRunDigest {
                 last_status: Some(status),
                 last_created_at: Some(created_at),
                 run_count: cnt,
+                origin,
+                automation_rule_id,
+                session_title,
             },
         );
     }
@@ -925,5 +960,68 @@ mod tests {
         assert!(list_runs(&conn, "s1", 10).unwrap().is_empty());
         assert!(list_runs(&conn, "s2", 10).unwrap().is_empty());
         assert_eq!(list_runs(&conn, "s3", 10).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn latest_run_digests_preserves_automation_origin_after_manual_followup() {
+        let conn = init_memory_db().unwrap();
+        let auto_run = create_run(
+            &conn,
+            &NewRun {
+                session_key: "auto-1",
+                skill_path: None,
+                entities: &[],
+                instruction: "auto summarize",
+                model: None,
+                session_path: None,
+                files: None,
+            },
+        )
+        .unwrap();
+        mark_run_as_automation(&conn, auto_run, 42, Some("[YT] Video")).unwrap();
+        finish_run(&conn, auto_run, "success", Some(0), Some("ok"), None, None).unwrap();
+
+        let followup = create_run(
+            &conn,
+            &NewRun {
+                session_key: "auto-1",
+                skill_path: None,
+                entities: &[],
+                instruction: "user follow-up",
+                model: None,
+                session_path: None,
+                files: None,
+            },
+        )
+        .unwrap();
+        mark_run_started(&conn, followup).unwrap();
+
+        let manual = create_run(
+            &conn,
+            &NewRun {
+                session_key: "ws-manual",
+                skill_path: None,
+                entities: &[],
+                instruction: "manual chat",
+                model: None,
+                session_path: None,
+                files: None,
+            },
+        )
+        .unwrap();
+        finish_run(&conn, manual, "success", Some(0), Some("ok"), None, None).unwrap();
+
+        let digests = latest_run_digests(&conn).unwrap();
+        let auto_digest = digests.get("auto-1").expect("auto-1");
+        assert_eq!(auto_digest.origin, "automation");
+        assert_eq!(auto_digest.automation_rule_id, Some(42));
+        assert_eq!(auto_digest.session_title.as_deref(), Some("[YT] Video"));
+        assert_eq!(auto_digest.last_status.as_deref(), Some("running"));
+        assert_eq!(auto_digest.run_count, 2);
+
+        let manual_digest = digests.get("ws-manual").expect("ws-manual");
+        assert_eq!(manual_digest.origin, "manual");
+        assert_eq!(manual_digest.automation_rule_id, None);
+        assert_eq!(manual_digest.session_title, None);
     }
 }

@@ -32,6 +32,9 @@ export interface SessionMeta {
   recovered?: boolean
   /** 未提交的草稿会话（新建即登记；提交成功后清除）。 */
   draft?: boolean
+  origin?: 'manual' | 'automation'
+  automationRuleId?: number | null
+  automationRuleName?: string | null
 }
 
 const SESSIONS_STORAGE_KEY = 'relwatch.agent.sessions.v1'
@@ -85,18 +88,38 @@ export function useAgentSessions(deps: {
     } catch {
       return 0 // 发现失败不阻塞（localStorage 索引仍可用）
     }
-    const known = new Set(sessions.value.map((s) => s.key))
+    const known = new Map(sessions.value.map((s, idx) => [s.key, idx]))
     const recovered: SessionMeta[] = []
+    let changed = false
     for (const s of found) {
-      if (known.has(s.session_key)) continue
+      const isAuto = s.origin === 'automation'
+      const existingIdx = known.get(s.session_key)
+      if (existingIdx !== undefined) {
+        const cur = sessions.value[existingIdx]
+        if (isAuto && (cur.origin !== 'automation' || cur.recovered)) {
+          sessions.value[existingIdx] = {
+            ...cur,
+            origin: 'automation',
+            automationRuleId: s.automation_rule_id ?? cur.automationRuleId ?? null,
+            recovered: false,
+          }
+          changed = true
+        }
+        continue
+      }
       recovered.push({
         key: s.session_key,
         title: s.title.trim() || t('agent.session_untitled'),
         updatedAt: new Date(s.updated_at).getTime() || Date.now(),
-        recovered: true,
+        recovered: !isAuto,
+        origin: isAuto ? 'automation' : 'manual',
+        automationRuleId: s.automation_rule_id ?? null,
       })
     }
-    if (recovered.length === 0) return 0
+    if (recovered.length === 0) {
+      if (changed) persistSessions()
+      return 0
+    }
     sessions.value = [...sessions.value, ...recovered].sort((a, b) => b.updatedAt - a.updatedAt)
     persistSessions()
     return recovered.length
@@ -159,10 +182,47 @@ export function useAgentSessions(deps: {
     openMenuKey.value = null
   }
 
-  // ── 会话搜索（标题模糊匹配）──
-  // 会话上限 200 条，标题又自动取首条指令前 40 字（往往高度相似），
-  // 没有搜索就只能靠「清理旧会话」一刀切。
+  function registerAutomationSession(params: {
+    key: string
+    title?: string | null
+    ruleId?: number | null
+    ruleName?: string | null
+  }) {
+    const now = Date.now()
+    const idx = sessions.value.findIndex((s) => s.key === params.key)
+    const fallbackTitle = params.title?.trim() || params.ruleName?.trim() || t('agent.session_untitled')
+    if (idx >= 0) {
+      const cur = sessions.value[idx]
+      sessions.value[idx] = {
+        ...cur,
+        title: params.title?.trim() || cur.title,
+        updatedAt: now,
+        draft: false,
+        recovered: false,
+        origin: 'automation',
+        automationRuleId: params.ruleId ?? cur.automationRuleId ?? null,
+        automationRuleName: params.ruleName ?? cur.automationRuleName ?? null,
+      }
+    } else {
+      sessions.value.unshift({
+        key: params.key,
+        title: fallbackTitle,
+        updatedAt: now,
+        origin: 'automation',
+        automationRuleId: params.ruleId ?? null,
+        automationRuleName: params.ruleName ?? null,
+      })
+    }
+    sessions.value.sort((a, b) => b.updatedAt - a.updatedAt)
+    persistSessions()
+  }
+
+  /** 会话搜索（标题模糊匹配）── */
   const sessionQuery = ref('')
+  const sessionOriginFilter = ref<'all' | 'manual' | 'auto'>('all')
+  const hasAutomationSessions = computed(() =>
+    sessions.value.some((s) => s.origin === 'automation'),
+  )
 
   // ── 会话重命名 / 导出（侧栏 ⋯ 菜单）──
   /** 正在重命名的会话 key（null = 无）；同时只允许编辑一项。 */
@@ -375,10 +435,16 @@ export function useAgentSessions(deps: {
     sessions.value.map((s) => ({ ...s, state: sessionRunState(s.key) })),
   )
 
-  /** 侧栏实际渲染列表：附状态后再按搜索词过滤标题。 */
+  /** 侧栏实际渲染列表：附状态后再按来源与搜索词过滤标题。 */
   const visibleSessions = computed(() => {
     const q = sessionQuery.value.trim().toLowerCase()
-    const list = sessionsWithState.value
+    const filter = sessionOriginFilter.value
+    let list = sessionsWithState.value
+    if (filter === 'auto') {
+      list = list.filter((s) => s.origin === 'automation')
+    } else if (filter === 'manual') {
+      list = list.filter((s) => s.origin !== 'automation')
+    }
     if (!q) return list
     return list.filter((s) => s.title.toLowerCase().includes(q))
   })
@@ -392,11 +458,14 @@ export function useAgentSessions(deps: {
     activeKey,
     sessionTitle,
     sessionQuery,
+    sessionOriginFilter,
+    hasAutomationSessions,
     sidebarOpen,
     toggleSidebar,
     discoverSessions,
     switchTo,
     registerNew,
+    registerAutomationSession,
     currentMeta,
     resetForSessionSwitch,
     renamingKey,

@@ -57,7 +57,12 @@ pub async fn import_backup(app: tauri::AppHandle) -> Result<(), String> {
         return Err("err.backup_open_failed|path is not a filesystem path".to_string());
     };
     let state = app.state::<crate::types::AppState>();
-    backup_service::import_backup_from_path(&state.db, &state.agent_gate, src_path)
-        .await
-        .map_err(|e| e.to_ipc_string())
+    backup_service::import_backup_from_path(
+        &state.db,
+        &state.agent_gate,
+        &state.automation_gate,
+        src_path,
+    )
+    .await
+    .map_err(|e| e.to_ipc_string())
 }

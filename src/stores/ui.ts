@@ -18,7 +18,8 @@ import {
   endTransientUiInvalidation,
 } from '../composables/contextMenuBus'
 
-export type AppTab = 'sources' | 'releases' | 'logs' | 'settings'
+export type AppTab = 'sources' | 'releases' | 'automation' | 'logs' | 'settings'
+export type SettingsSubTab = 'general' | 'accounts' | 'data' | 'appearance' | 'ai' | 'agent' | 'automation' | 'about'
 
 const TOAST_SWAP_DELAY = 240
 const TOAST_GAP = 20
@@ -26,7 +27,19 @@ const LOGS_REFRESH_DEBOUNCE_MS = 50
 
 export const useUiStore = defineStore('ui', () => {
   const activeTab = ref<AppTab>('sources')
+  const requestedSettingsTab = ref<SettingsSubTab | null>(null)
   const logRefreshKey = ref(0)
+
+  function openSettingsSubtab(tab: SettingsSubTab) {
+    requestedSettingsTab.value = tab
+    activeTab.value = 'settings'
+  }
+
+  function consumeRequestedSettingsTab(): SettingsSubTab | null {
+    const t = requestedSettingsTab.value
+    requestedSettingsTab.value = null
+    return t
+  }
 
   const toastMessage = ref('')
   const toastVisible = ref(false)
@@ -195,6 +208,9 @@ export const useUiStore = defineStore('ui', () => {
 
   return {
     activeTab,
+    requestedSettingsTab,
+    openSettingsSubtab,
+    consumeRequestedSettingsTab,
     logRefreshKey,
     toastMessage,
     toastVisible,

@@ -12,6 +12,8 @@ const {
   visibleSessions,
   activeKey,
   sessionQuery,
+  sessionOriginFilter,
+  hasAutomationSessions,
   renamingKey,
   renameInput,
   openMenuKey,
@@ -49,6 +51,26 @@ function onRenameEscape(e: KeyboardEvent): void {
         :aria-label="t('agent.session_search')"
       />
     </div>
+    <div v-if="hasAutomationSessions" class="agent-ws-session-filter">
+      <button
+        type="button"
+        class="agent-ws-filter-pill"
+        :class="{ active: sessionOriginFilter === 'all' }"
+        @click="sessionOriginFilter = 'all'"
+      >{{ t('agent.session_filter_all') }}</button>
+      <button
+        type="button"
+        class="agent-ws-filter-pill"
+        :class="{ active: sessionOriginFilter === 'manual' }"
+        @click="sessionOriginFilter = 'manual'"
+      >{{ t('agent.session_filter_manual') }}</button>
+      <button
+        type="button"
+        class="agent-ws-filter-pill"
+        :class="{ active: sessionOriginFilter === 'auto' }"
+        @click="sessionOriginFilter = 'auto'"
+      >{{ t('agent.session_filter_auto') }}</button>
+    </div>
     <ul class="agent-ws-session-list" @scroll="agent.onSessionListScroll()">
       <li
         v-for="s in visibleSessions"
@@ -82,6 +104,13 @@ function onRenameEscape(e: KeyboardEvent): void {
             >{{ s.state.status === 'running' ? t('agent.status_running') : t('agent.queue_position', String(s.state.position)) }}</span>
             <span v-if="s.recovered" class="agent-ws-session-badge" :title="t('agent.session_recovered_hint')">
               {{ t('agent.session_recovered') }}
+            </span>
+            <span
+              v-else-if="s.origin === 'automation'"
+              class="agent-ws-session-badge agent-ws-session-badge-auto"
+              :title="s.automationRuleName || t('agent.session_auto_hint')"
+            >
+              {{ t('agent.session_auto_badge') }}
             </span>
           </span>
           <span class="agent-ws-session-time">{{ formatDate(new Date(s.updatedAt).toISOString()) }}</span>
@@ -154,6 +183,35 @@ function onRenameEscape(e: KeyboardEvent): void {
   font-weight: 600;
   color: var(--text-muted);
   letter-spacing: 0.04em;
+}
+.agent-ws-session-filter {
+  display: flex;
+  gap: 2px;
+  padding: 0 6px 4px;
+}
+.agent-ws-filter-pill {
+  flex: 1;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: var(--fs-caption);
+  padding: 2px 4px;
+  border-radius: var(--radius-xs);
+  cursor: pointer;
+}
+.agent-ws-filter-pill:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+.agent-ws-filter-pill.active {
+  background: var(--bg);
+  border-color: var(--border);
+  color: var(--text);
+  font-weight: 600;
+}
+.agent-ws-session-badge-auto {
+  background: var(--accent-soft, rgba(59, 130, 246, 0.14));
+  color: var(--accent);
 }
 .agent-ws-session-list {
   list-style: none;

@@ -89,11 +89,13 @@ pub async fn export_backup_to_path(pool: &DbPool, target: PathBuf) -> AppResult<
 pub async fn import_backup_from_path(
     pool: &DbPool,
     agent_gate: &Arc<ConcurrencyGate>,
+    automation_gate: &Arc<ConcurrencyGate>,
     src_path: PathBuf,
 ) -> AppResult<()> {
     let path_str = src_path.to_string_lossy().to_string();
     let pool = pool.clone();
     let agent_gate = agent_gate.clone();
+    let automation_gate = automation_gate.clone();
 
     tokio::task::spawn_blocking(move || -> AppResult<()> {
         let _poll_guard = crate::poll::acquire_lock()
@@ -139,6 +141,9 @@ pub async fn import_backup_from_path(
         }
 
         agent_gate.sync_from_db(&dst_conn);
+        automation_gate.set_limit(crate::automation::automation_gate_limit(
+            agent_gate.limit(),
+        ));
         crate::db::logs::write_log_key(
             &dst_conn,
             "INFO",
@@ -277,7 +282,8 @@ mod tests {
             crate::db::sources::add_source(&conn, "github", "stale", "stale", "").unwrap();
         }
         let gate = ConcurrencyGate::new(1);
-        import_backup_from_path(&dst_pool, &gate, backup_file)
+        let auto_gate = ConcurrencyGate::new(1);
+        import_backup_from_path(&dst_pool, &gate, &auto_gate, backup_file)
             .await
             .unwrap();
 
@@ -286,6 +292,7 @@ mod tests {
         assert_eq!(sources.len(), 1);
         assert_eq!(sources[0].owner, "owner-a");
         assert_eq!(gate.limit(), 4);
+        assert_eq!(auto_gate.limit(), 3);
         let logs = crate::db::logs::get_logs(&conn, 10).unwrap();
         assert!(logs
             .iter()
@@ -337,7 +344,8 @@ mod tests {
 
         let dst_pool = init_memory_pool().unwrap();
         let gate = ConcurrencyGate::new(1);
-        import_backup_from_path(&dst_pool, &gate, backup_file)
+        let auto_gate = ConcurrencyGate::new(1);
+        import_backup_from_path(&dst_pool, &gate, &auto_gate, backup_file)
             .await
             .unwrap();
 
@@ -398,7 +406,8 @@ mod tests {
 
         let dst_pool = init_memory_pool().unwrap();
         let gate = ConcurrencyGate::new(1);
-        import_backup_from_path(&dst_pool, &gate, backup_path)
+        let auto_gate = ConcurrencyGate::new(1);
+        import_backup_from_path(&dst_pool, &gate, &auto_gate, backup_path)
             .await
             .unwrap();
 
