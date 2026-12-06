@@ -129,12 +129,25 @@ export const commands = {
 	updaterDownloadFailed: (version: string, error: string) => __TAURI_INVOKE<null>("updater_download_failed", { version, error }),
 	/**  写「开始安装更新并重启」操作日志。仅 Linux/macOS 路径可到达（下载安装完成后、relaunch 前）。 */
 	updaterInstallStarted: (version: string) => __TAURI_INVOKE<null>("updater_install_started", { version }),
+	getAutomationSettings: () => __TAURI_INVOKE<AutomationSettings>("get_automation_settings"),
+	saveAutomationSettings: (settings: AutomationSettings) => __TAURI_INVOKE<AutomationSettings>("save_automation_settings", { settings }),
+	setAutomationPaused: (paused: boolean) => __TAURI_INVOKE<null>("set_automation_paused", { paused }),
+	listAutomationRules: () => __TAURI_INVOKE<AutomationRule[]>("list_automation_rules"),
+	createAutomationRule: (input: AutomationRuleInput) => __TAURI_INVOKE<AutomationRule>("create_automation_rule", { input }),
+	updateAutomationRule: (id: number, input: AutomationRuleInput) => __TAURI_INVOKE<AutomationRule>("update_automation_rule", { id, input }),
+	setAutomationRuleEnabled: (id: number, enabled: boolean) => __TAURI_INVOKE<null>("set_automation_rule_enabled", { id, enabled }),
+	deleteAutomationRule: (id: number) => __TAURI_INVOKE<null>("delete_automation_rule", { id }),
+	listAutomationRuns: (filter: AutomationRunFilter) => __TAURI_INVOKE<AutomationRunsPage>("list_automation_runs", { filter }),
+	previewAutomationRule: (input: AutomationRuleInput, ruleId: number | null) => __TAURI_INVOKE<AutomationPreviewResult>("preview_automation_rule", { input, ruleId }),
+	testRunAutomationRule: (ruleId: number, releaseId: number) => __TAURI_INVOKE<AutomationTestRunResult>("test_run_automation_rule", { ruleId, releaseId }),
 };
 
 /** Events */
 export const events = {
 	agentRpcStream: makeEvent<AgentRpcStream>("agent-rpc-stream"),
 	agentRunFinished: makeEvent<AgentRunFinished>("agent-run-finished"),
+	automationRunUpdated: makeEvent<AutomationRunUpdated>("automation-run-updated"),
+	focusAgentSession: makeEvent<FocusAgentSession>("focus-agent-session"),
 	focusRelease: makeEvent<FocusRelease>("focus-release"),
 	logAppended: makeEvent<LogAppended>("log-appended"),
 	navigate: makeEvent<Navigate>("navigate"),
@@ -323,6 +336,8 @@ export type AgentSessionInfo = {
 	updated_at: string,
 	last_status: string,
 	run_count: number,
+	origin: string,
+	automation_rule_id: number | null,
 };
 
 /**
@@ -479,6 +494,144 @@ export type AppSettings = {
 	bilibili_cookie_set: boolean,
 };
 
+export type AutomationConditions = {
+	source_types?: string[],
+	source_ids?: number[],
+	title_keywords?: string[],
+	exclude_keywords?: string[],
+	exclude_prerelease?: boolean,
+	version_bumps?: string[],
+	video_kinds?: string[],
+	min_importance?: string | null,
+	hf_pipeline_tags?: string[],
+};
+
+export type AutomationGuards = {
+	skip_initial_sync?: boolean,
+	only_latest_per_poll?: boolean,
+	max_age_hours?: number,
+	cooldown_minutes?: number,
+	max_runs_per_day?: number,
+};
+
+export type AutomationPreviewItem = {
+	release_id: number,
+	source_id: number,
+	source_type: string,
+	source_name: string,
+	release_name: string,
+	tag_name: string,
+	published_at: string,
+	ai_importance: string | null,
+	matched: boolean,
+	would_skip_reason: string | null,
+};
+
+export type AutomationPreviewResult = {
+	total_checked: number,
+	matched_count: number,
+	items: AutomationPreviewItem[],
+};
+
+export type AutomationRule = {
+	id: number,
+	name: string,
+	enabled: boolean,
+	trigger_type: string,
+	conditions: AutomationConditions,
+	action_type: string,
+	action_config: RunAgentActionConfig,
+	guards: AutomationGuards,
+	last_triggered_at: string | null,
+	created_at: string,
+	updated_at: string,
+	today_run_count: number,
+	last_run: AutomationRunSummary | null,
+};
+
+export type AutomationRuleInput = {
+	name: string,
+	enabled: boolean,
+	trigger_type: string,
+	conditions: AutomationConditions,
+	action_type: string,
+	action_config: RunAgentActionConfig,
+	guards: AutomationGuards,
+};
+
+export type AutomationRun = {
+	id: number,
+	rule_id: number,
+	rule_name_snapshot: string,
+	event_type: string,
+	trigger_source: string,
+	dedupe_key: string,
+	source_id: number | null,
+	release_id: number | null,
+	release_title: string | null,
+	source_name: string | null,
+	status: string,
+	skip_reason: string | null,
+	agent_run_id: number | null,
+	session_key: string | null,
+	error: string | null,
+	created_at: string,
+	finished_at: string | null,
+};
+
+export type AutomationRunFilter = {
+	rule_id: number | null,
+	status: string | null,
+	limit: number | null,
+	offset: number | null,
+};
+
+export type AutomationRunSummary = {
+	id: number,
+	status: string,
+	skip_reason: string | null,
+	session_key: string | null,
+	agent_run_id: number | null,
+	created_at: string,
+	finished_at: string | null,
+};
+
+export type AutomationRunUpdated = {
+	automation_run_id: number,
+	rule_id: number,
+	rule_name: string,
+	status: string,
+	session_key: string | null,
+	session_title: string | null,
+	agent_run_id: number | null,
+};
+
+export type AutomationRunsPage = {
+	items: AutomationRun[],
+	total: number,
+};
+
+export type AutomationSettings = {
+	enabled: boolean,
+	paused: boolean,
+	default_skip_initial_sync: boolean,
+	default_only_latest_per_poll: boolean,
+	default_max_age_hours: number,
+	default_cooldown_minutes: number,
+	default_max_runs_per_day: number,
+};
+
+export type AutomationTestRunResult = {
+	automation_run_id: number,
+	agent_run_id: number,
+	session_key: string,
+	session_title: string,
+};
+
+export type FocusAgentSession = {
+	session_key: string,
+};
+
 /**
  *  点击桌面通知**主体**请求前端聚焦某条 release，payload 为 release id。
  *  与「前往」按钮区分：点主体只唤起窗口并定位，**不改通知状态**（语义为「去看一眼」，
@@ -583,6 +736,15 @@ export type RpcAvailableModel = {
 	provider: string,
 	id: string,
 	name?: string | null,
+};
+
+export type RunAgentActionConfig = {
+	skill_path: string | null,
+	instruction: string,
+	model: AgentModelRef | null,
+	session_strategy?: string,
+	notify_on_finish?: boolean,
+	notify_only_on_failure?: boolean,
 };
 
 export type Source = {

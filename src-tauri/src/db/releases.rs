@@ -503,6 +503,57 @@ pub fn get_release(conn: &Connection, id: i64) -> DbResult<Option<ReleaseInfo>> 
     }
 }
 
+pub fn list_recent_releases_for_preview(
+    conn: &Connection,
+    source_ids: &[i64],
+    source_types: &[String],
+    limit: i64,
+) -> DbResult<Vec<ReleaseInfo>> {
+    let mut clauses: Vec<String> = Vec::new();
+    let mut params_vec: Vec<Box<dyn rusqlite::ToSql>> = Vec::new();
+
+    if !source_ids.is_empty() {
+        let ph = vec!["?"; source_ids.len()].join(", ");
+        clauses.push(format!("r.source_id IN ({ph})"));
+        for &sid in source_ids {
+            params_vec.push(Box::new(sid));
+        }
+    }
+
+    if !source_types.is_empty() {
+        let ph = vec!["?"; source_types.len()].join(", ");
+        clauses.push(format!("LOWER(s.source_type) IN ({ph})"));
+        for st in source_types {
+            params_vec.push(Box::new(st.to_lowercase()));
+        }
+    }
+
+    let where_sql = if clauses.is_empty() {
+        String::new()
+    } else {
+        format!(" WHERE {}", clauses.join(" AND "))
+    };
+
+    let sql = format!(
+        "{}{}
+         ORDER BY CASE
+             WHEN r.published_at LIKE '1970%' THEN r.detected_at
+             ELSE r.published_at
+         END DESC, r.id DESC
+         LIMIT ?",
+        release_select_from("NULL", "NULL"),
+        where_sql
+    );
+    params_vec.push(Box::new(limit.max(1)));
+
+    let params_ref: Vec<&dyn rusqlite::ToSql> = params_vec.iter().map(|b| b.as_ref()).collect();
+    let mut stmt = conn.prepare(&sql)?;
+    let rows = stmt
+        .query_map(params_ref.as_slice(), row_to_release_info)?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(rows)
+}
+
 pub const BODY_EXCERPT_CHARS: i64 = 600;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

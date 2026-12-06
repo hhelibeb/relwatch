@@ -8,13 +8,10 @@ import type { Source } from '../../api/sources'
 import type { ReleaseInfo } from '../../api/releases'
 import { t } from '../../i18n'
 import { getSourceTypeDef } from '../../api/source-registry'
-import { skillShortName } from '../../utils'
 import { extractErrorMessage, openFileDialog } from '../../services/feedback'
+import { usePromptMentions } from '../../composables/usePromptMentions'
 import type { AgentEntityRefSeed } from '../../types/agent'
 import type { SessionSwitchMode } from './useAgentSessions'
-
-const SKILL_TRIGGER = /@([\w\-.\\/]*)$/
-const ENTITY_TRIGGER = /\[\[([^\]]*)$/
 
 // 引用变更的就地反馈：chip 短暂高亮 + 无障碍播报。
 // 不用全局 Toast：它固定在右下角，正好压在发送/附件按钮上——既挡视线又吞点击。
@@ -70,13 +67,50 @@ export function useAgentComposer(deps: {
     return name || path
   }
 
-  // ── 引用菜单状态 ──
-  const showSkillMenu = ref(false)
-  const skillQuery = ref('')
-  const showEntityMenu = ref(false)
-  const entityQuery = ref('')
-  const skillMenuIndex = ref(0)
-  const entityMenuIndex = ref(0)
+  // ── 共享引用菜单与内联解析（与自动化编辑器共用 usePromptMentions） ──
+  const mentions = usePromptMentions({
+    instruction,
+    textareaRef,
+    skills,
+    sources,
+    releases,
+    includeReleases: true,
+  })
+  const {
+    showSkillMenu,
+    showEntityMenu,
+    skillMenuIndex,
+    entityMenuIndex,
+    filteredSkills,
+    filteredSources,
+    filteredReleases,
+    filteredSourcesCount,
+    filteredReleasesCount,
+    entityMenuHasMatch,
+    inlineSkills,
+  } = mentions
+
+  /** 当前激活的全部 Skill（合并正文多个 @skill 与显式单选 skillPath，去重保序）。 */
+  const activeSkills = computed<string[]>(() => {
+    const list = [...inlineSkills.value]
+    if (skillPath.value && !list.includes(skillPath.value)) {
+      list.push(skillPath.value)
+    }
+    return list
+  })
+
+  // 用户手动从正文删掉 `@skill` 时，同步清掉曾与之绑定的 skillPath，避免徽章残留；
+  // 仅靠重试回填的独立 skillPath（从未在 prev inlineSkills 中出现）不受影响。
+  watch(
+    inlineSkills,
+    (next, prev) => {
+      const cur = skillPath.value
+      if (cur && prev.includes(cur) && !next.includes(cur)) {
+        skillPath.value = next.length === 1 ? next[0] : null
+      }
+    },
+    { flush: 'sync' },
+  )
 
   // ── 事件桥/拖拽写入 chips 的统一入口 ──
   /** 返回是否真的新增（已存在则原样保留，供调用方决定反馈方式）。 */
@@ -173,58 +207,8 @@ export function useAgentComposer(deps: {
   watch(entities, hideChipTooltip, { deep: true })
 
   function handleInput() {
-    const el = textareaRef.value
-    if (!el) return
-    const before = el.value.slice(0, el.selectionStart)
-    const skillMatch = before.match(SKILL_TRIGGER)
-    const entityMatch = before.match(ENTITY_TRIGGER)
-    if (skillMatch && !entityMatch) {
-      skillQuery.value = skillMatch[1]
-      skillMenuIndex.value = 0
-      showSkillMenu.value = true
-      showEntityMenu.value = false
-    } else if (entityMatch) {
-      entityQuery.value = entityMatch[1]
-      entityMenuIndex.value = 0
-      showEntityMenu.value = true
-      showSkillMenu.value = false
-    } else {
-      showSkillMenu.value = false
-      showEntityMenu.value = false
-    }
+    mentions.handleInput()
   }
-
-  const filteredSkills = computed(() => {
-    const q = skillQuery.value.toLowerCase()
-    return skills.value.filter((s) => skillShortName(s).toLowerCase().includes(q) || s.toLowerCase().includes(q))
-  })
-
-  // [[ 实体：无前缀时两类都模糊搜；s: / r: 前缀限定类型
-  const filteredSources = computed(() => {
-    const q = entityQuery.value.toLowerCase()
-    if (q.startsWith('r:')) return []
-    const name = q.startsWith('s:') ? q.slice(2) : q
-    return sources.value.filter((s) =>
-      `${s.owner}/${s.repo} ${s.source_type} ${s.description ?? ''}`.toLowerCase().includes(name),
-    )
-  })
-
-  const filteredReleases = computed(() => {
-    const q = entityQuery.value.toLowerCase()
-    if (q.startsWith('s:')) return []
-    const name = q.startsWith('r:') ? q.slice(2) : q
-    return releases.value
-      .filter((r) =>
-        `${r.owner}/${r.repo} ${r.tag_name} ${r.release_name} ${r.source_description ?? ''}`
-          .toLowerCase()
-          .includes(name),
-      )
-      .slice(0, 30)
-  })
-
-  const filteredSourcesCount = computed(() => filteredSources.value.length)
-  const filteredReleasesCount = computed(() => filteredReleases.value.length)
-  const entityMenuHasMatch = computed(() => filteredSourcesCount.value > 0 || filteredReleasesCount.value > 0)
 
   /** 菜单项可读名（可读名优先，回退 ID）：按源类型注册表分发——
    * 视频源 description 存真实频道名/UP 主名；GitHub 等显示 owner/repo
@@ -244,34 +228,23 @@ export function useAgentComposer(deps: {
     return `${name} · ${title}`
   }
 
-  function replaceTrigger(replacement: string) {
-    const el = textareaRef.value
-    if (!el) return
-    const before = el.value.slice(0, el.selectionStart)
-    const after = el.value.slice(el.selectionStart)
-    const skillMatch = before.match(SKILL_TRIGGER)
-    const entityMatch = before.match(ENTITY_TRIGGER)
-    const start =
-      skillMatch && !entityMatch
-        ? before.length - skillMatch[1].length - 1
-        : entityMatch
-          ? before.length - entityMatch[1].length - 2
-          : before.length
-    el.value = el.value.slice(0, start) + replacement + after
-    instruction.value = el.value
-    const pos = start + replacement.length
-    el.setSelectionRange(pos, pos)
-    el.focus()
+  function pickSkill(path: string) {
+    mentions.pickSkill(path)
+    // 仅命中 1 个 Skill 时同步到 skillPath（兼容单 Skill 调用）；多个时置 null，交由 activeSkills / 后端多 Skill 解析
+    skillPath.value = inlineSkills.value.length <= 1 ? path : null
   }
 
-  function pickSkill(path: string) {
-    skillPath.value = path
-    // 输入框只插入短名（带 @ 前缀所见即所得；skillPath 独立字段携带完整路径提交）
-    replaceTrigger(`@${skillShortName(path)} `)
-    showSkillMenu.value = false
+  function removeSkill(path: string) {
+    mentions.removeInlineSkill(path)
+    if (skillPath.value === path) {
+      skillPath.value = inlineSkills.value.length === 1 ? inlineSkills.value[0] : null
+    }
   }
 
   function clearSkill() {
+    for (const path of [...activeSkills.value]) {
+      mentions.removeInlineSkill(path)
+    }
     skillPath.value = null
   }
 
@@ -285,8 +258,7 @@ export function useAgentComposer(deps: {
   }
 
   function pickEntity(kind: 'source' | 'release', id: number) {
-    replaceTrigger(`[[${kind}:${id}]] `)
-    showEntityMenu.value = false
+    mentions.pickEntity(kind, id)
   }
 
   /** 聚焦输入框（编排层 onMounted / startNewSession 用）。 */
@@ -307,8 +279,7 @@ export function useAgentComposer(deps: {
    *  （显隐由输入框自身事件管理），保持不动——点输入框不收菜单的豁免语义。 */
   function closeMenus(excludeTextarea: boolean) {
     if (excludeTextarea) return
-    if (showSkillMenu.value) showSkillMenu.value = false
-    if (showEntityMenu.value) showEntityMenu.value = false
+    mentions.closeMenus()
   }
 
   onScopeDispose(() => {
@@ -322,6 +293,7 @@ export function useAgentComposer(deps: {
     instruction,
     entities,
     skillPath,
+    activeSkills,
     files,
     textareaRef,
     showSkillMenu,
@@ -352,6 +324,7 @@ export function useAgentComposer(deps: {
     sourceDisplayName,
     releaseDisplayName,
     pickSkill,
+    removeSkill,
     clearSkill,
     pickEntity,
     resetForSessionSwitch,

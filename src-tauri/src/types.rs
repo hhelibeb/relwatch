@@ -25,6 +25,18 @@ pub trait Emitter: Send + Sync {
     /// 后台批可能远晚于发起它的那轮轮询才收尾，此时无人触发日志刷新，故需本事件。
     /// 默认空实现：测试或纯逻辑场景无需刷新 UI 时不必实现。
     fn emit_log_appended(&self) {}
+
+    fn emit_automation_event(&self, _event: crate::automation::DomainEvent) {}
+}
+
+#[derive(Clone)]
+pub struct AutomationNotifyParams {
+    pub session_key: String,
+    pub rule_name: String,
+    pub source_name: String,
+    pub release_title: String,
+    pub success: bool,
+    pub error: Option<String>,
 }
 
 /// `Emitter::notify_release` 的参数载体：结构体形式既消除
@@ -74,6 +86,13 @@ impl Emitter for tauri::AppHandle {
 
     fn emit_log_appended(&self) {
         let _ = crate::events::LogAppended.emit(self);
+    }
+
+    fn emit_automation_event(&self, event: crate::automation::DomainEvent) {
+        let ctx = crate::automation::AutomationRuntimeCtx::from_app(self);
+        tauri::async_runtime::spawn(async move {
+            crate::automation::handle_event(ctx, event).await;
+        });
     }
 }
 
@@ -138,6 +157,8 @@ pub struct AppState {
     /// Agent 提交的并发闸门（值来自设置页 `agent_max_concurrency`；保存配置 /
     /// 导入备份后就地调整，无需重启应用。实现见 `agent_gate.rs`）。
     pub agent_gate: std::sync::Arc<crate::agent_gate::ConcurrencyGate>,
+    /// 自动化并发闸门：上限恒为 max(1, agent_max_concurrency - 1)，避免后台任务占满工作区槽位。
+    pub automation_gate: std::sync::Arc<crate::agent_gate::ConcurrencyGate>,
     /// Agent RPC 进程池管理器（1 常驻 + 最多 N-1 个临时进程）。
     pub agent_rpc: std::sync::Arc<crate::agent_rpc::RpcManager>,
     /// 用户请求取消的 run 集合（dispatch 结束写入 cancelled 状态）。

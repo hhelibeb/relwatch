@@ -74,6 +74,22 @@ pub struct ReleaseTranslateChunk {
     pub delta: String,
 }
 
+#[derive(Debug, Clone, Serialize, Type, Event)]
+pub struct AutomationRunUpdated {
+    pub automation_run_id: i64,
+    pub rule_id: i64,
+    pub rule_name: String,
+    pub status: String,
+    pub session_key: Option<String>,
+    pub session_title: Option<String>,
+    pub agent_run_id: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, Type, Event)]
+pub struct FocusAgentSession {
+    pub session_key: String,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

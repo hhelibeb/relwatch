@@ -56,6 +56,50 @@ pub(crate) fn activate_main_window(app: &AppHandle, release_id: i64) {
     let _ = crate::events::FocusRelease(release_id).emit(app);
 }
 
+#[cfg_attr(
+    not(any(windows, all(unix, not(target_os = "macos")))),
+    allow(dead_code)
+)]
+pub(crate) fn activate_agent_session_window(app: &AppHandle, session_key: &str) {
+    log::info!("自动化通知被点击: session_key={}", session_key);
+    if let Some(window) = app.get_webview_window("main") {
+        crate::focus::show_and_focus(&window);
+    }
+    if !session_key.trim().is_empty() {
+        let _ = crate::events::FocusAgentSession {
+            session_key: session_key.to_string(),
+        }
+        .emit(app);
+    }
+}
+
+pub(crate) fn automation_notification_title(rule_name: &str, success: bool) -> String {
+    if success {
+        format!("自动化完成 · {}", rule_name)
+    } else {
+        format!("自动化失败 · {}", rule_name)
+    }
+}
+
+pub(crate) fn automation_notification_body(
+    source_name: &str,
+    release_title: &str,
+    success: bool,
+    error: Option<&str>,
+) -> String {
+    let base = if source_name.is_empty() {
+        release_title.to_string()
+    } else {
+        format!("{} - {}", source_name, release_title)
+    };
+    if !success {
+        if let Some(err) = error.map(str::trim).filter(|s| !s.is_empty()) {
+            return format!("{} | {}", base, err);
+        }
+    }
+    base
+}
+
 /// 通知发送失败的重试上限（连续失败次数）。
 ///
 /// 为何要有上限：`collect_pending_and_notify` 是**先标记、后派发**，所以失败后要靠
@@ -322,6 +366,37 @@ mod inner {
             crate::notify::handle_send_failure(app, rid, &e.to_string());
         }
     }
+
+    pub fn send_automation_notification(
+        app: &AppHandle,
+        session_key: String,
+        rule_name: String,
+        source_name: String,
+        release_title: String,
+        success: bool,
+        error: Option<String>,
+    ) {
+        ensure_com();
+        let app_handle = app.clone();
+        let sk = session_key.clone();
+        let title = crate::notify::automation_notification_title(&rule_name, success);
+        let body = crate::notify::automation_notification_body(
+            &source_name,
+            &release_title,
+            success,
+            error.as_deref(),
+        );
+        let toast = Toast::new(crate::notify::WINDOWS_AUMID)
+            .title(&title)
+            .text1(&body)
+            .on_activated(move |_| {
+                crate::notify::activate_agent_session_window(&app_handle, &sk);
+                Ok(())
+            });
+        if let Err(e) = toast.show() {
+            log::error!("发送自动化通知失败: {}", e);
+        }
+    }
 }
 
 // ═══════════════════════════════════════════════════════════════
@@ -404,6 +479,41 @@ mod inner {
             });
         });
     }
+
+    pub fn send_automation_notification(
+        app: &AppHandle,
+        session_key: String,
+        rule_name: String,
+        source_name: String,
+        release_title: String,
+        success: bool,
+        error: Option<String>,
+    ) {
+        let title = crate::notify::automation_notification_title(&rule_name, success);
+        let body = crate::notify::automation_notification_body(
+            &source_name,
+            &release_title,
+            success,
+            error.as_deref(),
+        );
+        let Ok(handle) = notify_rust::Notification::new()
+            .summary(&title)
+            .body(&body)
+            .appname("RelWatch")
+            .action("default", "查看")
+            .show()
+        else {
+            return;
+        };
+        let app_handle = app.clone();
+        std::thread::spawn(move || {
+            let _ = handle.wait_for_action(move |action| {
+                if action == "default" {
+                    crate::notify::activate_agent_session_window(&app_handle, &session_key);
+                }
+            });
+        });
+    }
 }
 
 // ═══════════════════════════════════════════════════════════════
@@ -460,6 +570,37 @@ mod inner {
             }
         }
     }
+
+    pub fn send_automation_notification(
+        _app: &AppHandle,
+        _session_key: String,
+        rule_name: String,
+        source_name: String,
+        release_title: String,
+        success: bool,
+        error: Option<String>,
+    ) {
+        use std::process::Command;
+        let escape_apple = |s: &str| {
+            s.replace('\\', "\\\\")
+                .replace('"', "\\\"")
+                .replace('\n', " ")
+                .replace('\r', " ")
+        };
+        let title = crate::notify::automation_notification_title(&rule_name, success);
+        let body = crate::notify::automation_notification_body(
+            &source_name,
+            &release_title,
+            success,
+            error.as_deref(),
+        );
+        let script = format!(
+            r#"display notification "{}" with title "{}" subtitle "RelWatch""#,
+            escape_apple(&body),
+            escape_apple(&title),
+        );
+        let _ = Command::new("osascript").arg("-e").arg(&script).output();
+    }
 }
 
 // ═══════════════════════════════════════════════════════════════
@@ -482,10 +623,21 @@ mod inner {
     ) {
         log::info!("通知: 当前平台不支持桌面通知");
     }
+
+    pub fn send_automation_notification(
+        _app: &AppHandle,
+        _session_key: String,
+        _rule_name: String,
+        _source_name: String,
+        _release_title: String,
+        _success: bool,
+        _error: Option<String>,
+    ) {
+    }
 }
 
 // ── Re-export ─────────────────────────────────────────
-pub use inner::send_release_notification;
+pub use inner::{send_automation_notification, send_release_notification};
 
 // ── 权限请求（跨平台空操作）─────────────────────────
 pub fn request_permission(_app: &tauri::AppHandle) {}

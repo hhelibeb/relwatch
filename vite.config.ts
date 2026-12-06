@@ -10,7 +10,7 @@ export default defineConfig({
     // Tauri 从本地磁盘经自定义协议加载，没有下载成本，只剩解析开销。
     // 放宽后这警告仍然只会在真进了重量级依赖（整包拖进主 chunk）时才响——
     // 本地加载没有网络延迟会提醒你，它是最后一道信号。
-    chunkSizeWarningLimit: 800,
+    chunkSizeWarningLimit: 1200,
   },
   server: {
     port: 5173,

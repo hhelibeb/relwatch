@@ -113,7 +113,8 @@ async fn do_poll_core(
     settings: &PollSettings,
     is_manual: bool,
 ) -> (Vec<i64>, Vec<db::releases::ReleaseInfo>) {
-    let (all_new_ids, all_saved) = poll_all_sources_async(db_pool, sources, settings).await;
+    let (all_new_ids, all_saved, detected_items) =
+        poll_all_sources_async(db_pool, sources, settings).await;
 
     // 跳过 ai_eligible=false 的源（youtube/bilibili）后生成摘要与译文。
     // fail-closed：过滤失败（DB 错误/panic）时跳过本轮 AI 并记日志，
@@ -129,6 +130,17 @@ async fn do_poll_core(
     }
 
     let (_, new_releases) = collect_pending_and_notify(db_pool, &**emitter, &all_new_ids, is_manual).await;
+
+    if !detected_items.is_empty() {
+        emitter.emit_automation_event(crate::automation::DomainEvent::ReleaseDetected {
+            poll_kind: if is_manual {
+                crate::automation::PollTriggerKind::ManualAll
+            } else {
+                crate::automation::PollTriggerKind::Scheduled
+            },
+            items: detected_items,
+        });
+    }
 
     // 译文后台批（fire-and-forget）：读 DB 中全部未完成翻译的 release
     // （= 本轮新入库 + 历史失败重试，两者此时均已入库），交给后台任务翻译，

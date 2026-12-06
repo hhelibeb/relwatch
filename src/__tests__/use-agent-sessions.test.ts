@@ -353,6 +353,8 @@ describe('useAgentSessions 删除 / 清理 / 磁盘发现', () => {
         updated_at: '2026-08-20T11:43:02.000Z',
         last_status: 'success',
         run_count: 3,
+        origin: 'manual',
+        automation_rule_id: null,
       },
       {
         session_key: 'kept',
@@ -361,6 +363,8 @@ describe('useAgentSessions 删除 / 清理 / 磁盘发现', () => {
         updated_at: '2026-09-01T00:00:00.000Z',
         last_status: 'success',
         run_count: 1,
+        origin: 'manual',
+        automation_rule_id: null,
       },
     ])
     const { api } = setup()

@@ -92,6 +92,8 @@ vi.mock('../bindings', () => {
       agentRunFinished: makeEvent('agentRunFinished'),
       agentRpcStream: makeEvent('agentRpcStream'),
       releaseTranslateChunk: makeEvent('releaseTranslateChunk'),
+      automationRunUpdated: makeEvent('automationRunUpdated'),
+      focusAgentSession: makeEvent('focusAgentSession'),
     },
     commands: {
       getNextPollSeconds: vi.fn().mockResolvedValue(null),
@@ -285,7 +287,7 @@ describe('mountEventBridge', () => {
 
     const unmount = await mountEventBridge()
     expect(isEventBridgeMounted()).toBe(true)
-    expect(eventListeners.size).toBe(9)
+    expect(eventListeners.size).toBe(11)
 
     eventListeners.get('navigate')?.({ payload: 'logs' })
     expect(ui.activeTab).toBe('logs')
@@ -325,7 +327,7 @@ describe('mountEventBridge', () => {
 
     unmount()
     expect(isEventBridgeMounted()).toBe(false)
-    expect(unlistenFns).toHaveLength(9)
+    expect(unlistenFns).toHaveLength(11)
     for (const off of unlistenFns) {
       expect(off).toHaveBeenCalledTimes(1)
     }

@@ -728,7 +728,7 @@ fn is_uncounted_failure_matches_account_level_errors() {
 }
 
 fn outcome(id: i64, failed: bool) -> TaskOutcome {
-    TaskOutcome { source_id: id, failed, checked: true, new_ids: vec![], saved: vec![] }
+    TaskOutcome { source_id: id, failed, checked: true, new_ids: vec![], saved: vec![], is_first_query: false }
 }
 
 /// panic / 取消的失败留痕必须**双写**：源健康状态置 error + 日志页留一条。

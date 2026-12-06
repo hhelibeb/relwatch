@@ -60,6 +60,7 @@ pub(super) fn post_save_mark_record(
 pub(super) struct CheckOutcome {
     pub(super) new_ids: Vec<i64>,
     pub(super) saved: Vec<(i64, Option<String>)>,
+    pub(super) is_first_query: bool,
 }
 
 /// 单源检查上下文：依赖与配置的集合，两条调用路径（手动/定时）各自构造一次。
@@ -167,10 +168,18 @@ pub(super) async fn check_one_source(ctx: &CheckCtx<'_>, source: &db::sources::S
             })
             .await;
             match result {
-                Ok((new_ids, saved)) => Ok(CheckOutcome { new_ids, saved }),
+                Ok((new_ids, saved)) => Ok(CheckOutcome {
+                    new_ids,
+                    saved,
+                    is_first_query,
+                }),
                 Err(e) => {
                     log::error!("{} post-save spawn_blocking panic: {}", log_key, e);
-                    Ok(CheckOutcome { new_ids: vec![], saved: vec![] })
+                    Ok(CheckOutcome {
+                        new_ids: vec![],
+                        saved: vec![],
+                        is_first_query,
+                    })
                 }
             }
         }
@@ -321,8 +330,8 @@ pub async fn check_single_source(app: tauri::AppHandle, id: i64) -> Result<PollR
         fetch_history_count: settings.fetch_history_count,
         log_key: "check.manual",
     };
-    let (new_ids, saved) = match check_one_source(&ctx, &source_obj).await {
-        Ok(outcome) => (outcome.new_ids, outcome.saved),
+    let (new_ids, saved, is_first_query) = match check_one_source(&ctx, &source_obj).await {
+        Ok(outcome) => (outcome.new_ids, outcome.saved, outcome.is_first_query),
         Err(msg) => return Err(msg),
     };
 
@@ -360,6 +369,23 @@ pub async fn check_single_source(app: tauri::AppHandle, id: i64) -> Result<PollR
 
     let (_, new_releases) = collect_pending_and_notify(&db_pool, &*emitter, &new_ids, false).await;
 
+    if !new_ids.is_empty() {
+        let items: Vec<crate::automation::DetectedReleaseItem> = new_ids
+            .iter()
+            .enumerate()
+            .map(|(idx, &release_id)| crate::automation::DetectedReleaseItem {
+                release_id,
+                source_id: source_obj.id,
+                is_first_query,
+                is_latest_in_batch: idx == 0,
+            })
+            .collect();
+        emitter.emit_automation_event(crate::automation::DomainEvent::ReleaseDetected {
+            poll_kind: crate::automation::PollTriggerKind::ManualSingle,
+            items,
+        });
+    }
+
     let _ = crate::events::PollCompleted.emit(&app);
 
     Ok(PollResult {
@@ -375,7 +401,11 @@ pub(super) async fn poll_all_sources_async(
     db_pool: &r2d2::Pool<crate::db::SqliteConnectionManager>,
     sources: &[db::sources::Source],
     settings: &PollSettings,
-) -> (Vec<i64>, Vec<(i64, Option<String>)>) {
+) -> (
+    Vec<i64>,
+    Vec<(i64, Option<String>)>,
+    Vec<crate::automation::DetectedReleaseItem>,
+) {
     // client 不携带 default Authorization——github token 由 adapter 按请求设置，
     // 避免 HF 请求泄露 GitHub Token（见 http::HttpClientConfig::set_default_auth）
     let client = match http::build_http_client(http::HttpClientConfig {
@@ -393,7 +423,7 @@ pub(super) async fn poll_all_sources_async(
                 }
                 db::logs::write_log_key(&conn, "ERROR", "check.http_client_error", &json!({"error": &e}).to_string());
             }
-            return (vec![], vec![]);
+            return (vec![], vec![], vec![]);
         }
     };
 
@@ -428,7 +458,7 @@ pub(super) async fn poll_all_sources_async(
                 Err(e) => {
                     log::error!("err.sem_closed|{}", e);
                     // 未真正发起检查：不计入 attempted（不参与整轮失败比例判定）
-                    return TaskOutcome { source_id, failed: false, checked: false, new_ids: vec![], saved: vec![] };
+                    return TaskOutcome { source_id, failed: false, checked: false, new_ids: vec![], saved: vec![], is_first_query: false };
                 }
             };
             // 单源检查核心链路（fetch→save→post_save→日志）与手动检查共用
@@ -449,6 +479,7 @@ pub(super) async fn poll_all_sources_async(
                     checked: true,
                     new_ids: outcome.new_ids,
                     saved: outcome.saved,
+                    is_first_query: outcome.is_first_query,
                 },
                 Err(_) => TaskOutcome {
                     source_id,
@@ -456,6 +487,7 @@ pub(super) async fn poll_all_sources_async(
                     checked: true,
                     new_ids: vec![],
                     saved: vec![],
+                    is_first_query: false,
                 },
             }
         })));
@@ -463,10 +495,19 @@ pub(super) async fn poll_all_sources_async(
 
     let mut all_new_ids = Vec::new();
     let mut all_saved = Vec::new();
+    let mut detected_items = Vec::new();
     let mut outcomes = Vec::new();
     for (source_id, handle) in handles {
         match handle.await {
             Ok(outcome) => {
+                for (idx, &release_id) in outcome.new_ids.iter().enumerate() {
+                    detected_items.push(crate::automation::DetectedReleaseItem {
+                        release_id,
+                        source_id: outcome.source_id,
+                        is_first_query: outcome.is_first_query,
+                        is_latest_in_batch: idx == 0,
+                    });
+                }
                 all_new_ids.extend(outcome.new_ids.iter().copied());
                 all_saved.extend(outcome.saved.iter().cloned());
                 outcomes.push(outcome);
@@ -482,6 +523,7 @@ pub(super) async fn poll_all_sources_async(
                     checked: true,
                     new_ids: vec![],
                     saved: vec![],
+                    is_first_query: false,
                 });
             }
         }
@@ -490,7 +532,7 @@ pub(super) async fn poll_all_sources_async(
     // 整轮失败判定必须在整轮结果齐了之后才能做
     apply_mass_failure_guard(db_pool, &outcomes).await;
 
-    (all_new_ids, all_saved)
+    (all_new_ids, all_saved, detected_items)
 }
 
 /// 本轮单个源的结局（用于整轮失败比例判定）。
@@ -501,6 +543,7 @@ pub(super) struct TaskOutcome {
     pub(super) checked: bool,
     pub(super) new_ids: Vec<i64>,
     pub(super) saved: Vec<(i64, Option<String>)>,
+    pub(super) is_first_query: bool,
 }
 
 /// 同时失败源数占已检查源数的最小百分比：达到即判定为网络层抖动。

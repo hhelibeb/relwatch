@@ -89,11 +89,13 @@ pub async fn export_backup_to_path(pool: &DbPool, target: PathBuf) -> AppResult<
 pub async fn import_backup_from_path(
     pool: &DbPool,
     agent_gate: &Arc<ConcurrencyGate>,
+    automation_gate: &Arc<ConcurrencyGate>,
     src_path: PathBuf,
 ) -> AppResult<()> {
     let path_str = src_path.to_string_lossy().to_string();
     let pool = pool.clone();
     let agent_gate = agent_gate.clone();
+    let automation_gate = automation_gate.clone();
 
     tokio::task::spawn_blocking(move || -> AppResult<()> {
         let _poll_guard = crate::poll::acquire_lock()
@@ -139,6 +141,9 @@ pub async fn import_backup_from_path(
         }
 
         agent_gate.sync_from_db(&dst_conn);
+        automation_gate.set_limit(crate::automation::automation_gate_limit(
+            agent_gate.limit(),
+        ));
         crate::db::logs::write_log_key(
             &dst_conn,
             "INFO",
@@ -252,8 +257,12 @@ mod tests {
         assert!(!sibling_temp_path(&missing).exists());
     }
 
+    // import_backup_from_path 使用进程级全局锁防并发导入，单测间须串行执行避免互撞 err.backup_import_busy
+    static IMPORT_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
     #[tokio::test]
     async fn export_then_import_roundtrip_restores_sources_and_syncs_gate() {
+        let _import_guard = IMPORT_TEST_LOCK.lock().await;
         let dir = TempDirGuard::new("roundtrip");
         let backup_file = dir.path().join("roundtrip.db");
 
@@ -277,7 +286,8 @@ mod tests {
             crate::db::sources::add_source(&conn, "github", "stale", "stale", "").unwrap();
         }
         let gate = ConcurrencyGate::new(1);
-        import_backup_from_path(&dst_pool, &gate, backup_file)
+        let auto_gate = ConcurrencyGate::new(1);
+        import_backup_from_path(&dst_pool, &gate, &auto_gate, backup_file)
             .await
             .unwrap();
 
@@ -286,6 +296,7 @@ mod tests {
         assert_eq!(sources.len(), 1);
         assert_eq!(sources[0].owner, "owner-a");
         assert_eq!(gate.limit(), 4);
+        assert_eq!(auto_gate.limit(), 3);
         let logs = crate::db::logs::get_logs(&conn, 10).unwrap();
         assert!(logs
             .iter()
@@ -296,6 +307,7 @@ mod tests {
     /// 在推，留着会永久占住对应会话（active_run_count > 0 挡住新提交）直到重启应用。
     #[tokio::test]
     async fn import_cleans_stale_agent_runs_from_backup() {
+        let _import_guard = IMPORT_TEST_LOCK.lock().await;
         let dir = TempDirGuard::new("stale_runs");
         let backup_file = dir.path().join("stale_runs.db");
 
@@ -337,7 +349,8 @@ mod tests {
 
         let dst_pool = init_memory_pool().unwrap();
         let gate = ConcurrencyGate::new(1);
-        import_backup_from_path(&dst_pool, &gate, backup_file)
+        let auto_gate = ConcurrencyGate::new(1);
+        import_backup_from_path(&dst_pool, &gate, &auto_gate, backup_file)
             .await
             .unwrap();
 
@@ -360,6 +373,7 @@ mod tests {
 
     #[tokio::test]
     async fn import_old_schema_backup_migrates_missing_columns() {
+        let _import_guard = IMPORT_TEST_LOCK.lock().await;
         let dir = TempDirGuard::new("old_schema");
         let backup_path = dir.path().join("old_schema.db");
 
@@ -398,7 +412,8 @@ mod tests {
 
         let dst_pool = init_memory_pool().unwrap();
         let gate = ConcurrencyGate::new(1);
-        import_backup_from_path(&dst_pool, &gate, backup_path)
+        let auto_gate = ConcurrencyGate::new(1);
+        import_backup_from_path(&dst_pool, &gate, &auto_gate, backup_path)
             .await
             .unwrap();
 

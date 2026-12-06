@@ -55,6 +55,14 @@ pub const KEY_AGENT_MAX_CONCURRENCY: &str = "agent_max_concurrency";
 /// Agent 工作区面板宽度（逻辑 px；未设置时前端回退默认 440）。
 pub const KEY_AGENT_WS_WIDTH: &str = "agent_ws_width";
 
+pub const KEY_AUTOMATION_ENABLED: &str = "automation_enabled";
+pub const KEY_AUTOMATION_PAUSED: &str = "automation_paused";
+pub const KEY_AUTOMATION_DEFAULT_SKIP_INITIAL: &str = "automation_default_skip_initial";
+pub const KEY_AUTOMATION_DEFAULT_ONLY_LATEST: &str = "automation_default_only_latest";
+pub const KEY_AUTOMATION_DEFAULT_MAX_AGE_HOURS: &str = "automation_default_max_age_hours";
+pub const KEY_AUTOMATION_DEFAULT_COOLDOWN_MINUTES: &str = "automation_default_cooldown_minutes";
+pub const KEY_AUTOMATION_DEFAULT_MAX_RUNS_PER_DAY: &str = "automation_default_max_runs_per_day";
+
 /// 声明为加密存储的设置键（master key 加密）。
 /// 所有经 `crypto::encrypt` 存储的设置必须登记于此：
 /// - `crypto::verify_master_key_consistency` 依赖它做启动时一致性检查，

@@ -64,6 +64,40 @@ export const useAgentStore = defineStore('agent', () => {
     toggleWorkspaceHandler?.()
   }
 
+  async function focusSessionByKey(
+    sessionKey: string,
+    meta?: { title?: string | null; ruleId?: number | null; ruleName?: string | null },
+  ): Promise<void> {
+    if (!sessionKey.trim()) return
+    if (!catalog.agentEnabled) {
+      ui.showToast(t('automation.agent_disabled_banner'))
+      return
+    }
+    const exists = sessionsApi.sessions.value.some((s) => s.key === sessionKey)
+    if (!exists) {
+      if (meta?.title || meta?.ruleName) {
+        sessionsApi.registerAutomationSession({
+          key: sessionKey,
+          title: meta.title,
+          ruleId: meta.ruleId,
+          ruleName: meta.ruleName,
+        })
+      } else {
+        await sessionsApi.discoverSessions()
+        if (!sessionsApi.sessions.value.some((s) => s.key === sessionKey)) {
+          return
+        }
+      }
+    }
+    openWorkspace()
+    await nextTick()
+    if (sessionsApi.activeKey.value !== sessionKey) {
+      switchSession(sessionKey)
+    } else {
+      void loadChat()
+    }
+  }
+
   // ── 数据源（直接消费 catalogStore，零双套拉取路径）──
   const skills = ref<string[]>([])
   const sources = computed(() => catalog.sources)
@@ -420,6 +454,7 @@ export const useAgentStore = defineStore('agent', () => {
     instruction: composer.instruction,
     entities: composer.entities,
     skillPath: composer.skillPath,
+    skills,
     files: composer.files,
     focusAtEnd: composer.focusAtEnd,
     effectiveModel: modelsApi.effectiveModel,
@@ -777,6 +812,7 @@ export const useAgentStore = defineStore('agent', () => {
     bindPanelHandlers,
     openWorkspace,
     toggleWorkspace,
+    focusSessionByKey,
 
     // 目录与基础配置
     skills,
@@ -801,6 +837,7 @@ export const useAgentStore = defineStore('agent', () => {
     instruction: composer.instruction,
     entities: composer.entities,
     skillPath: composer.skillPath,
+    activeSkills: composer.activeSkills,
     files: composer.files,
     textareaRef: composer.textareaRef,
     showSkillMenu: composer.showSkillMenu,
@@ -830,6 +867,7 @@ export const useAgentStore = defineStore('agent', () => {
     sourceDisplayName: composer.sourceDisplayName,
     releaseDisplayName: composer.releaseDisplayName,
     pickSkill: composer.pickSkill,
+    removeSkill: composer.removeSkill,
     clearSkill: composer.clearSkill,
     pickEntity: composer.pickEntity,
     focusComposer: composer.focus,
@@ -844,9 +882,12 @@ export const useAgentStore = defineStore('agent', () => {
     activeKey: sessionsApi.activeKey,
     sessionTitle: sessionsApi.sessionTitle,
     sessionQuery: sessionsApi.sessionQuery,
+    sessionOriginFilter: sessionsApi.sessionOriginFilter,
+    hasAutomationSessions: sessionsApi.hasAutomationSessions,
     sidebarOpen: sessionsApi.sidebarOpen,
     toggleSidebar: sessionsApi.toggleSidebar,
     discoverSessions: sessionsApi.discoverSessions,
+    registerAutomationSession: sessionsApi.registerAutomationSession,
     renamingKey: sessionsApi.renamingKey,
     renameInput: sessionsApi.renameInput,
     startRename: sessionsApi.startRename,

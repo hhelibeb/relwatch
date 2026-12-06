@@ -67,6 +67,15 @@ vi.mock('../api/settings', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../api/settings')>()
   return { ...actual, getSettings: vi.fn() }
 })
+vi.mock('../api/automation', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../api/automation')>()
+  return {
+    ...actual,
+    getAutomationSettings: vi.fn().mockResolvedValue(actual.defaultAutomationSettings()),
+    listAutomationRules: vi.fn().mockResolvedValue([]),
+    listAutomationRuns: vi.fn().mockResolvedValue({ items: [], total: 0 }),
+  }
+})
 
 // 统计上报（内存聚合 + 5s 定时刷库）与托盘集成在测试中置空，避免定时器泄漏
 vi.mock('../composables/useUsageTracking', () => ({
@@ -298,9 +307,9 @@ describe('App.vue — 挂载初始化', () => {
     await flushPromises()
     wrapper2.unmount()
 
-    // 两次挂载共 18 次 listen（event-bridge 统一注册全部 9 个事件 × 2），全部 unlisten 都被调用（无泄漏）
-    expect(mockListen).toHaveBeenCalledTimes(18)
-    expect(mockUnlisten).toHaveBeenCalledTimes(18)
+    // 两次挂载共 22 次 listen（event-bridge 统一注册全部 11 个事件 × 2），全部 unlisten 都被调用（无泄漏）
+    expect(mockListen).toHaveBeenCalledTimes(22)
+    expect(mockUnlisten).toHaveBeenCalledTimes(22)
   })
 })
 

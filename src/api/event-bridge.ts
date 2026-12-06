@@ -5,6 +5,7 @@ import { useUiStore, type AppTab } from '../stores/ui'
 import { useCatalogStore } from '../stores/catalog'
 import { useReleaseFilterStore } from '../stores/releaseFilter'
 import { useAgentStore } from '../stores/agent'
+import { useAutomationStore } from '../stores/automation'
 
 type TranslateChunkHandler = (payload: ReleaseTranslateChunk) => void
 
@@ -44,6 +45,7 @@ export async function mountEventBridge(): Promise<() => void> {
   const catalog = useCatalogStore()
   const releaseFilter = useReleaseFilterStore()
   const agent = useAgentStore()
+  const automation = useAutomationStore()
 
   const unlisteners: UnlistenFn[] = []
   const myEpoch = ++bridgeEpoch
@@ -80,6 +82,7 @@ export async function mountEventBridge(): Promise<() => void> {
           || event.payload === 'releases'
           || event.payload === 'logs'
           || event.payload === 'settings'
+          || (event.payload === 'automation' && automation.enabled)
         ) {
           ui.activeTab = event.payload as AppTab
         }
@@ -146,6 +149,27 @@ export async function mountEventBridge(): Promise<() => void> {
         for (const fn of [...translateChunkSubscribers]) {
           fn(event.payload)
         }
+      }),
+    )
+
+    await register(
+      events.automationRunUpdated.listen((event) => {
+        const p = event.payload
+        if (p.session_key && p.agent_run_id != null) {
+          agent.registerAutomationSession({
+            key: p.session_key,
+            title: p.session_title,
+            ruleId: p.rule_id,
+            ruleName: p.rule_name,
+          })
+        }
+        automation.scheduleRefresh()
+      }),
+    )
+
+    await register(
+      events.focusAgentSession.listen((event) => {
+        void agent.focusSessionByKey(event.payload.session_key)
       }),
     )
   } catch (err) {

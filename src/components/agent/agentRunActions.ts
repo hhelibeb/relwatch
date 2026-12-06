@@ -9,27 +9,20 @@ import type { Source } from '../../api/sources'
 import type { ReleaseInfo } from '../../api/releases'
 import type { AgentEntityRefSeed } from '../../types/agent'
 import { t } from '../../i18n'
-import { skillShortName } from '../../utils'
 import { track } from '../../composables/useUsageTracking'
+import { prepareSubmissionRefs } from '../../composables/usePromptMentions'
 import { extractErrorMessage } from '../../services/feedback'
-import { escapeRegExp, runEntities, runFiles, runModel } from './agentChatUtils'
+import { runEntities, runFiles, runModel } from './agentChatUtils'
 import { claimStreamRun } from './agentRpcStream'
 import type { SessionChatState } from './agentSessionCache'
 
 export function parseInlineRefs(
   text: string,
   skillPath: string | null,
-): { entities: AgentEntityRefSeed[]; cleaned: string } {
-  const found: AgentEntityRefSeed[] = []
-  let cleaned = text.replace(/\[\[(source|release):(\d+)\]\]/g, (_m, kind: string, id: string) => {
-    found.push({ kind: kind as 'source' | 'release', id: Number(id) })
-    return ''
-  })
-  if (skillPath) {
-    const name = skillShortName(skillPath)
-    cleaned = cleaned.replace(new RegExp(`@${escapeRegExp(name)}\\s*`), '')
-  }
-  return { entities: found, cleaned }
+  allowedSkills: string[] = [],
+): { entities: AgentEntityRefSeed[]; skillPath: string | null; skills: string[]; cleaned: string } {
+  const catalog = allowedSkills.length > 0 ? allowedSkills : skillPath ? [skillPath] : []
+  return prepareSubmissionRefs(text, catalog, skillPath)
 }
 
 export function createAgentRunActions(deps: {
@@ -39,6 +32,7 @@ export function createAgentRunActions(deps: {
   instruction: Ref<string>
   entities: Ref<AgentEntityRefSeed[]>
   skillPath: Ref<string | null>
+  skills: Ref<string[]>
   files: Ref<string[]>
   focusAtEnd: () => void
   effectiveModel: Ref<AgentModelRef | null>
@@ -84,7 +78,11 @@ export function createAgentRunActions(deps: {
     if (deps.showSkillMenu.value || deps.showEntityMenu.value) return
     const key = deps.activeKey.value
     const st = deps.stateOf(key)
-    const { entities: inline, cleaned } = parseInlineRefs(deps.instruction.value, deps.skillPath.value)
+    const { entities: inline, skillPath: resolvedSkillPath, cleaned } = parseInlineRefs(
+      deps.instruction.value,
+      deps.skillPath.value,
+      deps.skills.value,
+    )
     const all = [...deps.entities.value, ...inline]
     const merged: AgentEntityRefSeed[] = []
     for (const e of all) {
@@ -113,7 +111,7 @@ export function createAgentRunActions(deps: {
       const runId = await runAgentJob({
         sessionKey: key,
         entities: merged,
-        skillPath: deps.skillPath.value,
+        skillPath: resolvedSkillPath,
         instruction: cleaned.trim(),
         model: deps.effectiveModel.value,
         files: deps.files.value.length > 0 ? [...deps.files.value] : null,

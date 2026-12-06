@@ -93,7 +93,10 @@ const AGENT_RUNS_COLUMNS: &str = "(
             started_at TEXT,
             finished_at TEXT,
             created_at TEXT NOT NULL,
-            files TEXT
+            files TEXT,
+            origin TEXT NOT NULL DEFAULT 'manual',
+            automation_rule_id INTEGER,
+            session_title TEXT
         )";
 
 /// agent_runs 的全部列名（按建表顺序），重建型 Migration 据此做列交集拷贝。
@@ -114,6 +117,9 @@ const AGENT_RUNS_COLUMN_NAMES: &[&str] = &[
     "finished_at",
     "created_at",
     "files",
+    "origin",
+    "automation_rule_id",
+    "session_title",
 ];
 
 const AGENT_RUNS_SESSION_INDEX: &str =
@@ -125,6 +131,47 @@ const SECONDARY_INDEXES_SQL: &str = "
     CREATE INDEX IF NOT EXISTS idx_logs_level_id ON logs(level, id DESC);
     CREATE INDEX IF NOT EXISTS idx_logs_created_at ON logs(created_at);
     CREATE INDEX IF NOT EXISTS idx_agent_runs_status_session ON agent_runs(status, session_key);
+    CREATE INDEX IF NOT EXISTS idx_automation_runs_rule_created ON automation_runs(rule_id, created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_automation_runs_created ON automation_runs(created_at DESC);
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_automation_runs_dedupe
+        ON automation_runs(rule_id, dedupe_key)
+        WHERE status != 'skipped' AND trigger_source != 'test_run';
+";
+
+const AUTOMATION_TABLES_SQL: &str = "
+    CREATE TABLE IF NOT EXISTS automation_rules (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        name TEXT NOT NULL,
+        enabled INTEGER NOT NULL DEFAULT 1,
+        trigger_type TEXT NOT NULL,
+        conditions_json TEXT NOT NULL,
+        action_type TEXT NOT NULL DEFAULT 'run_agent',
+        action_config_json TEXT NOT NULL,
+        guard_config_json TEXT NOT NULL,
+        last_triggered_at TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS automation_runs (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        rule_id INTEGER NOT NULL,
+        rule_name_snapshot TEXT NOT NULL,
+        event_type TEXT NOT NULL,
+        trigger_source TEXT NOT NULL,
+        dedupe_key TEXT NOT NULL,
+        source_id INTEGER,
+        release_id INTEGER,
+        status TEXT NOT NULL,
+        skip_reason TEXT,
+        agent_run_id INTEGER,
+        session_key TEXT,
+        error TEXT,
+        created_at TEXT NOT NULL,
+        finished_at TEXT,
+        FOREIGN KEY (rule_id) REFERENCES automation_rules(id) ON DELETE CASCADE,
+        FOREIGN KEY (agent_run_id) REFERENCES agent_runs(id) ON DELETE SET NULL
+    );
 ";
 
 pub fn apply_schema(conn: &Connection) -> Result<()> {
@@ -227,7 +274,9 @@ pub fn apply_schema(conn: &Connection) -> Result<()> {
             .to_string()
             + AGENT_RUNS_COLUMNS
             + ";\n\n        "
-            + AGENT_RUNS_SESSION_INDEX),
+            + AGENT_RUNS_SESSION_INDEX
+            + "\n"
+            + AUTOMATION_TABLES_SQL),
     )?;
     Ok(())
 }
@@ -481,6 +530,17 @@ fn migrate_steps(conn: &Connection) -> Result<()> {
         }
     }
 
+    if !table_has_column(conn, "agent_runs", "origin") {
+        conn.execute_batch("ALTER TABLE agent_runs ADD COLUMN origin TEXT NOT NULL DEFAULT 'manual';")?;
+    }
+    if !table_has_column(conn, "agent_runs", "automation_rule_id") {
+        conn.execute_batch("ALTER TABLE agent_runs ADD COLUMN automation_rule_id INTEGER;")?;
+    }
+    if !table_has_column(conn, "agent_runs", "session_title") {
+        conn.execute_batch("ALTER TABLE agent_runs ADD COLUMN session_title TEXT;")?;
+    }
+    conn.execute_batch(AUTOMATION_TABLES_SQL)?;
+
     // 建索引放在所有列迁移之后，避免旧版备份在补列前因缺列报错
     conn.execute_batch(SECONDARY_INDEXES_SQL)?;
 
@@ -689,6 +749,14 @@ pub fn cleanup_stale_agent_runs(conn: &Connection) -> Result<()> {
         "UPDATE agent_runs
          SET status = 'unknown', error = 'err.agent.startup_cleanup_running', finished_at = ?1
          WHERE status IN ('pending', 'running') AND started_at IS NOT NULL AND started_at != ''",
+        [&now],
+    )?;
+    conn.execute(
+        "UPDATE automation_runs
+         SET status = COALESCE((SELECT ar.status FROM agent_runs ar WHERE ar.id = automation_runs.agent_run_id), 'cancelled'),
+             error = COALESCE((SELECT ar.error FROM agent_runs ar WHERE ar.id = automation_runs.agent_run_id), 'err.agent.startup_cleanup_pending'),
+             finished_at = ?1
+         WHERE status = 'dispatched'",
         [&now],
     )?;
     Ok(())
@@ -1354,5 +1422,101 @@ mod tests {
         assert!(has_column(&conn, "notification_state", "last_notified_at"));
         assert!(has_column(&conn, "notification_state", "notify_failures"));
         assert!(has_column(&conn, "releases", "version_bump"));
+    }
+
+    #[test]
+    fn cleanup_stale_agent_runs_finalizes_dispatched_automation_runs() {
+        let conn = init_memory_db().unwrap();
+        let rule = crate::db::automation::create_rule(
+            &conn,
+            &crate::db::automation::AutomationRuleInput {
+                name: "R".to_string(),
+                enabled: true,
+                trigger_type: crate::db::automation::TRIGGER_RELEASE_DETECTED.to_string(),
+                conditions: Default::default(),
+                action_type: crate::db::automation::ACTION_RUN_AGENT.to_string(),
+                action_config: crate::db::automation::RunAgentActionConfig {
+                    skill_path: None,
+                    instruction: "go".to_string(),
+                    model: None,
+                    session_strategy: crate::db::automation::SESSION_STRATEGY_PER_TRIGGER
+                        .to_string(),
+                    notify_on_finish: false,
+                    notify_only_on_failure: false,
+                },
+                guards: Default::default(),
+            },
+        )
+        .unwrap();
+
+        let pending_agent = crate::db::agent::create_run(
+            &conn,
+            &NewRun {
+                session_key: "auto-p",
+                skill_path: None,
+                entities: &[],
+                instruction: "p",
+                model: None,
+                session_path: None,
+                files: None,
+            },
+        )
+        .unwrap();
+        let running_agent = crate::db::agent::create_run(
+            &conn,
+            &NewRun {
+                session_key: "auto-r",
+                skill_path: None,
+                entities: &[],
+                instruction: "r",
+                model: None,
+                session_path: None,
+                files: None,
+            },
+        )
+        .unwrap();
+        crate::db::agent::mark_run_started(&conn, running_agent).unwrap();
+
+        let insert_auto = |dedupe: &str, agent_id: Option<i64>| -> i64 {
+            conn.execute(
+                "INSERT INTO automation_runs
+                 (rule_id, rule_name_snapshot, event_type, trigger_source, dedupe_key,
+                  status, session_key, agent_run_id, created_at)
+                 VALUES (?1, 'R', 'release.detected', 'scheduled', ?2, 'dispatched', 'auto-k', ?3, '2026-12-06T00:00:00Z')",
+                rusqlite::params![rule.id, dedupe, agent_id],
+            )
+            .unwrap();
+            conn.last_insert_rowid()
+        };
+
+        let auto_pending = insert_auto("release:1", Some(pending_agent));
+        let auto_running = insert_auto("release:2", Some(running_agent));
+        let auto_unattached = insert_auto("release:3", None);
+
+        cleanup_stale_agent_runs(&conn).unwrap();
+
+        let fetch = |id: i64| -> (String, Option<String>, Option<String>) {
+            conn.query_row(
+                "SELECT status, error, finished_at FROM automation_runs WHERE id = ?1",
+                [id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap()
+        };
+
+        let (st_p, err_p, fin_p) = fetch(auto_pending);
+        assert_eq!(st_p, "cancelled");
+        assert_eq!(err_p.as_deref(), Some("err.agent.startup_cleanup_pending"));
+        assert!(fin_p.is_some());
+
+        let (st_r, err_r, fin_r) = fetch(auto_running);
+        assert_eq!(st_r, "unknown");
+        assert_eq!(err_r.as_deref(), Some("err.agent.startup_cleanup_running"));
+        assert!(fin_r.is_some());
+
+        let (st_u, err_u, fin_u) = fetch(auto_unattached);
+        assert_eq!(st_u, "cancelled");
+        assert_eq!(err_u.as_deref(), Some("err.agent.startup_cleanup_pending"));
+        assert!(fin_u.is_some());
     }
 }

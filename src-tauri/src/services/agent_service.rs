@@ -6,8 +6,8 @@ use serde::{Deserialize, Serialize};
 use specta::Type;
 
 use crate::agent::{
-    agent_process_level_changed, format_session_command, resolve_session_binary, spawn_terminal,
-    validate_attached_files,
+    agent_process_level_changed, format_session_command, merge_skill_paths, parse_inline_refs,
+    resolve_session_binary, spawn_terminal, validate_attached_files,
 };
 use crate::agent_gate::ConcurrencyGate;
 use crate::agent_rpc::{self, RpcAvailableModel, RpcManager};
@@ -117,7 +117,17 @@ pub async fn enqueue_agent_job(
     agent_rpc: &RpcManager,
     input: AgentJobInput,
 ) -> AppResult<i64> {
-    enqueue_agent_job_in(pool, agent_rpc, input, None).await
+    enqueue_agent_job_in(pool, agent_rpc, input, None, None).await
+}
+
+pub async fn enqueue_automation_agent_job(
+    pool: &DbPool,
+    agent_rpc: &RpcManager,
+    input: AgentJobInput,
+    rule_id: i64,
+    session_title: Option<String>,
+) -> AppResult<i64> {
+    enqueue_agent_job_in(pool, agent_rpc, input, None, Some((rule_id, session_title))).await
 }
 
 async fn enqueue_agent_job_in(
@@ -125,21 +135,24 @@ async fn enqueue_agent_job_in(
     agent_rpc: &RpcManager,
     input: AgentJobInput,
     sessions_dir_override: Option<PathBuf>,
+    automation_meta: Option<(i64, Option<String>)>,
 ) -> AppResult<i64> {
     let session_key = input.session_key.trim().to_string();
     if !is_valid_session_key(&session_key) {
         return Err(AppError::validation("err.agent.invalid_session"));
     }
-    let instruction = input.instruction.trim().to_string();
+    let raw_instruction = input.instruction.trim().to_string();
     let input_entities = input.entities;
     let input_skill_path = input.skill_path;
     let sk_for_check = session_key.clone();
 
-    let (entities, skill_path, existing_session_path) = db::run_blocking(pool, move |conn| {
+    let (entities, skill_path, instruction, existing_session_path) = db::run_blocking(pool, move |conn| {
         let config = db_agent::load_agent_config(conn)?;
         if !config.enabled {
             return Err(AppError::validation("err.agent.disabled"));
         }
+        let parsed = parse_inline_refs(&raw_instruction, &config.skills);
+
         let mut entities: Vec<AgentEntityRef> = Vec::new();
         for r in &input_entities {
             if entities.iter().any(|e| e.kind == r.kind && e.id == r.id) {
@@ -155,20 +168,50 @@ async fn enqueue_agent_job_in(
             }
             entities.push(r.clone());
         }
-        let skill_path = match input_skill_path.as_deref().map(|s| s.trim().to_string()) {
-            Some(p) if !p.is_empty() => {
-                if !config.skills.contains(&p) {
+        for r in &parsed.entities {
+            if entities.iter().any(|e| e.kind == r.kind && e.id == r.id) {
+                continue;
+            }
+            let exists = match r.kind.as_str() {
+                "source" => db::sources::get_source(conn, r.id)?.is_some(),
+                "release" => db::releases::get_release(conn, r.id)?.is_some(),
+                _ => false,
+            };
+            if exists {
+                entities.push(r.clone());
+            } else {
+                log::warn!("inline agent ref {}:{} missing, skipping", r.kind, r.id);
+            }
+        }
+
+        let explicit_skill = match input_skill_path.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            Some(p) => {
+                if !config.skills.iter().any(|s| s == p) {
                     return Err(AppError::validation("err.agent.skill_not_configured"));
                 }
-                Some(p)
+                Some(p.to_string())
             }
-            _ => None,
+            None => None,
         };
+        let resolved_skills =
+            merge_skill_paths(parsed.skills, explicit_skill.as_deref(), &config.skills);
+        // 仅在恰好命中 1 个 Skill 时落库 skill_path；多 Skill 由 executor 按正文实时解析并注入路径清单
+        let skill_path = if resolved_skills.len() == 1 {
+            resolved_skills.into_iter().next()
+        } else {
+            None
+        };
+
         let existing_session_path = match db_agent::get_session_path(conn, &sk_for_check)? {
             Some(p) if is_safe_session_path(&p) => Some(p),
             _ => None,
         };
-        Ok((entities, skill_path, existing_session_path))
+        Ok((
+            entities,
+            skill_path,
+            parsed.rendered_instruction,
+            existing_session_path,
+        ))
     })
     .await?;
 
@@ -236,6 +279,9 @@ async fn enqueue_agent_job_in(
                 files: files_json.as_deref(),
             },
         )?;
+        if let Some((rule_id, ref session_title)) = automation_meta {
+            db_agent::mark_run_as_automation(&tx, run_id, rule_id, session_title.as_deref())?;
+        }
         tx.commit()?;
         Ok(run_id)
     })
@@ -738,6 +784,7 @@ mod tests {
                 files: None,
             },
             Some(tmp_dir.clone()),
+            None,
         )
         .await
         .unwrap_err();
@@ -760,6 +807,7 @@ mod tests {
                 files: None,
             },
             Some(tmp_dir.clone()),
+            None,
         )
         .await
         .unwrap_err();
@@ -777,6 +825,7 @@ mod tests {
                 files: None,
             },
             Some(tmp_dir.clone()),
+            None,
         )
         .await
         .unwrap();
@@ -794,6 +843,7 @@ mod tests {
                 files: None,
             },
             Some(tmp_dir.clone()),
+            None,
         )
         .await
         .unwrap_err();

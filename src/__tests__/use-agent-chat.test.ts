@@ -237,13 +237,31 @@ describe('agentMessageDecorate & parseInlineRefs', () => {
     expect(computeRunFailedNote(makeRun({ status: 'success' }))).toBeNull()
   })
 
-  it('parseInlineRefs 剥离内联实体引用与已选 @skill 短名', () => {
-    const res = parseInlineRefs('请看 [[source:3]] 和 [[release:9]] @my-skill 总结一下', '/skills/my-skill/SKILL.md')
-    expect(res.entities).toEqual([
+  it('parseInlineRefs 保留句中可读引用并支持句首单 Skill 与多 Skill 编排', () => {
+    const leadingSingle = parseInlineRefs('@my-skill 总结一下', '/skills/my-skill/SKILL.md')
+    expect(leadingSingle.skillPath).toBe('/skills/my-skill/SKILL.md')
+    expect(leadingSingle.cleaned).toBe('总结一下')
+
+    const inlineSingle = parseInlineRefs(
+      '请看 [[source:3]] 和 [[release:9]] @my-skill 总结一下',
+      '/skills/my-skill/SKILL.md',
+    )
+    expect(inlineSingle.entities).toEqual([
       { kind: 'source', id: 3 },
       { kind: 'release', id: 9 },
     ])
-    expect(res.cleaned.trim()).toBe('请看  和  总结一下')
+    expect(inlineSingle.skillPath).toBe('/skills/my-skill/SKILL.md')
+    expect(inlineSingle.cleaned).toBe('请看 监控源 #3 和 版本 #9 @my-skill 总结一下')
+
+    const multi = parseInlineRefs(
+      '先执行@skill1，如果不成功，再尝试结合[[source:12]]使用@skill2',
+      null,
+      ['/skills/skill1/SKILL.md', '/skills/skill2/SKILL.md'],
+    )
+    expect(multi.entities).toEqual([{ kind: 'source', id: 12 }])
+    expect(multi.skills).toEqual(['/skills/skill1/SKILL.md', '/skills/skill2/SKILL.md'])
+    expect(multi.skillPath).toBeNull()
+    expect(multi.cleaned).toBe('先执行@skill1，如果不成功，再尝试结合监控源 #12使用@skill2')
   })
 })
 
@@ -567,7 +585,7 @@ describe('useAgentStore — 提交、停止、重试与排队状态', () => {
     await store.handleSubmit()
     expect(runAgentJob).toHaveBeenCalledWith(
       expect.objectContaining({
-        instruction: '帮我检查',
+        instruction: '帮我检查 监控源 #1 版本 #2',
         entities: [
           { kind: 'source', id: 1 },
           { kind: 'release', id: 2 },

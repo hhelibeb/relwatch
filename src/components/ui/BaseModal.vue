@@ -174,6 +174,9 @@ defineExpose({ modalEl })
 .base-modal {
   display: flex;
   flex-direction: column;
+  /* 兜底约束在视口内；可缩放弹窗（useDragResize）会在手动拖拽时显式解除 maxHeight */
+  max-width: 100vw;
+  max-height: calc(100vh - 48px);
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: var(--radius);

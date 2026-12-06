@@ -27,6 +27,7 @@ pub mod agent_context;
 pub mod agent_gate;
 pub mod agent_rpc;
 pub mod agent_session;
+pub mod automation;
 
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::Arc;
@@ -55,6 +56,8 @@ fn specta_builder() -> Builder<tauri::Wry> {
             events::AgentRunFinished,
             events::AgentRpcStream,
             events::ReleaseTranslateChunk,
+            events::AutomationRunUpdated,
+            events::FocusAgentSession,
         ])
         .commands(collect_commands![
         commands::add_source,
@@ -124,6 +127,17 @@ fn specta_builder() -> Builder<tauri::Wry> {
         commands::updater_download_started,
         commands::updater_download_failed,
         commands::updater_install_started,
+        commands::get_automation_settings,
+        commands::save_automation_settings,
+        commands::set_automation_paused,
+        commands::list_automation_rules,
+        commands::create_automation_rule,
+        commands::update_automation_rule,
+        commands::set_automation_rule_enabled,
+        commands::delete_automation_rule,
+        commands::list_automation_runs,
+        commands::preview_automation_rule,
+        commands::test_run_automation_rule,
     ])
 }
 
@@ -263,6 +277,9 @@ pub fn run() {
             .unwrap_or(db::agent::DEFAULT_AGENT_MAX_CONCURRENCY)
     };
     let agent_gate = crate::agent_gate::ConcurrencyGate::new(agent_max_concurrency);
+    let automation_gate = crate::agent_gate::ConcurrencyGate::new(
+        crate::automation::automation_gate_limit(agent_max_concurrency),
+    );
 
     // 开发/测试构建时把最新 TS 绑定写入前端（CI 亦可通过 cargo test 触发）
     #[cfg(debug_assertions)]
@@ -300,6 +317,7 @@ pub fn run() {
             next_poll_at: next_poll.clone(),
             deepseek_semaphore,
             agent_gate,
+            automation_gate,
         })
         // 命令清单单一来源：invoke_handler 从同一个 specta Builder 生成，与 collect_commands! 共用一份清单。
         .invoke_handler(specta_builder().invoke_handler())

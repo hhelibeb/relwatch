@@ -856,6 +856,8 @@ pub struct AgentSessionInfo {
     pub updated_at: String,
     pub last_status: String,
     pub run_count: i64,
+    pub origin: String,
+    pub automation_rule_id: Option<i64>,
 }
 
 pub fn discover_disk_sessions(
@@ -887,8 +889,20 @@ pub fn discover_disk_sessions(
             .and_then(|d| d.last_created_at.as_deref())
             .and_then(rfc3339_to_millis)
             .unwrap_or(0);
+        let title = digest
+            .and_then(|d| d.session_title.as_deref())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned)
+            .or_else(|| session_title_from_file(&path))
+            .unwrap_or_default();
+        let origin = digest
+            .map(|d| d.origin.as_str())
+            .filter(|s| !s.is_empty())
+            .unwrap_or("manual")
+            .to_string();
         out.push(AgentSessionInfo {
-            title: session_title_from_file(&path).unwrap_or_default(),
+            title,
             session_key,
             session_path: path.to_string_lossy().to_string(),
             updated_at: millis_to_rfc3339(file_ms.max(run_ms)),
@@ -896,6 +910,8 @@ pub fn discover_disk_sessions(
                 .and_then(|d| d.last_status.clone())
                 .unwrap_or_default(),
             run_count: digest.map(|d| d.run_count).unwrap_or(0),
+            origin,
+            automation_rule_id: digest.and_then(|d| d.automation_rule_id),
         });
     }
     out.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));

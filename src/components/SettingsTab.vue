@@ -24,15 +24,24 @@ import { applyFontScale } from '../composables/useFontScale'
 import { useBilibiliLogin } from '../composables/useBilibiliLogin'
 import { useAppUpdate } from '../composables/useAppUpdate'
 import { confirmAction, extractErrorMessage } from '../services/feedback'
-import { useUiStore } from '../stores/ui'
+import { useUiStore, type SettingsSubTab } from '../stores/ui'
 import { useCatalogStore } from '../stores/catalog'
 import { useSettingsStore } from '../stores/settings'
+import { useAutomationStore } from '../stores/automation'
+import {
+  AUTOMATION_MAX_AGE_HOURS_LIMIT,
+  AUTOMATION_MAX_COOLDOWN_MINUTES_LIMIT,
+  AUTOMATION_MAX_RUNS_PER_DAY_LIMIT,
+  defaultAutomationSettings,
+  type AutomationSettings,
+} from '../api/automation'
 import GeneralPanel from './settings/GeneralPanel.vue'
 import AccountsPanel from './settings/AccountsPanel.vue'
 import DataPanel from './settings/DataPanel.vue'
 import AppearancePanel from './settings/AppearancePanel.vue'
 import AiPanel from './settings/AiPanel.vue'
 import AgentPanel, { type AgentDraftForm } from './settings/AgentPanel.vue'
+import AutomationPanel from './settings/AutomationPanel.vue'
 import AboutPanel from './settings/AboutPanel.vue'
 import AiUsageStatsModal from './AiUsageStatsModal.vue'
 
@@ -46,9 +55,20 @@ const emit = defineEmits<{
 const ui = useUiStore()
 const catalog = useCatalogStore()
 const settingsStore = useSettingsStore()
+const automationStore = useAutomationStore()
 const { draft: form } = storeToRefs(settingsStore)
 
-const settingsTab = ref<'general' | 'accounts' | 'data' | 'appearance' | 'ai' | 'agent' | 'about'>('general')
+const settingsTab = ref<SettingsSubTab>('general')
+
+watch(
+  () => ui.requestedSettingsTab,
+  (requested) => {
+    if (!requested) return
+    const tab = ui.consumeRequestedSettingsTab()
+    if (tab) settingsTab.value = tab
+  },
+  { immediate: true },
+)
 const savingSettings = ref(false)
 const deepseekApiKey = ref('')
 const githubToken = ref('')
@@ -167,6 +187,66 @@ async function loadAgentConfig() {
 
 void loadAgentConfig()
 
+const automationDraft = ref<AutomationSettings>(defaultAutomationSettings())
+
+function clampInt(v: number, min: number, max: number, fallback: number): number {
+  if (!Number.isFinite(v)) return fallback
+  return Math.min(max, Math.max(min, Math.floor(v)))
+}
+
+function normalizedAutomationDraft(): AutomationSettings {
+  const d = automationDraft.value
+  return {
+    enabled: d.enabled,
+    paused: automationStore.settings.paused,
+    default_skip_initial_sync: d.default_skip_initial_sync,
+    default_only_latest_per_poll: d.default_only_latest_per_poll,
+    default_max_age_hours: clampInt(d.default_max_age_hours, 0, AUTOMATION_MAX_AGE_HOURS_LIMIT, 72),
+    default_cooldown_minutes: clampInt(d.default_cooldown_minutes, 0, AUTOMATION_MAX_COOLDOWN_MINUTES_LIMIT, 0),
+    default_max_runs_per_day: clampInt(d.default_max_runs_per_day, 0, AUTOMATION_MAX_RUNS_PER_DAY_LIMIT, 10),
+  }
+}
+
+function automationSnapshot(cfg: AutomationSettings): string {
+  return JSON.stringify({
+    enabled: cfg.enabled,
+    skip: cfg.default_skip_initial_sync,
+    latest: cfg.default_only_latest_per_poll,
+    maxAge: cfg.default_max_age_hours,
+    cooldown: cfg.default_cooldown_minutes,
+    maxPerDay: cfg.default_max_runs_per_day,
+  })
+}
+
+const automationSavedSnapshot = ref(automationSnapshot(automationDraft.value))
+const automationDirty = computed(
+  () => automationSnapshot(normalizedAutomationDraft()) !== automationSavedSnapshot.value,
+)
+
+function applyAutomationSettings(cfg: AutomationSettings) {
+  automationDraft.value = { ...cfg }
+  automationSavedSnapshot.value = automationSnapshot(cfg)
+}
+
+watch(
+  () => automationStore.settings,
+  (cfg) => {
+    if (!automationDirty.value) {
+      applyAutomationSettings(cfg)
+    }
+  },
+  { immediate: true, deep: true },
+)
+
+async function loadAutomationSettings() {
+  if (!automationStore.settingsLoaded) {
+    await automationStore.loadSettings()
+  }
+  applyAutomationSettings(automationStore.settings)
+}
+
+void loadAutomationSettings()
+
 const { biliLoginBusy, handleBilibiliLogin, handleClearBilibiliCookie } = useBilibiliLogin({
   showToast: (msg) => ui.showToast(msg),
   onLoginSuccess: () => {
@@ -207,7 +287,9 @@ const dirtyFields = computed(() => {
   return dirty
 })
 
-const dirtyCount = computed(() => dirtyFields.value.size + (agentDirty.value ? 1 : 0))
+const dirtyCount = computed(
+  () => dirtyFields.value.size + (agentDirty.value ? 1 : 0) + (automationDirty.value ? 1 : 0),
+)
 
 const dirtyByTab = computed(() => {
   const f = dirtyFields.value
@@ -217,6 +299,7 @@ const dirtyByTab = computed(() => {
     appearance: TAB_SETTING_KEYS.appearance.filter((k) => f.has(k)).length,
     ai: TAB_SETTING_KEYS.ai.filter((k) => f.has(k)).length,
     agent: agentDirty.value ? 1 : 0,
+    automation: automationDirty.value ? 1 : 0,
     about: 0,
   }
 })
@@ -279,6 +362,11 @@ async function handleSave() {
       emit('agentConfigChanged')
     }
 
+    if (automationDirty.value) {
+      const saved = await automationStore.updateSettings(normalizedAutomationDraft())
+      applyAutomationSettings(saved)
+    }
+
     ui.showToast(t('settings.saved'))
     emit('update', pollChanged)
   } catch (e: unknown) {
@@ -312,6 +400,7 @@ function discardChanges() {
   youtubeApiKey.value = ''
   bilibiliCookie.value = ''
   void loadAgentConfig()
+  applyAutomationSettings(automationStore.settings)
 }
 
 async function handleTestDeepseek() {
@@ -381,6 +470,7 @@ async function handleImportBackup() {
         <button :class="{ active: settingsTab === 'appearance' }" @click="settingsTab = 'appearance'">{{ t('settings.appearance') }}<span v-if="dirtyByTab.appearance" class="sidebar-dirty-dot"></span></button>
         <button :class="{ active: settingsTab === 'ai' }" @click="settingsTab = 'ai'">{{ t('settings.ai') }}<span v-if="dirtyByTab.ai" class="sidebar-dirty-dot"></span></button>
         <button :class="{ active: settingsTab === 'agent' }" @click="settingsTab = 'agent'">{{ t('settings.agent') }}<span v-if="dirtyByTab.agent" class="sidebar-dirty-dot"></span></button>
+        <button :class="{ active: settingsTab === 'automation' }" @click="settingsTab = 'automation'">{{ t('settings.automation') }}<span v-if="dirtyByTab.automation" class="sidebar-dirty-dot"></span></button>
         <button :class="{ active: settingsTab === 'data' }" @click="settingsTab = 'data'">{{ t('settings.data') }}</button>
         <button :class="{ active: settingsTab === 'about' }" data-testid="settings-tab-about" @click="settingsTab = 'about'">{{ t('settings.about') }}</button>
         <div class="version-row">
@@ -435,6 +525,7 @@ async function handleImportBackup() {
           @test-connection="handleTestDeepseek"
         />
         <AgentPanel v-else-if="settingsTab === 'agent'" v-model:draft="agentDraft" />
+        <AutomationPanel v-else-if="settingsTab === 'automation'" v-model:draft="automationDraft" />
         <AboutPanel v-else-if="settingsTab === 'about'" :update="appUpdate" />
 
         <div v-if="settingsTab !== 'data' && settingsTab !== 'about'" class="setting-actions">

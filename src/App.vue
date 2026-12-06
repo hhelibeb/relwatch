@@ -20,8 +20,10 @@ import { useCatalogStore } from './stores/catalog'
 import { useSettingsStore } from './stores/settings'
 import { useReleaseFilterStore } from './stores/releaseFilter'
 import { useAgentStore } from './stores/agent'
+import { useAutomationStore } from './stores/automation'
 import SourceTab from './components/SourceTab.vue'
 import ReleaseTab from './components/ReleaseTab.vue'
+import AutomationTab from './components/AutomationTab.vue'
 import LogTab from './components/LogTab.vue'
 import SettingsTab from './components/SettingsTab.vue'
 import AgentWorkspace from './components/AgentWorkspace.vue'
@@ -31,6 +33,7 @@ const catalog = useCatalogStore()
 const settingsStore = useSettingsStore()
 const releaseFilter = useReleaseFilterStore()
 const agentStore = useAgentStore()
+const automationStore = useAutomationStore()
 
 const {
   activeTab,
@@ -131,6 +134,7 @@ const TAB_KEYS: Record<string, AppTab> = {
   '2': 'releases',
   '3': 'logs',
   '4': 'settings',
+  '5': 'automation',
 }
 
 function onGlobalKeydown(e: KeyboardEvent) {
@@ -151,6 +155,7 @@ function onGlobalKeydown(e: KeyboardEvent) {
     e.preventDefault()
     void catalog.handlePoll()
   } else if (TAB_KEYS[key]) {
+    if (TAB_KEYS[key] === 'automation' && !automationStore.enabled) return
     e.preventDefault()
     activeTab.value = TAB_KEYS[key]
   }
@@ -216,6 +221,8 @@ async function loadAll() {
     catalog.loadReleases(),
     settingsStore.loadSettings(),
     catalog.loadAgentConfig(),
+    automationStore.loadSettings(),
+    automationStore.loadRules(),
   ])
 }
 
@@ -289,6 +296,7 @@ onUnmounted(() => {
   unlisteners.length = 0
   agentStore.bindPanelHandlers({ open: () => {}, toggle: () => {} })
   catalog.cancelScheduled()
+  automationStore.cancelScheduled()
   ui.disposeTimers()
   settingsStore.stopWatchSystemTheme()
   void flushUsageTrackingNow()
@@ -309,6 +317,17 @@ onUnmounted(() => {
               <button :class="{ active: activeTab === 'releases' }" :title="t('tab.releases') + ' (Ctrl+2)'" @click="activeTab = 'releases'"><svg class="tab-icon"><use href="/icons.svg#release-icon" /></svg>{{ t('tab.releases') }}</button>
               <button :class="{ active: activeTab === 'logs' }" :title="t('tab.logs') + ' (Ctrl+3)'" @click="activeTab = 'logs'"><svg class="tab-icon"><use href="/icons.svg#log-icon" /></svg>{{ t('tab.logs') }}</button>
               <button :class="{ active: activeTab === 'settings' }" :title="t('tab.settings') + ' (Ctrl+4)'" @click="activeTab = 'settings'"><svg class="tab-icon"><use href="/icons.svg#settings-icon" /></svg>{{ t('tab.settings') }}</button>
+              <button
+                v-if="automationStore.enabled"
+                :class="{ active: activeTab === 'automation' }"
+                :title="t('tab.automation') + ' (Ctrl+5)'"
+                @click="activeTab = 'automation'"
+              >
+                <svg class="tab-icon"><use href="/icons.svg#automation-icon" /></svg>
+                {{ t('tab.automation') }}
+                <span v-if="automationStore.hasRunning" class="tab-status-dot is-running"></span>
+                <span v-else-if="automationStore.paused" class="tab-status-dot is-paused"></span>
+              </button>
             </nav>
             <div class="header-top-actions">
               <span
@@ -378,10 +397,13 @@ onUnmounted(() => {
           <div v-show="activeTab === 'logs'">
             <LogTab :refresh-key="logRefreshKey" @update="ui.refreshLogs()" />
           </div>
+          <div v-if="automationStore.enabled" v-show="activeTab === 'automation'">
+            <AutomationTab :active="activeTab === 'automation'" />
+          </div>
           <div v-show="activeTab === 'settings'">
             <SettingsTab
               :settings="settings"
-              @update="(pollChanged, forceReload) => { if (pollChanged) ui.startCountdown(); if (forceReload) { settingsStore.loadSettings(); catalog.loadSources(); catalog.loadReleases(); } ui.refreshLogs(); applyTheme(settings.theme) }"
+              @update="(pollChanged, forceReload) => { if (pollChanged) ui.startCountdown(); if (forceReload) { settingsStore.loadSettings(); catalog.loadSources(); catalog.loadReleases(); automationStore.loadSettings(); automationStore.loadRules(); } ui.refreshLogs(); applyTheme(settings.theme) }"
               @agent-config-changed="catalog.loadAgentConfig()"
               @update-log-written="ui.scheduleRefreshLogs()"
             />
@@ -546,5 +568,21 @@ onUnmounted(() => {
 .toast-leave-to {
   opacity: 0;
   transform: translateX(60px);
+}
+
+.tab-status-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  margin-left: 4px;
+  display: inline-block;
+}
+
+.tab-status-dot.is-running {
+  background: var(--primary);
+}
+
+.tab-status-dot.is-paused {
+  background: var(--text-muted);
 }
 </style>
