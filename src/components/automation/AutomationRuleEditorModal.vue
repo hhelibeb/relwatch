@@ -26,6 +26,7 @@ import { t } from '../../i18n'
 import { formatDate, skillShortName } from '../../utils'
 import { extractErrorMessage } from '../../services/feedback'
 import { useOverlayEscape } from '../../composables/useOverlayEscape'
+import { usePromptMentions } from '../../composables/usePromptMentions'
 
 const props = defineProps<{
   rule: AutomationRule | null
@@ -48,9 +49,6 @@ const SOURCE_TYPE_OPTIONS = [
 ] as const
 
 const VERSION_BUMP_OPTIONS = ['major', 'minor', 'patch'] as const
-const SKILL_TRIGGER = /@([\w\-.\\/]*)$/
-const SOURCE_TRIGGER = /\[\[([^\]]*)$/
-const INLINE_SOURCE_RE = /\[\[source:(\d+)\]\]/g
 
 type ScopeMode = 'all' | 'types' | 'sources'
 
@@ -77,16 +75,9 @@ const titleKeywordsText = ref((props.rule?.conditions.title_keywords ?? []).join
 const excludeKeywordsText = ref((props.rule?.conditions.exclude_keywords ?? []).join(', '))
 const preservedHfPipelineTags = [...(props.rule?.conditions.hf_pipeline_tags ?? [])]
 
-const skillPath = ref<string>(props.rule?.action_config.skill_path ?? '')
+const legacySkillPath = ref<string>(props.rule?.action_config.skill_path ?? '')
 const instruction = ref(props.rule?.action_config.instruction ?? '')
 const instructionTextareaRef = ref<HTMLTextAreaElement | null>(null)
-const showSkillMenu = ref(false)
-const skillQuery = ref('')
-const skillMenuIndex = ref(0)
-const showSourceMenu = ref(false)
-const sourceQuery = ref('')
-const sourceMenuIndex = ref(0)
-const activeTriggerRange = ref<{ start: number; end: number } | null>(null)
 const selectedModelKey = ref<string>(
   props.rule?.action_config.model
     ? `${props.rule.action_config.model.provider}\u0000${props.rule.action_config.model.model_id}`
@@ -164,49 +155,54 @@ const filteredSources = computed(() => {
   })
 })
 
-const mentionSkills = computed(() => {
-  const q = skillQuery.value.toLowerCase()
-  return props.skills.filter(
-    (s) => skillShortName(s).toLowerCase().includes(q) || s.toLowerCase().includes(q),
-  )
+const skillsRef = computed(() => props.skills)
+const sourcesRef = computed(() => props.sources)
+const mentions = usePromptMentions({
+  instruction,
+  textareaRef: instructionTextareaRef,
+  skills: skillsRef,
+  sources: sourcesRef,
+  includeReleases: false,
 })
 
-const mentionSources = computed(() => {
-  const raw = sourceQuery.value.toLowerCase()
-  const q = raw.startsWith('s:') ? raw.slice(2) : raw
-  return props.sources.filter((s) =>
-    `${sourceDisplayName(s)} ${s.owner}/${s.repo} ${s.source_type} ${s.description ?? ''}`
-      .toLowerCase()
-      .includes(q),
-  )
-})
+const {
+  showSkillMenu,
+  skillMenuIndex,
+  showEntityMenu: showSourceMenu,
+  entityMenuIndex: sourceMenuIndex,
+  filteredSkills: mentionSkills,
+  filteredSources: mentionSources,
+  inlineSkills,
+  inlineEntities,
+} = mentions
 
-const inlineSourceRefs = computed<number[]>(() => {
-  const seen = new Set<number>()
-  const ids: number[] = []
-  for (const match of instruction.value.matchAll(INLINE_SOURCE_RE)) {
-    const id = Number(match[1])
-    if (!Number.isFinite(id) || seen.has(id)) continue
-    seen.add(id)
-    ids.push(id)
+// 合并正文中的多个 @skill 与老规则遗留的独立 skill_path（去重保序）
+const activeSkills = computed<string[]>(() => {
+  const list = [...inlineSkills.value]
+  if (legacySkillPath.value && !list.includes(legacySkillPath.value)) {
+    list.push(legacySkillPath.value)
   }
-  return ids
+  return list
 })
+
+const inlineSourceRefs = computed<number[]>(() =>
+  inlineEntities.value.filter((e) => e.kind === 'source').map((e) => e.id),
+)
 
 function inlineSourceLabel(id: number): string {
   const src = sourceById.value.get(id)
   return src ? `${src.source_type} | ${sourceDisplayName(src)}` : t('agent.entity_name_unavailable', String(id))
 }
 
-function removeInlineSourceRef(id: number) {
-  const pattern = new RegExp(`\\[\\[source:${id}\\]\\][ \\t]?`, 'g')
-  instruction.value = instruction.value.replace(pattern, '')
+function removeActiveSkill(path: string) {
+  mentions.removeInlineSkill(path)
+  if (legacySkillPath.value === path) {
+    legacySkillPath.value = ''
+  }
 }
 
-function closeMentionMenus() {
-  showSkillMenu.value = false
-  showSourceMenu.value = false
-  activeTriggerRange.value = null
+function removeInlineSourceRef(id: number) {
+  mentions.removeInlineEntity('source', id)
 }
 
 function handleModalPointerDown(e: PointerEvent) {
@@ -219,163 +215,49 @@ function handleModalPointerDown(e: PointerEvent) {
   ) {
     return
   }
-  closeMentionMenus()
+  mentions.closeMenus()
 }
 
 function toggleSkillMenuFromBtn() {
   if (showSkillMenu.value) {
-    closeMentionMenus()
+    mentions.closeMenus()
     return
   }
-  skillQuery.value = ''
-  skillMenuIndex.value = 0
-  activeTriggerRange.value = null
-  showSkillMenu.value = true
-  showSourceMenu.value = false
-  instructionTextareaRef.value?.focus()
+  mentions.openSkillMenu()
 }
 
 function toggleSourceMenuFromBtn() {
   if (showSourceMenu.value) {
-    closeMentionMenus()
+    mentions.closeMenus()
     return
   }
-  sourceQuery.value = ''
-  sourceMenuIndex.value = 0
-  activeTriggerRange.value = null
-  showSourceMenu.value = true
-  showSkillMenu.value = false
-  instructionTextareaRef.value?.focus()
+  mentions.openEntityMenu()
 }
 
 function handleInstructionInput() {
-  const el = instructionTextareaRef.value
-  if (!el) return
-  const cursor = el.selectionStart ?? el.value.length
-  const before = el.value.slice(0, cursor)
-  const skillMatch = before.match(SKILL_TRIGGER)
-  const sourceMatch = before.match(SOURCE_TRIGGER)
-  if (skillMatch && !sourceMatch) {
-    skillQuery.value = skillMatch[1]
-    skillMenuIndex.value = 0
-    activeTriggerRange.value = { start: cursor - skillMatch[1].length - 1, end: cursor }
-    showSkillMenu.value = true
-    showSourceMenu.value = false
-  } else if (sourceMatch) {
-    sourceQuery.value = sourceMatch[1]
-    sourceMenuIndex.value = 0
-    activeTriggerRange.value = { start: cursor - sourceMatch[1].length - 2, end: cursor }
-    showSourceMenu.value = true
-    showSkillMenu.value = false
-  } else {
-    closeMentionMenus()
-  }
-}
-
-function replaceInstructionTrigger(replacement: string) {
-  const el = instructionTextareaRef.value
-  if (!el) return
-  const current = el.value
-  const cursor = el.selectionStart ?? current.length
-  const before = current.slice(0, cursor)
-  const skillMatch = before.match(SKILL_TRIGGER)
-  const sourceMatch = before.match(SOURCE_TRIGGER)
-  let start: number
-  let end: number
-  if (skillMatch && !sourceMatch) {
-    start = before.length - skillMatch[1].length - 1
-    end = cursor
-  } else if (sourceMatch) {
-    start = before.length - sourceMatch[1].length - 2
-    end = cursor
-  } else if (activeTriggerRange.value) {
-    start = Math.min(activeTriggerRange.value.start, current.length)
-    end = Math.min(activeTriggerRange.value.end, current.length)
-  } else {
-    start = cursor
-    end = cursor
-  }
-  const next = current.slice(0, start) + replacement + current.slice(end)
-  el.value = next
-  instruction.value = next
-  activeTriggerRange.value = null
-  const pos = start + replacement.length
-  el.setSelectionRange(pos, pos)
-  el.focus()
+  mentions.handleInput()
 }
 
 function pickMentionSkill(path: string) {
-  skillPath.value = path
-  // 仅当由键盘输入 @query 触发时清理触发词；点击快捷按钮打开时保留正文不变
-  const el = instructionTextareaRef.value
-  const hasInlineTrigger =
-    activeTriggerRange.value !== null ||
-    (el !== null && SKILL_TRIGGER.test(el.value.slice(0, el.selectionStart ?? el.value.length)))
-  if (hasInlineTrigger) {
-    replaceInstructionTrigger('')
-  } else {
-    el?.focus()
+  mentions.pickSkill(path)
+  // 若此前仅在旧规则独立字段挂过同一个 Skill，正文已有 @shortName 后不再重复挂 legacy
+  if (legacySkillPath.value === path) {
+    legacySkillPath.value = ''
   }
-  showSkillMenu.value = false
 }
 
 function pickMentionSource(id: number) {
-  replaceInstructionTrigger(`[[source:${id}]] `)
-  showSourceMenu.value = false
+  mentions.pickEntity('source', id)
 }
 
 function handleInstructionKeydown(e: KeyboardEvent) {
-  if (e.isComposing) return
-  if (!showSkillMenu.value && !showSourceMenu.value) return
-  if (e.key === 'Escape') {
-    e.preventDefault()
-    e.stopPropagation()
-    closeMentionMenus()
-    return
-  }
-  if (showSkillMenu.value) {
-    const total = mentionSkills.value.length
-    if (total === 0) {
-      showSkillMenu.value = false
-      return
-    }
-    if (e.key === 'ArrowDown') {
-      e.preventDefault()
-      skillMenuIndex.value = (skillMenuIndex.value + 1) % total
-    } else if (e.key === 'ArrowUp') {
-      e.preventDefault()
-      skillMenuIndex.value = (skillMenuIndex.value - 1 + total) % total
-    } else if (e.key === 'Enter' || e.key === 'Tab') {
-      e.preventDefault()
-      const picked = mentionSkills.value[skillMenuIndex.value]
-      if (picked) pickMentionSkill(picked)
-    }
-    return
-  }
-  if (showSourceMenu.value) {
-    const total = mentionSources.value.length
-    if (total === 0) {
-      showSourceMenu.value = false
-      return
-    }
-    if (e.key === 'ArrowDown') {
-      e.preventDefault()
-      sourceMenuIndex.value = (sourceMenuIndex.value + 1) % total
-    } else if (e.key === 'ArrowUp') {
-      e.preventDefault()
-      sourceMenuIndex.value = (sourceMenuIndex.value - 1 + total) % total
-    } else if (e.key === 'Enter' || e.key === 'Tab') {
-      e.preventDefault()
-      const picked = mentionSources.value[sourceMenuIndex.value]
-      if (picked) pickMentionSource(picked.id)
-    }
-  }
+  mentions.handleMenuKeydown(e)
 }
 
 useOverlayEscape({
   active: () => showSkillMenu.value || showSourceMenu.value,
   preventDefault: true,
-  onEscape: () => closeMentionMenus(),
+  onEscape: () => mentions.closeMenus(),
 })
 
 const filtersSummary = computed(() => {
@@ -477,6 +359,17 @@ function validateScope(): string | null {
 }
 
 function buildPayload(): AutomationRuleInput {
+  let finalInstruction = instruction.value.trim()
+  // 老规则携带独立 legacySkillPath 且本次新增了其他 @skill（进入多 Skill 模式）时，
+  // 必须把未写入正文的 legacySkillPath 材化为 @shortName，否则 skill_path 置空后会静默丢失老 Skill
+  if (
+    activeSkills.value.length > 1 &&
+    legacySkillPath.value &&
+    !inlineSkills.value.includes(legacySkillPath.value)
+  ) {
+    const legacyTag = `@${skillShortName(legacySkillPath.value)}`
+    finalInstruction = finalInstruction ? `${legacyTag} ${finalInstruction}` : legacyTag
+  }
   return {
     name: name.value.trim(),
     enabled: enabled.value,
@@ -496,8 +389,9 @@ function buildPayload(): AutomationRuleInput {
     },
     action_type: ACTION_RUN_AGENT,
     action_config: {
-      skill_path: skillPath.value || null,
-      instruction: instruction.value.trim(),
+      // 仅在命中唯一 Skill 时写入 skill_path；多 Skill 时留空，交由后端按正文顺序解析注入
+      skill_path: activeSkills.value.length === 1 ? activeSkills.value[0] : null,
+      instruction: finalInstruction,
       model: parseSelectedModel(),
       session_strategy: SESSION_STRATEGY_PER_TRIGGER,
       notify_on_finish: notifyOnFinish.value,
@@ -801,14 +695,19 @@ onMounted(async () => {
               >{{ t('automation.insert_source_btn') }}</button>
             </div>
           </div>
-          <div v-if="skillPath || inlineSourceRefs.length > 0" class="auto-instruction-chips">
-            <span v-if="skillPath" class="auto-ref-chip auto-ref-chip-skill" :title="skillPath">
-              <span class="auto-ref-chip-text">@{{ skillShortName(skillPath) }}</span>
+          <div v-if="activeSkills.length > 0 || inlineSourceRefs.length > 0" class="auto-instruction-chips">
+            <span
+              v-for="sp in activeSkills"
+              :key="sp"
+              class="auto-ref-chip auto-ref-chip-skill"
+              :title="sp"
+            >
+              <span class="auto-ref-chip-text">@{{ skillShortName(sp) }}</span>
               <button
                 type="button"
                 class="auto-ref-chip-remove"
                 :title="t('agent.clear_skill')"
-                @click="skillPath = ''"
+                @click="removeActiveSkill(sp)"
               >
                 <AppIcon name="close-icon" :size="10" />
               </button>

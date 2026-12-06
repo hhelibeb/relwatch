@@ -1,5 +1,6 @@
 mod executor;
 mod prompt;
+mod refs;
 mod scheduler;
 mod terminal;
 
@@ -62,8 +63,10 @@ pub fn executor_for(
 pub use crate::agent_rpc::kill_process_tree;
 pub use executor::{skill_short_name, RpcExecutor};
 pub use prompt::{
-    append_local_files, build_prompt, render_release_entity, render_source_entity,
+    append_local_files, append_referenced_skills, build_prompt, render_release_entity,
+    render_source_entity,
 };
+pub use refs::{merge_skill_paths, parse_inline_refs, resolve_skill_paths, ParsedInlineRefs};
 pub use scheduler::{dispatch_ctx_from_app, dispatch_run, AgentDispatchCtx};
 pub use terminal::{
     agent_process_level_changed, format_session_command, resolve_session_binary, spawn_terminal,

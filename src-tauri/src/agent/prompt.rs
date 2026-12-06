@@ -40,6 +40,7 @@ fn flag_color_name(flag: i64) -> &'static str {
 
 pub fn render_release_entity(release: &ReleaseInfo) -> String {
     let mut out = String::new();
+    out.push_str(&format!("- 版本 #{}\n", release.id));
     out.push_str(&format!(
         "- 监控源: {} | {}/{}\n",
         release.source_type, release.owner, release.repo
@@ -142,6 +143,42 @@ pub fn build_prompt(
         out.push_str(suffix);
     }
     out
+}
+
+/// 独立追加多个已配置 Skill 的路径映射（多 Skill 编排时替代单一 `/skill:` 前缀，
+/// 让 Agent 严格按 `<用户指令>` 中的顺序与条件读取对应 SKILL.md 执行）。
+///
+/// 前提：依赖 pi 进程启用了文件读取工具，能够按绝对路径读取配置的 `SKILL.md`；
+/// 单 Skill 仍走 `/skill:<name>` 前置展开，不依赖文件读取工具。
+pub fn append_referenced_skills(prompt: &str, skills: &[(String, String)]) -> String {
+    if skills.is_empty() {
+        return prompt.to_string();
+    }
+    let mut block = String::from("\n\n<引用的 Skill>\n");
+    block.push_str("用户在指令中引用了以下已配置的 Skill。请严格按照<用户指令>中的顺序与条件，\n");
+    block.push_str("使用文件读取工具读取对应路径的 SKILL.md 并按其中的工作流执行：\n");
+    for (name, path) in skills {
+        block.push_str("- @");
+        block.push_str(name);
+        block.push_str(": ");
+        block.push_str(path);
+        block.push('\n');
+    }
+    block.push_str("</引用的 Skill>");
+
+    const START_MARKER: &str = "\n\n请开始执行。";
+    if let Some(pos) = prompt.rfind(START_MARKER) {
+        let mut out = String::with_capacity(prompt.len() + block.len());
+        out.push_str(&prompt[..pos]);
+        out.push_str(&block);
+        out.push_str(&prompt[pos..]);
+        out
+    } else {
+        let mut out = String::with_capacity(prompt.len() + block.len());
+        out.push_str(prompt);
+        out.push_str(&block);
+        out
+    }
 }
 
 /// 独立追加用户自选本地文件绝对路径，保持与防注入关键函数 `build_prompt` 分离审计。
@@ -354,6 +391,30 @@ mod tests {
         let close = out.rfind("</外部数据区-").expect("应有数据区结束标记");
         let files_at = out.find("<本地文件>").expect("应有本地文件段");
         assert!(files_at > close);
+    }
+
+    #[test]
+    fn append_referenced_skills_places_block_before_start_marker_and_after_untrusted() {
+        let prompt = build_prompt(
+            &["外部数据".to_string()],
+            "先 @s1 再 @s2",
+            Some("请用中文"),
+            false,
+            true,
+        );
+        let out = append_referenced_skills(
+            &prompt,
+            &[
+                ("s1".into(), "C:/skills/s1/SKILL.md".into()),
+                ("s2".into(), "C:/skills/s2/SKILL.md".into()),
+            ],
+        );
+        let untrusted_close = out.rfind("</外部数据区-").expect("应有外部数据区结束标记");
+        let skills_open = out.find("<引用的 Skill>").expect("应有引用的 Skill 段");
+        let start_marker = out.find("请开始执行。").expect("应有收尾句");
+        assert!(skills_open > untrusted_close);
+        assert!(skills_open < start_marker);
+        assert!(out.ends_with("请用中文"));
     }
 
     #[test]

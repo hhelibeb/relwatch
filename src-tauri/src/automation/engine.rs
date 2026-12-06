@@ -126,88 +126,19 @@ pub fn automation_gate_limit(agent_max_concurrency: i64) -> i64 {
     (agent_max_concurrency - 1).max(1)
 }
 
-/// 解析自动化指令中的 `[[source:<id>]]` 内联引用：
-/// 提取去重后的监控源 ID，并将正文占位符替换为安全标签 `监控源 #<id>`
-/// （避免把外部频道名等不可信文本拼进 `<用户指令>` 围栏外）。
-pub(crate) fn parse_inline_source_refs(instruction: &str) -> (Vec<i64>, String) {
-    const PREFIX: &str = "[[source:";
-    let mut ids = Vec::new();
-    let mut rendered = String::with_capacity(instruction.len());
-    let mut rest = instruction;
-
-    while let Some(pos) = rest.find(PREFIX) {
-        rendered.push_str(&rest[..pos]);
-        let after_prefix = &rest[pos + PREFIX.len()..];
-        if let Some(close) = after_prefix.find("]]") {
-            let raw_id = &after_prefix[..close];
-            if !raw_id.is_empty() && raw_id.bytes().all(|b| b.is_ascii_digit()) {
-                if let Ok(id) = raw_id.parse::<i64>() {
-                    if !ids.contains(&id) {
-                        ids.push(id);
-                    }
-                    rendered.push_str(&format!("监控源 #{}", id));
-                    rest = &after_prefix[close + 2..];
-                    continue;
-                }
-            }
-        }
-        rendered.push_str(PREFIX);
-        rest = after_prefix;
-    }
-    rendered.push_str(rest);
-    (ids, rendered)
-}
-
-async fn build_automation_job_input(
-    pool: &db::DbPool,
+fn build_automation_job_input(
     session_key: String,
     rule: &AutomationRule,
     release_id: i64,
 ) -> AgentJobInput {
-    let (source_ids, instruction) = parse_inline_source_refs(&rule.action_config.instruction);
-    let mut entities = vec![AgentEntityRef {
-        kind: "release".to_string(),
-        id: release_id,
-    }];
-
-    if !source_ids.is_empty() {
-        let rule_id = rule.id;
-        let existing_ids = db::run_blocking(pool, move |conn| {
-            let mut valid = Vec::with_capacity(source_ids.len());
-            for sid in source_ids {
-                match db::sources::get_source(conn, sid) {
-                    Ok(Some(_)) => valid.push(sid),
-                    Ok(None) => log::warn!(
-                        "automation rule {} references missing source #{}, skipping",
-                        rule_id,
-                        sid
-                    ),
-                    Err(e) => log::warn!(
-                        "automation rule {} failed to load source #{}: {}",
-                        rule_id,
-                        sid,
-                        e
-                    ),
-                }
-            }
-            Ok(valid)
-        })
-        .await
-        .unwrap_or_default();
-
-        for sid in existing_ids {
-            entities.push(AgentEntityRef {
-                kind: "source".to_string(),
-                id: sid,
-            });
-        }
-    }
-
     AgentJobInput {
         session_key,
-        entities,
+        entities: vec![AgentEntityRef {
+            kind: "release".to_string(),
+            id: release_id,
+        }],
         skill_path: rule.action_config.skill_path.clone(),
-        instruction,
+        instruction: rule.action_config.instruction.clone(),
         model: rule.action_config.model.clone(),
         files: None,
     }
@@ -478,13 +409,7 @@ async fn execute_claimed_task(
         }
     };
 
-    let job_input = build_automation_job_input(
-        &ctx.db_pool,
-        session_key.clone(),
-        &rule,
-        release.id,
-    )
-    .await;
+    let job_input = build_automation_job_input(session_key.clone(), &rule, release.id);
 
     let agent_run_id = match agent_service::enqueue_automation_agent_job(
         &ctx.db_pool,
@@ -776,13 +701,7 @@ pub async fn test_run_rule(
     )
     .await?;
 
-    let job_input = build_automation_job_input(
-        &ctx.db_pool,
-        session_key.clone(),
-        &rule,
-        release.id,
-    )
-    .await;
+    let job_input = build_automation_job_input(session_key.clone(), &rule, release.id);
 
     let agent_run_id = match agent_service::enqueue_automation_agent_job(
         &ctx.db_pool,
@@ -1078,24 +997,24 @@ mod tests {
         assert_eq!(res.items[0].release_id, yt_rel_id);
     }
 
-    #[test]
-    fn parse_inline_source_refs_dedupes_and_replaces_tokens() {
-        let (ids, rendered) = parse_inline_source_refs(
-            "对比 [[source:12]] 和 [[source:7]]，再参考 [[source:12]]，保留 [[source:abc]] 与 [[release:5]]",
-        );
-        assert_eq!(ids, vec![12, 7]);
-        assert_eq!(
-            rendered,
-            "对比 监控源 #12 和 监控源 #7，再参考 监控源 #12，保留 [[source:abc]] 与 [[release:5]]"
-        );
-    }
-
     #[tokio::test]
-    async fn build_automation_job_input_attaches_existing_inline_sources_and_skips_missing() {
+    async fn enqueue_automation_job_resolves_inline_sources_and_multi_skills() {
         let pool = init_memory_pool().unwrap();
         let (yt_src_id, yt_rel_id) = seed_youtube_release(&pool);
         let gh_src_id = {
-            let conn = pool.get().unwrap();
+            let mut conn = pool.get().unwrap();
+            save_agent_config(
+                &mut conn,
+                &AgentConfig {
+                    enabled: true,
+                    skills: vec![
+                        "C:/skills/skill1/SKILL.md".to_string(),
+                        "C:/skills/skill2/SKILL.md".to_string(),
+                    ],
+                    ..Default::default()
+                },
+            )
+            .unwrap();
             db::sources::add_source(&conn, "github", "vuejs", "core", "").unwrap()
         };
 
@@ -1104,7 +1023,7 @@ mod tests {
             create_rule(
                 &conn,
                 &AutomationRuleInput {
-                    name: "Inline Ref Rule".to_string(),
+                    name: "Multi Skill Rule".to_string(),
                     enabled: true,
                     trigger_type: TRIGGER_RELEASE_DETECTED.to_string(),
                     conditions: AutomationConditions::default(),
@@ -1112,8 +1031,8 @@ mod tests {
                     action_config: RunAgentActionConfig {
                         skill_path: None,
                         instruction: format!(
-                            "参考 [[source:{}]] 与 [[source:999999]] 和 [[source:{}]] 总结",
-                            gh_src_id, yt_src_id
+                            "先执行@skill1，如果不成功，再尝试结合[[source:{}]]和[[source:999999]]使用@skill2",
+                            gh_src_id
                         ),
                         model: None,
                         session_strategy: SESSION_STRATEGY_PER_TRIGGER.to_string(),
@@ -1126,20 +1045,35 @@ mod tests {
             .unwrap()
         };
 
-        let job = build_automation_job_input(&pool, "auto-test".to_string(), &rule, yt_rel_id).await;
-        assert_eq!(job.entities.len(), 3);
-        assert_eq!(job.entities[0].kind, "release");
-        assert_eq!(job.entities[0].id, yt_rel_id);
-        assert_eq!(job.entities[1].kind, "source");
-        assert_eq!(job.entities[1].id, gh_src_id);
-        assert_eq!(job.entities[2].kind, "source");
-        assert_eq!(job.entities[2].id, yt_src_id);
+        let rpc = Arc::new(RpcManager::new(pool.clone()));
+        let job_input = build_automation_job_input("auto-multi".to_string(), &rule, yt_rel_id);
+        let run_id = agent_service::enqueue_automation_agent_job(
+            &pool,
+            &rpc,
+            job_input,
+            rule.id,
+            Some("title".to_string()),
+        )
+        .await
+        .unwrap();
+
+        let conn = pool.get().unwrap();
+        let run = db_agent::get_run(&conn, run_id).unwrap().unwrap();
+        let entities: Vec<AgentEntityRef> = serde_json::from_str(&run.entities).unwrap();
+        assert_eq!(entities.len(), 2);
+        assert_eq!(entities[0].kind, "release");
+        assert_eq!(entities[0].id, yt_rel_id);
+        assert_eq!(entities[1].kind, "source");
+        assert_eq!(entities[1].id, gh_src_id);
+        // 多 Skill 不在 DB 只存单个 skill_path，交由 executor 按正文解析注入完整路径清单
+        assert!(run.skill_path.is_none());
         assert_eq!(
-            job.instruction,
+            run.instruction,
             format!(
-                "参考 监控源 #{} 与 监控源 #999999 和 监控源 #{} 总结",
-                gh_src_id, yt_src_id
+                "先执行@skill1，如果不成功，再尝试结合监控源 #{}和监控源 #999999使用@skill2",
+                gh_src_id
             )
         );
+        let _ = yt_src_id;
     }
 }

@@ -4,7 +4,8 @@ use async_trait::async_trait;
 
 use crate::db::agent::AgentConfig;
 use crate::error::AgentRunError;
-use super::prompt::{append_local_files, build_prompt};
+use super::prompt::{append_local_files, append_referenced_skills, build_prompt};
+use super::refs::resolve_skill_paths;
 use super::{AgentContext, AgentError, AgentExecutor, AgentOutcome};
 
 const DEFAULT_TIMEOUT_SECS: u64 = 300;
@@ -64,6 +65,44 @@ pub struct RpcExecutor {
     rpc: Arc<crate::agent_rpc::RpcManager>,
     prompt_suffix: Option<String>,
     default_model: Option<(String, String)>,
+    skills: Vec<String>,
+}
+
+/// 根据命中的 Skill 数量拼装发给 pi RPC 的完整 prompt：
+/// - 0 个 Skill：纯 prompt；
+/// - 1 个 Skill：在最前面拼 `/skill:<name>` 前置展开（兼容单 Skill 习惯）；
+/// - ≥ 2 个 Skill：不强行展开单个前置命令，改为追加 `<引用的 Skill>` 路径清单并保留正文顺序与分支。
+pub(crate) fn compose_rpc_message(
+    entity_texts: &[String],
+    instruction: &str,
+    prompt_suffix: Option<&str>,
+    explicit_skill_path: Option<&str>,
+    allowed_skills: &[String],
+    files: &[String],
+    first_turn: bool,
+) -> String {
+    let resolved_skills = resolve_skill_paths(explicit_skill_path, instruction, allowed_skills);
+    // 仅单 Skill 会通过 `/skill:<name>` 预先加载；多 Skill 改走 `<引用的 Skill>` 按需读取，避免「当前加载的 skill」措辞误导
+    let has_preloaded_skill = resolved_skills.len() == 1;
+    let base = build_prompt(
+        entity_texts,
+        instruction,
+        prompt_suffix,
+        has_preloaded_skill,
+        first_turn,
+    );
+    let with_skills = match resolved_skills.as_slice() {
+        [] => base,
+        [single] => format!("/skill:{} {}", skill_short_name(single), base),
+        many => {
+            let pairs: Vec<(String, String)> = many
+                .iter()
+                .map(|p| (skill_short_name(p), p.clone()))
+                .collect();
+            append_referenced_skills(&base, &pairs)
+        }
+    };
+    append_local_files(&with_skills, files)
 }
 
 impl RpcExecutor {
@@ -79,6 +118,7 @@ impl RpcExecutor {
             rpc,
             prompt_suffix: config.prompt_suffix.clone(),
             default_model,
+            skills: config.skills.clone(),
         }
     }
 
@@ -107,18 +147,16 @@ impl RpcExecutor {
             return LeasedOutcome::clean(Err(e.into()));
         }
 
-        let base = build_prompt(
+        let message = compose_rpc_message(
             ctx.entity_texts,
             ctx.instruction,
             self.prompt_suffix.as_deref(),
-            ctx.skill_path.is_some(),
+            ctx.skill_path,
+            &self.skills,
+            ctx.files,
             ctx.first_turn,
         );
-        let message = match ctx.skill_path {
-            Some(skill) => format!("/skill:{} {}", skill_short_name(skill), base),
-            None => base,
-        };
-        if let Err(e) = lease.prompt(&append_local_files(&message, ctx.files)).await {
+        if let Err(e) = lease.prompt(&message).await {
             // prompt 可能已送达 pi 而只是应答超时：agent 也许已经在跑，不能当干净进程归还
             return LeasedOutcome::dirty(Err(e.into()));
         }
@@ -466,5 +504,45 @@ rl.on('line', (line) => {
         assert_eq!(skill_short_name("skills/commit/"), "commit");
         assert_eq!(skill_short_name("/"), "");
         assert_eq!(skill_short_name("skills/release/notes"), "notes");
+    }
+
+    #[test]
+    fn compose_rpc_message_switches_between_single_and_multi_skill_modes() {
+        let allowed = vec![
+            "C:/skills/skill1/SKILL.md".to_string(),
+            "C:/skills/skill2/SKILL.md".to_string(),
+        ];
+
+        // 单 Skill：保持 /skill:<name> 前置展开
+        let single = compose_rpc_message(
+            &[],
+            "先执行 @skill1",
+            None,
+            Some("C:/skills/skill1/SKILL.md"),
+            &allowed,
+            &[],
+            true,
+        );
+        assert!(single.starts_with("/skill:skill1 "));
+        assert!(single.contains("先执行 @skill1"));
+        assert!(!single.contains("<引用的 Skill>"));
+
+        // 多 Skill：不强行前置单一 /skill:，附加 <引用的 Skill> 路径清单并完整保留指令顺序
+        let multi = compose_rpc_message(
+            &["- 监控源 #12: github | org/repo".to_string()],
+            "先执行@skill1，如果不成功，再尝试结合监控源 #12 使用@skill2",
+            None,
+            None,
+            &allowed,
+            &[],
+            true,
+        );
+        assert!(!multi.starts_with("/skill:"));
+        assert!(!multi.contains("当前加载的 skill"));
+        assert!(multi.contains("先执行@skill1，如果不成功，再尝试结合监控源 #12 使用@skill2"));
+        assert!(multi.contains("<引用的 Skill>"));
+        assert!(multi.contains("- @skill1: C:/skills/skill1/SKILL.md"));
+        assert!(multi.contains("- @skill2: C:/skills/skill2/SKILL.md"));
+        assert!(multi.find("<引用的 Skill>").unwrap() < multi.find("请开始执行。").unwrap());
     }
 }

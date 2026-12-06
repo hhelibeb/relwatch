@@ -422,62 +422,120 @@ describe('automation feature', () => {
       await ta.trigger('input')
     }
 
-    // 输入 @sum 触发 Skill 补全并用 Enter 选中
+    // 输入 @sum 触发 Skill 补全并用 Enter 选中（正文保留 @shortName 不断句）
     await typeInstruction('请按 @sum')
     expect(wrapper.find('.auto-mention-menu').exists()).toBe(true)
     expect(wrapper.findAll('.auto-mention-menu-item')).toHaveLength(1)
 
     await getTextarea().trigger('keydown', { key: 'Enter' })
     expect(wrapper.find('.auto-mention-menu').exists()).toBe(false)
-    expect(getTextareaVal()).toBe('请按 ')
+    expect(getTextareaVal()).toBe('请按 @summarize-release ')
     expect(wrapper.get('.auto-ref-chip-skill').text()).toContain('@summarize-release')
 
     // 输入 [[vue 触发监控源补全，测试 Esc 只关闭菜单不关闭弹窗，再重新输入并选中
-    await typeInstruction('请对照 [[vue')
+    await typeInstruction('先执行 @summarize-release，如果不成功，再尝试结合 [[vue')
     expect(wrapper.find('.auto-mention-menu').exists()).toBe(true)
 
     await getTextarea().trigger('keydown', { key: 'Escape' })
     expect(wrapper.find('.auto-mention-menu').exists()).toBe(false)
     expect(wrapper.emitted('close')).toBeUndefined()
 
-    await typeInstruction('请对照 [[vue')
+    await typeInstruction('先执行 @summarize-release，如果不成功，再尝试结合 [[vue')
     expect(wrapper.find('.auto-mention-menu').exists()).toBe(true)
     await getTextarea().trigger('keydown', { key: 'Enter' })
-    expect(getTextareaVal()).toBe('请对照 [[source:10]] ')
+    expect(getTextareaVal()).toBe('先执行 @summarize-release，如果不成功，再尝试结合 [[source:10]] ')
     expect(wrapper.findAll('.auto-ref-chip')).toHaveLength(2)
     expect(wrapper.text()).toContain('github | vuejs/core')
 
-    // 保存时携带 skill_path 与含 [[source:10]] 的指令
-    await wrapper.get('#auto-rule-name-input').setValue('测试规则')
-    await wrapper.get('.auto-modal-footer .btn-primary').trigger('click')
-    expect(wrapper.emitted('save')).toHaveLength(1)
-    expect(wrapper.emitted('save')![0][0]).toMatchObject({
-      name: '测试规则',
-      action_config: {
-        skill_path: 'C:/skills/summarize-release/SKILL.md',
-        instruction: '请对照 [[source:10]]',
-      },
-    })
-
-    // 点击移除按钮清理内联源引用与 Skill
-    await wrapper.findAll('.auto-ref-chip-remove')[1].trigger('click')
-    expect(getTextareaVal()).toBe('请对照 ')
-    await wrapper.findAll('.auto-ref-chip-remove')[0].trigger('click')
-    expect(wrapper.find('.auto-ref-chip-skill').exists()).toBe(false)
-
-    // 通过快捷按钮点选 Skill（不污染正文）与监控源（在光标处插入）
+    // 继续通过快捷按钮追加第二个 Skill：同时展示 2 个 Skill 徽章 + 1 个监控源徽章，保存时 skill_path 为 null 交由后端多 Skill 解析
     const triggerBtns = wrapper.findAll('.auto-mention-trigger-btn')
     expect(triggerBtns).toHaveLength(2)
     await triggerBtns[0].trigger('click')
     expect(wrapper.find('.auto-mention-menu').exists()).toBe(true)
     await wrapper.findAll('.auto-mention-menu-item')[1].trigger('mousedown')
-    expect(wrapper.get('.auto-ref-chip-skill').text()).toContain('@triage-bug')
-    expect(getTextareaVal()).toBe('请对照 ')
+    expect(wrapper.findAll('.auto-ref-chip-skill')).toHaveLength(2)
+    expect(getTextareaVal()).toContain('@triage-bug')
+
+    await wrapper.get('#auto-rule-name-input').setValue('多 Skill 规则')
+    await wrapper.get('.auto-modal-footer .btn-primary').trigger('click')
+    expect(wrapper.emitted('save')).toHaveLength(1)
+    expect(wrapper.emitted('save')![0][0]).toMatchObject({
+      name: '多 Skill 规则',
+      action_config: {
+        skill_path: null,
+        instruction: '先执行 @summarize-release，如果不成功，再尝试结合 [[source:10]] @triage-bug',
+      },
+    })
+
+    // 点击移除按钮只移除对应的 Skill 或监控源，不影响另一项
+    await wrapper.findAll('.auto-ref-chip-remove')[0].trigger('click')
+    expect(wrapper.findAll('.auto-ref-chip-skill')).toHaveLength(1)
+    expect(getTextareaVal()).not.toContain('@summarize-release')
+    expect(getTextareaVal()).toContain('@triage-bug')
+
+    // 单 Skill 保存时重新写入 skill_path
+    await wrapper.get('.auto-modal-footer .btn-primary').trigger('click')
+    expect(wrapper.emitted('save')![1][0]).toMatchObject({
+      action_config: {
+        skill_path: 'C:/skills/triage-bug/SKILL.md',
+      },
+    })
+
+    await wrapper.findAll('.auto-ref-chip-remove')[1].trigger('click')
+    expect(getTextareaVal()).not.toContain('[[source:10]]')
 
     await triggerBtns[1].trigger('click')
     expect(wrapper.find('.auto-mention-menu').exists()).toBe(true)
     await wrapper.findAll('.auto-mention-menu-item')[1].trigger('mousedown')
     expect(getTextareaVal()).toContain('[[source:11]]')
+
+    wrapper.unmount()
+  })
+
+  it('materializes legacy skill_path into instruction when adding a second inline skill', async () => {
+    const skills = ['C:/skills/skill-a/SKILL.md', 'C:/skills/skill-b/SKILL.md']
+    const legacyRule = sampleRule({
+      action_config: {
+        skill_path: skills[0],
+        instruction: '先分析变更内容',
+        model: null,
+        session_strategy: 'per_trigger',
+        notify_on_finish: true,
+        notify_only_on_failure: false,
+      },
+    })
+    const wrapper = mount(AutomationRuleEditorModal, {
+      props: {
+        rule: legacyRule,
+        sources: [],
+        skills,
+        defaultSettings: defaultAutomationSettings(),
+        agentEnabled: false,
+      },
+      global: { stubs: { teleport: true } },
+    })
+
+    // 初始展示老规则的 legacy skill 徽章
+    expect(wrapper.findAll('.auto-ref-chip-skill')).toHaveLength(1)
+    expect(wrapper.get('.auto-ref-chip-skill').text()).toContain('@skill-a')
+
+    // 通过正文追加第二个 Skill @skill-b：展示两个徽章
+    const ta = wrapper.get('#auto-rule-instruction-input')
+    const el = ta.element as HTMLTextAreaElement
+    el.value = '先分析变更内容，必要时调用 @skill-b'
+    el.setSelectionRange(el.value.length, el.value.length)
+    await ta.trigger('input')
+    expect(wrapper.findAll('.auto-ref-chip-skill')).toHaveLength(2)
+
+    // 保存时 skill_path 置 null，但老规则的 @skill-a 被材化进 instruction，不会静默丢失
+    await wrapper.get('.auto-modal-footer .btn-primary').trigger('click')
+    expect(wrapper.emitted('save')).toHaveLength(1)
+    expect(wrapper.emitted('save')![0][0]).toMatchObject({
+      action_config: {
+        skill_path: null,
+        instruction: '@skill-a 先分析变更内容，必要时调用 @skill-b',
+      },
+    })
 
     wrapper.unmount()
   })

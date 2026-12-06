@@ -3,6 +3,7 @@ import { mount } from '@vue/test-utils'
 import { defineComponent, nextTick, ref } from 'vue'
 import { t } from '../i18n'
 import { useAgentComposer } from '../components/agent/useAgentComposer'
+import { extractInlineSkills, prepareSubmissionRefs } from '../composables/usePromptMentions'
 import { open } from '@tauri-apps/plugin-dialog'
 import type { Source } from '../api/sources'
 import type { ReleaseInfo } from '../api/releases'
@@ -118,6 +119,15 @@ describe('useAgentComposer @/[[ 触发词解析', () => {
     api.handleInput()
     expect(api.showSkillMenu.value).toBe(false)
     expect(api.showEntityMenu.value).toBe(false)
+
+    // 邮箱或字母/数字后紧跟 @ 不应误弹 skill 菜单
+    setInput('user@com')
+    api.handleInput()
+    expect(api.showSkillMenu.value).toBe(false)
+
+    setInput('v1@')
+    api.handleInput()
+    expect(api.showSkillMenu.value).toBe(false)
   })
 
   it('filteredSkills：按短名或全路径模糊匹配', async () => {
@@ -188,11 +198,85 @@ describe('useAgentComposer 菜单选择与输入替换', () => {
     expect(api.showEntityMenu.value).toBe(false)
   })
 
-  it('clearSkill 清除已选 skill', () => {
-    const { api } = setup()
+  it('clearSkill 清除已选 skill（单/多 Skill 均生效）', () => {
+    const { api, textarea } = setup()
     api.pickSkill(SKILLS[0])
     api.clearSkill()
     expect(api.skillPath.value).toBeNull()
+    expect(api.activeSkills.value).toEqual([])
+
+    const el = textarea()
+    el.value = '先 @commit 再 @release'
+    api.instruction.value = el.value
+    expect(api.activeSkills.value).toEqual([SKILLS[0], SKILLS[1]])
+    api.clearSkill()
+    expect(api.activeSkills.value).toEqual([])
+    expect(api.instruction.value).toBe('先 再 ')
+  })
+
+  it('多 Skill：activeSkills / removeSkill / 手删正文同步清 skillPath / 光标贴字符补空格', async () => {
+    const { api, textarea } = setup()
+    const el = textarea()
+
+    // 光标停在字母/数字后直接插入 Skill 时自动补前导空格，保证边界有效
+    el.value = 'v1'
+    el.setSelectionRange(2, 2)
+    api.pickSkill(SKILLS[0])
+    expect(api.instruction.value).toBe('v1 @commit ')
+    expect(api.skillPath.value).toBe(SKILLS[0])
+    expect(api.activeSkills.value).toEqual([SKILLS[0]])
+
+    // 手动从正文删掉 @commit：skillPath 随之清空，不残留幽灵徽章
+    api.instruction.value = 'v1'
+    await nextTick()
+    expect(api.skillPath.value).toBeNull()
+    expect(api.activeSkills.value).toEqual([])
+
+    // 选两个 Skill 后再移除其中一个：剩余 1 个时同步回到单 Skill
+    el.value = ''
+    el.setSelectionRange(0, 0)
+    api.pickSkill(SKILLS[0])
+    el.setSelectionRange(el.value.length, el.value.length)
+    api.pickSkill(SKILLS[1])
+    expect(api.skillPath.value).toBeNull()
+    expect(api.activeSkills.value).toEqual([SKILLS[0], SKILLS[1]])
+
+    api.removeSkill(SKILLS[0])
+    expect(api.activeSkills.value).toEqual([SKILLS[1]])
+    expect(api.instruction.value).not.toContain('@commit')
+    expect(api.instruction.value).toContain('@release')
+
+    api.removeSkill(SKILLS[1])
+    expect(api.activeSkills.value).toEqual([])
+    expect(api.skillPath.value).toBeNull()
+  })
+
+  it('extractInlineSkills / prepareSubmissionRefs：邮箱排除、长短名优先、紧邻实体补空格与显式 Skill 材化', () => {
+    const catalog = [
+      'C:/skills/skill1/SKILL.md',
+      'C:/skills/skill1-pro/SKILL.md',
+      'C:/skills/skill2/SKILL.md',
+    ]
+    expect(
+      extractInlineSkills('联系 user@skill1.com，用 @skill1-pro 和 @skill1', catalog),
+    ).toEqual(['C:/skills/skill1-pro/SKILL.md', 'C:/skills/skill1/SKILL.md'])
+
+    // [[source:1]]@skill1 紧邻：渲染后补空格，确保后端二次提取仍命中两个 Skill
+    const adjacent = prepareSubmissionRefs('结合[[source:1]]@skill1处理，失败再@skill2', catalog)
+    expect(adjacent.entities).toEqual([{ kind: 'source', id: 1 }])
+    expect(adjacent.cleaned).toBe('结合监控源 #1 @skill1处理，失败再@skill2')
+    expect(adjacent.skills).toEqual(['C:/skills/skill1/SKILL.md', 'C:/skills/skill2/SKILL.md'])
+    expect(adjacent.skillPath).toBeNull()
+    expect(extractInlineSkills(adjacent.cleaned, catalog)).toEqual(adjacent.skills)
+
+    // 重试单 Skill 历史记录（正文不含 @skill1）后追加 @skill2：材化 @skill1 防止丢失
+    const retryPlus = prepareSubmissionRefs('总结并补充 @skill2', catalog, 'C:/skills/skill1/SKILL.md')
+    expect(retryPlus.skillPath).toBeNull()
+    expect(retryPlus.cleaned).toBe('@skill1 总结并补充 @skill2')
+    expect(extractInlineSkills(retryPlus.cleaned, catalog)).toEqual([
+      'C:/skills/skill1/SKILL.md',
+      'C:/skills/skill2/SKILL.md',
+    ])
   })
 
   it('实体可读名：source/release 展示频道 · 标题，chip 展示 类型 | 可读名', () => {

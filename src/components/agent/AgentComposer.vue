@@ -11,7 +11,7 @@ const {
   entities,
   files,
   instruction,
-  skillPath,
+  activeSkills,
   flashKey,
   attachAnnouncement,
   skills,
@@ -74,9 +74,14 @@ useOverlayEscape({
           <AppIcon name="close-icon" :size="10" />
         </button>
       </span>
-      <span v-if="skillPath" class="agent-ws-skill-badge" :title="skillPath">
-        @{{ skillShortName(skillPath) }}
-        <button class="agent-ws-chip-remove" :title="t('agent.clear_skill')" @click="agent.clearSkill()">
+      <span
+        v-for="sp in activeSkills"
+        :key="sp"
+        class="agent-ws-skill-badge"
+        :title="sp"
+      >
+        @{{ skillShortName(sp) }}
+        <button class="agent-ws-chip-remove" :title="t('agent.clear_skill')" @click="agent.removeSkill(sp)">
           <AppIcon name="close-icon" :size="10" />
         </button>
       </span>

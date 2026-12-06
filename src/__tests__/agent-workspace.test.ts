@@ -355,6 +355,34 @@ describe('AgentWorkspace 冒烟', () => {
     wrapper.unmount()
   })
 
+  it('工作区支持多 Skill 与监控源句中编排：展示多个徽章并保留完整指令提交', async () => {
+    const SKILL1 = 'C:\\skills\\skill1\\SKILL.md'
+    const SKILL2 = 'C:\\skills\\skill2\\SKILL.md'
+    vi.mocked(getAgentConfig).mockResolvedValue(agentConfig([SKILL1, SKILL2]))
+    vi.mocked(runAgentJob).mockClear()
+    const wrapper = mount(AgentWorkspace)
+    await flushPromises()
+    const ta = wrapper.find('.agent-ws-textarea')
+
+    await ta.setValue('先执行@skill1，如果不成功，再尝试结合[[source:1]]使用@skill2。')
+    await flushPromises()
+
+    const badges = wrapper.findAll('.agent-ws-input .agent-ws-skill-badge')
+    expect(badges.map((b) => b.text())).toEqual(['@skill1', '@skill2'])
+
+    await ta.trigger('keydown', { key: 'Enter' })
+    await flushPromises()
+    expect(vi.mocked(runAgentJob)).toHaveBeenCalledTimes(1)
+    expect(vi.mocked(runAgentJob)).toHaveBeenCalledWith(
+      expect.objectContaining({
+        skillPath: null,
+        entities: [{ kind: 'source', id: 1 }],
+        instruction: '先执行@skill1，如果不成功，再尝试结合监控源 #1使用@skill2。',
+      }),
+    )
+    wrapper.unmount()
+  })
+
   it('提交成功后输入区的引用 chip 与 skill 徽章一并清空（不带进下一轮）', async () => {
     const SKILL = 'E:\\project\\relwatch\\.pi\\skills\\commit\\SKILL.md'
     vi.mocked(getAgentConfig).mockResolvedValue(agentConfig([SKILL]))
