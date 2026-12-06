@@ -304,16 +304,12 @@ onUnmounted(() => {
       <div class="app">
         <header class="app-header">
           <div class="header-bar">
-            <div class="header-left">
-              <h1>{{ t('app.title') }}</h1>
-              <span class="header-brand-divider" aria-hidden="true"></span>
-              <nav class="tabs">
-                <button :class="{ active: activeTab === 'sources' }" :title="t('tab.sources') + ' (Ctrl+1)'" @click="activeTab = 'sources'"><svg class="tab-icon"><use href="/icons.svg#sources-icon" /></svg>{{ t('tab.sources') }}</button>
-                <button :class="{ active: activeTab === 'releases' }" :title="t('tab.releases') + ' (Ctrl+2)'" @click="activeTab = 'releases'"><svg class="tab-icon"><use href="/icons.svg#release-icon" /></svg>{{ t('tab.releases') }}</button>
-                <button :class="{ active: activeTab === 'logs' }" :title="t('tab.logs') + ' (Ctrl+3)'" @click="activeTab = 'logs'"><svg class="tab-icon"><use href="/icons.svg#log-icon" /></svg>{{ t('tab.logs') }}</button>
-                <button :class="{ active: activeTab === 'settings' }" :title="t('tab.settings') + ' (Ctrl+4)'" @click="activeTab = 'settings'"><svg class="tab-icon"><use href="/icons.svg#settings-icon" /></svg>{{ t('tab.settings') }}</button>
-              </nav>
-            </div>
+            <nav class="tabs">
+              <button :class="{ active: activeTab === 'sources' }" :title="t('tab.sources') + ' (Ctrl+1)'" @click="activeTab = 'sources'"><svg class="tab-icon"><use href="/icons.svg#sources-icon" /></svg>{{ t('tab.sources') }}</button>
+              <button :class="{ active: activeTab === 'releases' }" :title="t('tab.releases') + ' (Ctrl+2)'" @click="activeTab = 'releases'"><svg class="tab-icon"><use href="/icons.svg#release-icon" /></svg>{{ t('tab.releases') }}</button>
+              <button :class="{ active: activeTab === 'logs' }" :title="t('tab.logs') + ' (Ctrl+3)'" @click="activeTab = 'logs'"><svg class="tab-icon"><use href="/icons.svg#log-icon" /></svg>{{ t('tab.logs') }}</button>
+              <button :class="{ active: activeTab === 'settings' }" :title="t('tab.settings') + ' (Ctrl+4)'" @click="activeTab = 'settings'"><svg class="tab-icon"><use href="/icons.svg#settings-icon" /></svg>{{ t('tab.settings') }}</button>
+            </nav>
             <div class="header-top-actions">
               <span
                 v-if="countdown"
