@@ -82,7 +82,7 @@ pub async fn dispatch_run(ctx: &AgentDispatchCtx, run_id: i64) {
         (None, Some(r)) => {
             log::error!("agent config load failed for run {}", r.id);
             clear_cancel_marker(ctx, run_id);
-            mark_run_failed(&ctx.db_pool, run_id, "err.agent.config_load").await;
+            fail_run(ctx, &r, "err.agent.config_load").await;
             return;
         }
         _ => {
@@ -93,7 +93,7 @@ pub async fn dispatch_run(ctx: &AgentDispatchCtx, run_id: i64) {
     if !config.enabled {
         log::warn!("agent run {} aborted: agent disabled", run_id);
         clear_cancel_marker(ctx, run_id);
-        mark_run_failed(&ctx.db_pool, run_id, "err.agent.disabled").await;
+        fail_run(ctx, &run, "err.agent.disabled").await;
         return;
     }
 
@@ -121,7 +121,7 @@ pub async fn dispatch_run(ctx: &AgentDispatchCtx, run_id: i64) {
             Err(e) => {
                 log::error!("agent executor_for {}: {}", config.agent_type, e);
                 clear_cancel_marker(ctx, run_id);
-                mark_run_failed(&ctx.db_pool, run_id, &e).await;
+                fail_run(ctx, &run, &e).await;
                 return;
             }
         },
@@ -132,7 +132,7 @@ pub async fn dispatch_run(ctx: &AgentDispatchCtx, run_id: i64) {
         Err(e) => {
             log::error!("agent gate closed: {}", e);
             clear_cancel_marker(ctx, run_id);
-            mark_run_failed(&ctx.db_pool, run_id, "err.agent.semaphore_closed").await;
+            fail_run(ctx, &run, "err.agent.semaphore_closed").await;
             return;
         }
     };
@@ -261,19 +261,22 @@ async fn emit_run_finished(
     }
 }
 
-async fn mark_run_failed(
-    db_pool: &r2d2::Pool<crate::db::SqliteConnectionManager>,
-    run_id: i64,
-    error: &str,
-) {
-    let pool = db_pool.clone();
-    let error = error.to_string();
+/// 早退路径的统一收尾：落终态 **且** 发终态事件。
+///
+/// 两者缺一不可：只落库不发事件时前端拿不到终态（流式气泡不清理、运行记录要等下一次
+/// 兜底轮询才刷新）。`dispatch_run` 的 4 条早退分支（配置加载失败 / Agent 未启用 /
+/// executor 构建失败 / 闸门关闭）都走这里，新增早退分支时勿绕开。
+async fn fail_run(ctx: &AgentDispatchCtx, run: &AgentRun, error: &str) {
+    let run_id = run.id;
+    let pool = ctx.db_pool.clone();
+    let err = error.to_string();
     let _ = tokio::task::spawn_blocking(move || {
         if let Ok(conn) = pool.get() {
-            let _ = agent::finish_run(&conn, run_id, STATUS_FAILED, None, None, None, Some(&error));
+            let _ = agent::finish_run(&conn, run_id, STATUS_FAILED, None, None, None, Some(&err));
         }
     })
     .await;
+    emit_run_finished(ctx, run, STATUS_FAILED, Some(error.to_string())).await;
 }
 
 async fn mark_run_cancelled(

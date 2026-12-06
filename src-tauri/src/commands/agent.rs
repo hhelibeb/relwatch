@@ -434,6 +434,23 @@ mod tests {
         assert_eq!(msgs[1].run_id, Some(3));
     }
 
+    /// 一条对不上的消息不得吞掉其后消息的 run 归属：修复前游标无条件推进，首个不匹配
+    /// 之后整个会话的 run 全部丢失（返回 None）。
+    #[test]
+    fn align_run_ids_unmatched_message_keeps_cursor_for_later_messages() {
+        let mut msgs = vec![
+            user_message("2025-01-01T00:00:00.000Z"),
+            user_message("2025-01-01T00:05:00.000Z"),
+        ];
+        let runs = vec![
+            run_summary(1, Some("2025-01-01T00:02:00.000Z")),
+            run_summary(2, Some("2025-01-01T00:05:00.000Z")),
+        ];
+        align_run_ids(&mut msgs, &runs);
+        assert_eq!(msgs[0].run_id, None, "早于首个 run 的消息没有对应 run");
+        assert_eq!(msgs[1].run_id, Some(2), "后续消息仍应匹配到自己的 run");
+    }
+
     #[test]
     fn align_run_ids_leftover_messages_stay_none() {
         let mut msgs = vec![

@@ -825,13 +825,25 @@ pub fn align_run_ids(
         let msg_ms = rfc3339_to_millis(&m.timestamp).unwrap_or(0);
         while run_idx < runs.len() {
             let r = &runs[run_idx];
-            let start_ms = r.started_at.as_deref().and_then(rfc3339_to_millis);
-            let adjacent = start_ms.is_some_and(|s| (msg_ms - s).unsigned_abs() < 60_000);
-            run_idx += 1;
-            if adjacent {
+            let Some(start_ms) = r.started_at.as_deref().and_then(rfc3339_to_millis) else {
+                // 从未启动的 run（排队后取消）没有可对齐的时间点，跳过
+                run_idx += 1;
+                continue;
+            };
+            if (msg_ms - start_ms).unsigned_abs() < 60_000 {
                 m.run_id = Some(r.id);
+                run_idx += 1;
                 break;
             }
+            if start_ms + 60_000 < msg_ms {
+                // 这个 run 明显早于当前消息：它若对应某条消息，那条消息已在前面被处理过
+                run_idx += 1;
+                continue;
+            }
+            // run 晚于当前消息且超出窗口：当前消息没有对应 run，游标必须留着给后面的消息。
+            // 若在这里继续推进，一条对不上的消息就会把其后所有消息的 run 归属一起吃掉
+            // （会话里最早的 run 与消息时间不吻合时尤其明显）。
+            break;
         }
     }
 }

@@ -135,7 +135,12 @@ pub struct RpcManager {
     pool: Arc<Mutex<PoolState>>,
     pool_notify: Arc<Notify>,
     spawned_models: std::sync::Mutex<Option<Vec<String>>>,
-    pending_restart: AtomicBool,
+    /// 「已请求重启」的代际计数：每次配置变更 +1。
+    restart_requested: AtomicU64,
+    /// 已执行到的代际。用两个计数器而非一个布尔标记：重启的收尾要 await 进程 kill，
+    /// 期间可能又发生一次配置变更；布尔标记只能表达「还要不要重启」，收尾时无条件清零
+    /// 会把这次新请求一起吞掉（旧配置进程随后继续服务）。
+    restart_applied: AtomicU64,
     #[cfg(test)]
     spawn_override: Option<SpawnCommandFactory>,
 }
@@ -151,7 +156,8 @@ impl RpcManager {
             pool: Arc::new(Mutex::new(PoolState::default())),
             pool_notify: Arc::new(Notify::new()),
             spawned_models: std::sync::Mutex::new(None),
-            pending_restart: AtomicBool::new(false),
+            restart_requested: AtomicU64::new(0),
+            restart_applied: AtomicU64::new(0),
             #[cfg(test)]
             spawn_override: None,
         }
@@ -286,7 +292,7 @@ impl RpcManager {
     }
 
     pub async fn request_restart(&self) {
-        self.pending_restart.store(true, Ordering::SeqCst);
+        self.restart_requested.fetch_add(1, Ordering::SeqCst);
         self.restart_idle_if_pending().await;
     }
 
@@ -294,8 +300,14 @@ impl RpcManager {
         self.restart_idle_if_pending().await;
     }
 
+    /// 空闲时执行延迟重启。
+    ///
+    /// 只把「取走进程那一刻之前」观察到的代际记为已执行：`kill()` 的 await 期间若又
+    /// 发生一次配置变更，那次请求必须继续挂着（新进程可能正是用旧配置起来的），
+    /// 等下一次 run 收尾再来执行。
     async fn restart_idle_if_pending(&self) {
-        if !self.pending_restart.load(Ordering::SeqCst) {
+        let requested = self.restart_requested.load(Ordering::SeqCst);
+        if requested <= self.restart_applied.load(Ordering::SeqCst) {
             return;
         }
         let Some(procs) = self.take_all_if_idle().await else {
@@ -305,7 +317,7 @@ impl RpcManager {
         for p in procs {
             p.kill().await;
         }
-        self.pending_restart.store(false, Ordering::SeqCst);
+        self.restart_applied.store(requested, Ordering::SeqCst);
         log::info!("agent deferred pool restart executed");
     }
 
@@ -361,8 +373,7 @@ impl RpcManager {
         };
         if changed {
             log::info!("agent scoped-models changed, requesting RPC pool restart");
-            self.pending_restart.store(true, Ordering::SeqCst);
-            self.restart_idle_if_pending().await;
+            self.request_restart().await;
         }
     }
 
@@ -591,10 +602,11 @@ impl RpcManager {
     }
 
     pub fn restart_pending(&self) -> bool {
-        self.pending_restart.load(Ordering::SeqCst)
+        self.restart_requested.load(Ordering::SeqCst) > self.restart_applied.load(Ordering::SeqCst)
     }
 
     pub async fn restart_now(&self) -> bool {
+        let requested = self.restart_requested.load(Ordering::SeqCst);
         let Some(procs) = self.take_all_if_idle().await else {
             log::info!("agent manual restart skipped: a run is in progress");
             return false;
@@ -602,7 +614,7 @@ impl RpcManager {
         for p in procs {
             p.kill().await;
         }
-        self.pending_restart.store(false, Ordering::SeqCst);
+        self.restart_applied.store(requested, Ordering::SeqCst);
         true
     }
 }
@@ -740,6 +752,35 @@ rl.on('line', (line) => {
         assert!(!rpc.restart_pending());
         rpc.restart_if_pending().await;
         assert!(!rpc.restart_pending());
+    }
+
+    /// 延迟重启不得被收尾吞掉：kill 的 await 期间又发生一次配置变更时，新一代请求必须
+    /// 继续挂着。修复前用布尔标记且收尾无条件清零，会把这次新请求一起抹掉，旧配置进程
+    /// 随后继续服务直到下次重启触发。
+    #[tokio::test]
+    async fn restart_requested_during_deferred_kill_is_not_lost() {
+        if !node_available() {
+            return;
+        }
+        let rpc = Arc::new(RpcManager::with_test_spawn(
+            Arc::new(StaticConfigProvider(default_test_config())),
+            |_| fake_rpc_command(FAKE_RPC_SCRIPT),
+        ));
+
+        let lease = rpc.acquire(7).await.expect("acquire permanent");
+        rpc.request_restart().await;
+        assert!(rpc.restart_pending(), "有 run 在跑时应延迟重启");
+
+        // 收尾交错：取走进程时已采到第 1 代，kill 期间又来第 2 代请求
+        rpc.restart_applied.store(1, Ordering::SeqCst);
+        rpc.restart_requested.store(2, Ordering::SeqCst);
+        assert!(rpc.restart_pending(), "第 2 代请求不得被第 1 代的收尾清掉");
+
+        lease.release().await;
+        rpc.restart_if_pending().await;
+        assert!(!rpc.restart_pending(), "空闲后的那一轮应把所有代际消费完");
+        assert_eq!(rpc.process_count().await, 0, "延迟重启应销毁旧配置进程");
+        rpc.shutdown().await;
     }
 
     #[tokio::test]
