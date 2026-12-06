@@ -21,6 +21,7 @@ import {
   type AutomationRule,
 } from '../api/automation'
 import { listAgentSessions, type AgentQueueItem } from '../api/agent'
+import type { Source } from '../api/sources'
 
 vi.mock('../api/automation', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../api/automation')>()
@@ -50,6 +51,28 @@ vi.mock('../api/agent', async (importOriginal) => {
     getAgentAvailableModels: vi.fn().mockResolvedValue({ models: [], current: null }),
   }
 })
+
+function sampleSource(overrides: Partial<Source> = {}): Source {
+  return {
+    id: 10,
+    source_type: 'github',
+    owner: 'vuejs',
+    repo: 'core',
+    poll_interval_minutes: 60,
+    enabled: true,
+    last_checked_at: null,
+    last_check_status: 'ok',
+    last_check_message: null,
+    consecutive_failures: 0,
+    last_new_count: 0,
+    muted: false,
+    created_at: '2026-12-06T00:00:00Z',
+    updated_at: '2026-12-06T00:00:00Z',
+    description: null,
+    config: null,
+    ...overrides,
+  }
+}
 
 function sampleRule(overrides: Partial<AutomationRule> = {}): AutomationRule {
   return {
@@ -329,5 +352,133 @@ describe('automation feature', () => {
     await agent.focusSessionByKey('auto-real')
     expect(openSpy).toHaveBeenCalledOnce()
     expect(agent.activeKey).toBe('auto-real')
+  })
+
+  it('auto-fills empty rule name from selected source and preserves manual edits', async () => {
+    const sources = [
+      sampleSource({ id: 10, owner: 'vuejs', repo: 'core' }),
+      sampleSource({ id: 11, owner: 'vitejs', repo: 'vite' }),
+    ]
+    const wrapper = mount(AutomationRuleEditorModal, {
+      props: {
+        rule: null,
+        sources,
+        skills: [],
+        defaultSettings: defaultAutomationSettings(),
+        agentEnabled: false,
+      },
+      global: { stubs: { teleport: true } },
+    })
+
+    const getNameValue = () => (wrapper.get('#auto-rule-name-input').element as HTMLInputElement).value
+    expect(getNameValue()).toBe('')
+
+    // 切到「指定监控源」并勾选第一个源：自动预填名称
+    await wrapper.findAll('.auto-seg-btn')[2].trigger('click')
+    await wrapper.findAll('.auto-source-opt input[type="checkbox"]')[0].trigger('change')
+    expect(getNameValue()).toBe('vuejs/core')
+
+    // 未手动修改前取消勾选：恢复为空
+    await wrapper.findAll('.auto-source-opt input[type="checkbox"]')[0].trigger('change')
+    expect(getNameValue()).toBe('')
+
+    // 重新勾选第一个源并在后面追加文字，再勾选/取消其他源不会覆盖用户输入
+    await wrapper.findAll('.auto-source-opt input[type="checkbox"]')[0].trigger('change')
+    expect(getNameValue()).toBe('vuejs/core')
+    await wrapper.get('#auto-rule-name-input').setValue('vuejs/core 自动分析')
+    await wrapper.findAll('.auto-source-opt input[type="checkbox"]')[1].trigger('change')
+    expect(getNameValue()).toBe('vuejs/core 自动分析')
+    await wrapper.findAll('.auto-source-opt input[type="checkbox"]')[0].trigger('change')
+    expect(getNameValue()).toBe('vuejs/core 自动分析')
+
+    wrapper.unmount()
+  })
+
+  it('supports @ skill and [[ source mention menus in prompt instruction', async () => {
+    const sources = [
+      sampleSource({ id: 10, owner: 'vuejs', repo: 'core' }),
+      sampleSource({ id: 11, source_type: 'youtube', owner: 'UC123', repo: '', description: 'Tech Channel' }),
+    ]
+    const skills = ['C:/skills/summarize-release/SKILL.md', 'C:/skills/triage-bug/SKILL.md']
+
+    const wrapper = mount(AutomationRuleEditorModal, {
+      props: {
+        rule: null,
+        sources,
+        skills,
+        defaultSettings: defaultAutomationSettings(),
+        agentEnabled: false,
+      },
+      global: { stubs: { teleport: true } },
+    })
+
+    const getTextarea = () => wrapper.get('#auto-rule-instruction-input')
+    const getTextareaVal = () => (getTextarea().element as HTMLTextAreaElement).value
+    const typeInstruction = async (val: string) => {
+      const ta = getTextarea()
+      const el = ta.element as HTMLTextAreaElement
+      el.value = val
+      el.setSelectionRange(val.length, val.length)
+      await ta.trigger('input')
+    }
+
+    // 输入 @sum 触发 Skill 补全并用 Enter 选中
+    await typeInstruction('请按 @sum')
+    expect(wrapper.find('.auto-mention-menu').exists()).toBe(true)
+    expect(wrapper.findAll('.auto-mention-menu-item')).toHaveLength(1)
+
+    await getTextarea().trigger('keydown', { key: 'Enter' })
+    expect(wrapper.find('.auto-mention-menu').exists()).toBe(false)
+    expect(getTextareaVal()).toBe('请按 ')
+    expect(wrapper.get('.auto-ref-chip-skill').text()).toContain('@summarize-release')
+
+    // 输入 [[vue 触发监控源补全，测试 Esc 只关闭菜单不关闭弹窗，再重新输入并选中
+    await typeInstruction('请对照 [[vue')
+    expect(wrapper.find('.auto-mention-menu').exists()).toBe(true)
+
+    await getTextarea().trigger('keydown', { key: 'Escape' })
+    expect(wrapper.find('.auto-mention-menu').exists()).toBe(false)
+    expect(wrapper.emitted('close')).toBeUndefined()
+
+    await typeInstruction('请对照 [[vue')
+    expect(wrapper.find('.auto-mention-menu').exists()).toBe(true)
+    await getTextarea().trigger('keydown', { key: 'Enter' })
+    expect(getTextareaVal()).toBe('请对照 [[source:10]] ')
+    expect(wrapper.findAll('.auto-ref-chip')).toHaveLength(2)
+    expect(wrapper.text()).toContain('github | vuejs/core')
+
+    // 保存时携带 skill_path 与含 [[source:10]] 的指令
+    await wrapper.get('#auto-rule-name-input').setValue('测试规则')
+    await wrapper.get('.auto-modal-footer .btn-primary').trigger('click')
+    expect(wrapper.emitted('save')).toHaveLength(1)
+    expect(wrapper.emitted('save')![0][0]).toMatchObject({
+      name: '测试规则',
+      action_config: {
+        skill_path: 'C:/skills/summarize-release/SKILL.md',
+        instruction: '请对照 [[source:10]]',
+      },
+    })
+
+    // 点击移除按钮清理内联源引用与 Skill
+    await wrapper.findAll('.auto-ref-chip-remove')[1].trigger('click')
+    expect(getTextareaVal()).toBe('请对照 ')
+    await wrapper.findAll('.auto-ref-chip-remove')[0].trigger('click')
+    expect(wrapper.find('.auto-ref-chip-skill').exists()).toBe(false)
+
+    // 通过快捷按钮点选 Skill（不污染正文）与监控源（在光标处插入）
+    const triggerBtns = wrapper.findAll('.auto-mention-trigger-btn')
+    expect(triggerBtns).toHaveLength(2)
+    await triggerBtns[0].trigger('click')
+    expect(wrapper.find('.auto-mention-menu').exists()).toBe(true)
+    await wrapper.findAll('.auto-mention-menu-item')[1].trigger('mousedown')
+    expect(wrapper.get('.auto-ref-chip-skill').text()).toContain('@triage-bug')
+    expect(getTextareaVal()).toBe('请对照 ')
+
+    await triggerBtns[1].trigger('click')
+    expect(wrapper.find('.auto-mention-menu').exists()).toBe(true)
+    await wrapper.findAll('.auto-mention-menu-item')[1].trigger('mousedown')
+    expect(getTextareaVal()).toContain('[[source:11]]')
+
+    wrapper.unmount()
   })
 })

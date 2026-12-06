@@ -25,6 +25,7 @@ import { sourceDisplayName, type Source } from '../../api/sources'
 import { t } from '../../i18n'
 import { formatDate, skillShortName } from '../../utils'
 import { extractErrorMessage } from '../../services/feedback'
+import { useOverlayEscape } from '../../composables/useOverlayEscape'
 
 const props = defineProps<{
   rule: AutomationRule | null
@@ -47,6 +48,9 @@ const SOURCE_TYPE_OPTIONS = [
 ] as const
 
 const VERSION_BUMP_OPTIONS = ['major', 'minor', 'patch'] as const
+const SKILL_TRIGGER = /@([\w\-.\\/]*)$/
+const SOURCE_TRIGGER = /\[\[([^\]]*)$/
+const INLINE_SOURCE_RE = /\[\[source:(\d+)\]\]/g
 
 type ScopeMode = 'all' | 'types' | 'sources'
 
@@ -58,6 +62,7 @@ function initialScopeMode(): ScopeMode {
 }
 
 const name = ref(props.rule?.name ?? '')
+const autoFilledName = ref<string | null>(null)
 const enabled = ref(props.rule?.enabled ?? true)
 const scopeMode = ref<ScopeMode>(initialScopeMode())
 const selectedTypes = ref<string[]>([...(props.rule?.conditions.source_types ?? [])])
@@ -74,6 +79,14 @@ const preservedHfPipelineTags = [...(props.rule?.conditions.hf_pipeline_tags ?? 
 
 const skillPath = ref<string>(props.rule?.action_config.skill_path ?? '')
 const instruction = ref(props.rule?.action_config.instruction ?? '')
+const instructionTextareaRef = ref<HTMLTextAreaElement | null>(null)
+const showSkillMenu = ref(false)
+const skillQuery = ref('')
+const skillMenuIndex = ref(0)
+const showSourceMenu = ref(false)
+const sourceQuery = ref('')
+const sourceMenuIndex = ref(0)
+const activeTriggerRange = ref<{ start: number; end: number } | null>(null)
 const selectedModelKey = ref<string>(
   props.rule?.action_config.model
     ? `${props.rule.action_config.model.provider}\u0000${props.rule.action_config.model.model_id}`
@@ -140,6 +153,8 @@ const showImportanceFilter = computed(
   () => effectiveSourceTypes.value.has('github') || effectiveSourceTypes.value.has('huggingface'),
 )
 
+const sourceById = computed(() => new Map(props.sources.map((s) => [s.id, s])))
+
 const filteredSources = computed(() => {
   const q = sourceSearch.value.trim().toLowerCase()
   if (!q) return props.sources
@@ -147,6 +162,220 @@ const filteredSources = computed(() => {
     const label = sourceDisplayName(s).toLowerCase()
     return label.includes(q) || s.source_type.toLowerCase().includes(q)
   })
+})
+
+const mentionSkills = computed(() => {
+  const q = skillQuery.value.toLowerCase()
+  return props.skills.filter(
+    (s) => skillShortName(s).toLowerCase().includes(q) || s.toLowerCase().includes(q),
+  )
+})
+
+const mentionSources = computed(() => {
+  const raw = sourceQuery.value.toLowerCase()
+  const q = raw.startsWith('s:') ? raw.slice(2) : raw
+  return props.sources.filter((s) =>
+    `${sourceDisplayName(s)} ${s.owner}/${s.repo} ${s.source_type} ${s.description ?? ''}`
+      .toLowerCase()
+      .includes(q),
+  )
+})
+
+const inlineSourceRefs = computed<number[]>(() => {
+  const seen = new Set<number>()
+  const ids: number[] = []
+  for (const match of instruction.value.matchAll(INLINE_SOURCE_RE)) {
+    const id = Number(match[1])
+    if (!Number.isFinite(id) || seen.has(id)) continue
+    seen.add(id)
+    ids.push(id)
+  }
+  return ids
+})
+
+function inlineSourceLabel(id: number): string {
+  const src = sourceById.value.get(id)
+  return src ? `${src.source_type} | ${sourceDisplayName(src)}` : t('agent.entity_name_unavailable', String(id))
+}
+
+function removeInlineSourceRef(id: number) {
+  const pattern = new RegExp(`\\[\\[source:${id}\\]\\][ \\t]?`, 'g')
+  instruction.value = instruction.value.replace(pattern, '')
+}
+
+function closeMentionMenus() {
+  showSkillMenu.value = false
+  showSourceMenu.value = false
+  activeTriggerRange.value = null
+}
+
+function handleModalPointerDown(e: PointerEvent) {
+  const target = e.target as EventTarget | null
+  if (!(target instanceof Element)) return
+  if (
+    target.closest('.auto-mention-menu') ||
+    target.closest('.auto-textarea') ||
+    target.closest('.auto-mention-trigger-btn')
+  ) {
+    return
+  }
+  closeMentionMenus()
+}
+
+function toggleSkillMenuFromBtn() {
+  if (showSkillMenu.value) {
+    closeMentionMenus()
+    return
+  }
+  skillQuery.value = ''
+  skillMenuIndex.value = 0
+  activeTriggerRange.value = null
+  showSkillMenu.value = true
+  showSourceMenu.value = false
+  instructionTextareaRef.value?.focus()
+}
+
+function toggleSourceMenuFromBtn() {
+  if (showSourceMenu.value) {
+    closeMentionMenus()
+    return
+  }
+  sourceQuery.value = ''
+  sourceMenuIndex.value = 0
+  activeTriggerRange.value = null
+  showSourceMenu.value = true
+  showSkillMenu.value = false
+  instructionTextareaRef.value?.focus()
+}
+
+function handleInstructionInput() {
+  const el = instructionTextareaRef.value
+  if (!el) return
+  const cursor = el.selectionStart ?? el.value.length
+  const before = el.value.slice(0, cursor)
+  const skillMatch = before.match(SKILL_TRIGGER)
+  const sourceMatch = before.match(SOURCE_TRIGGER)
+  if (skillMatch && !sourceMatch) {
+    skillQuery.value = skillMatch[1]
+    skillMenuIndex.value = 0
+    activeTriggerRange.value = { start: cursor - skillMatch[1].length - 1, end: cursor }
+    showSkillMenu.value = true
+    showSourceMenu.value = false
+  } else if (sourceMatch) {
+    sourceQuery.value = sourceMatch[1]
+    sourceMenuIndex.value = 0
+    activeTriggerRange.value = { start: cursor - sourceMatch[1].length - 2, end: cursor }
+    showSourceMenu.value = true
+    showSkillMenu.value = false
+  } else {
+    closeMentionMenus()
+  }
+}
+
+function replaceInstructionTrigger(replacement: string) {
+  const el = instructionTextareaRef.value
+  if (!el) return
+  const current = el.value
+  const cursor = el.selectionStart ?? current.length
+  const before = current.slice(0, cursor)
+  const skillMatch = before.match(SKILL_TRIGGER)
+  const sourceMatch = before.match(SOURCE_TRIGGER)
+  let start: number
+  let end: number
+  if (skillMatch && !sourceMatch) {
+    start = before.length - skillMatch[1].length - 1
+    end = cursor
+  } else if (sourceMatch) {
+    start = before.length - sourceMatch[1].length - 2
+    end = cursor
+  } else if (activeTriggerRange.value) {
+    start = Math.min(activeTriggerRange.value.start, current.length)
+    end = Math.min(activeTriggerRange.value.end, current.length)
+  } else {
+    start = cursor
+    end = cursor
+  }
+  const next = current.slice(0, start) + replacement + current.slice(end)
+  el.value = next
+  instruction.value = next
+  activeTriggerRange.value = null
+  const pos = start + replacement.length
+  el.setSelectionRange(pos, pos)
+  el.focus()
+}
+
+function pickMentionSkill(path: string) {
+  skillPath.value = path
+  // 仅当由键盘输入 @query 触发时清理触发词；点击快捷按钮打开时保留正文不变
+  const el = instructionTextareaRef.value
+  const hasInlineTrigger =
+    activeTriggerRange.value !== null ||
+    (el !== null && SKILL_TRIGGER.test(el.value.slice(0, el.selectionStart ?? el.value.length)))
+  if (hasInlineTrigger) {
+    replaceInstructionTrigger('')
+  } else {
+    el?.focus()
+  }
+  showSkillMenu.value = false
+}
+
+function pickMentionSource(id: number) {
+  replaceInstructionTrigger(`[[source:${id}]] `)
+  showSourceMenu.value = false
+}
+
+function handleInstructionKeydown(e: KeyboardEvent) {
+  if (e.isComposing) return
+  if (!showSkillMenu.value && !showSourceMenu.value) return
+  if (e.key === 'Escape') {
+    e.preventDefault()
+    e.stopPropagation()
+    closeMentionMenus()
+    return
+  }
+  if (showSkillMenu.value) {
+    const total = mentionSkills.value.length
+    if (total === 0) {
+      showSkillMenu.value = false
+      return
+    }
+    if (e.key === 'ArrowDown') {
+      e.preventDefault()
+      skillMenuIndex.value = (skillMenuIndex.value + 1) % total
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault()
+      skillMenuIndex.value = (skillMenuIndex.value - 1 + total) % total
+    } else if (e.key === 'Enter' || e.key === 'Tab') {
+      e.preventDefault()
+      const picked = mentionSkills.value[skillMenuIndex.value]
+      if (picked) pickMentionSkill(picked)
+    }
+    return
+  }
+  if (showSourceMenu.value) {
+    const total = mentionSources.value.length
+    if (total === 0) {
+      showSourceMenu.value = false
+      return
+    }
+    if (e.key === 'ArrowDown') {
+      e.preventDefault()
+      sourceMenuIndex.value = (sourceMenuIndex.value + 1) % total
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault()
+      sourceMenuIndex.value = (sourceMenuIndex.value - 1 + total) % total
+    } else if (e.key === 'Enter' || e.key === 'Tab') {
+      e.preventDefault()
+      const picked = mentionSources.value[sourceMenuIndex.value]
+      if (picked) pickMentionSource(picked.id)
+    }
+  }
+}
+
+useOverlayEscape({
+  active: () => showSkillMenu.value || showSourceMenu.value,
+  preventDefault: true,
+  onEscape: () => closeMentionMenus(),
 })
 
 const filtersSummary = computed(() => {
@@ -195,8 +424,27 @@ function toggleStringItem(list: string[], value: string) {
 
 function toggleSourceId(id: number) {
   const idx = selectedSourceIds.value.indexOf(id)
-  if (idx >= 0) selectedSourceIds.value.splice(idx, 1)
-  else selectedSourceIds.value.push(id)
+  if (idx >= 0) {
+    selectedSourceIds.value.splice(idx, 1)
+    // 仅当规则名称仍是此前自动预填且未被用户改动时，同步回退或清空
+    if (autoFilledName.value !== null && name.value === autoFilledName.value) {
+      const nextId = selectedSourceIds.value[0]
+      const nextSrc = nextId !== undefined ? sourceById.value.get(nextId) : undefined
+      const nextLabel = nextSrc ? sourceDisplayName(nextSrc) : ''
+      name.value = nextLabel
+      autoFilledName.value = nextLabel || null
+    }
+    return
+  }
+  selectedSourceIds.value.push(id)
+  if (name.value.trim() === '') {
+    const src = sourceById.value.get(id)
+    if (src) {
+      const label = sourceDisplayName(src)
+      name.value = label
+      autoFilledName.value = label
+    }
+  }
 }
 
 function splitKeywords(raw: string): string[] {
@@ -341,7 +589,7 @@ onMounted(async () => {
       </button>
     </div>
 
-    <div class="auto-modal-body">
+    <div class="auto-modal-body" @pointerdown="handleModalPointerDown">
       <div class="auto-field-row">
         <div class="auto-field-head">
           <label class="auto-label" for="auto-rule-name-input">{{ t('automation.field_name') }}</label>
@@ -521,35 +769,117 @@ onMounted(async () => {
           </span>
         </div>
 
-        <div class="auto-field-grid">
-          <div class="auto-field-row">
-            <label class="auto-label">{{ t('automation.field_skill') }}</label>
-            <select v-model="skillPath" class="select-input auto-select">
-              <option value="">{{ t('automation.skill_none') }}</option>
-              <option v-for="sp in skills" :key="sp" :value="sp">{{ skillShortName(sp) }}</option>
-            </select>
-          </div>
-          <div class="auto-field-row">
-            <label class="auto-label">{{ t('automation.field_model') }}</label>
-            <select v-model="selectedModelKey" class="select-input auto-select">
-              <option value="">{{ t('automation.model_default') }}</option>
-              <option
-                v-for="m in availableModels"
-                :key="`${m.provider}-${m.id}`"
-                :value="`${m.provider}\u0000${m.id}`"
-              >{{ m.name || m.id }} ({{ m.provider }})</option>
-            </select>
-          </div>
+        <div class="auto-field-row">
+          <label class="auto-label">{{ t('automation.field_model') }}</label>
+          <select v-model="selectedModelKey" class="select-input auto-select">
+            <option value="">{{ t('automation.model_default') }}</option>
+            <option
+              v-for="m in availableModels"
+              :key="`${m.provider}-${m.id}`"
+              :value="`${m.provider}\u0000${m.id}`"
+            >{{ m.name || m.id }} ({{ m.provider }})</option>
+          </select>
         </div>
 
         <div class="auto-field-row">
-          <label class="auto-label">{{ t('automation.field_instruction') }}</label>
-          <textarea
-            v-model="instruction"
-            rows="3"
-            class="auto-textarea"
-            :placeholder="t('automation.instruction_placeholder')"
-          ></textarea>
+          <div class="auto-field-head">
+            <label class="auto-label" for="auto-rule-instruction-input">{{ t('automation.field_instruction') }}</label>
+            <div class="auto-mention-triggers">
+              <button
+                type="button"
+                class="auto-mention-trigger-btn"
+                :class="{ active: showSkillMenu }"
+                :title="t('agent.skill_pick')"
+                @click="toggleSkillMenuFromBtn"
+              >{{ t('automation.insert_skill_btn') }}</button>
+              <button
+                type="button"
+                class="auto-mention-trigger-btn"
+                :class="{ active: showSourceMenu }"
+                :title="t('automation.source_mention_pick')"
+                @click="toggleSourceMenuFromBtn"
+              >{{ t('automation.insert_source_btn') }}</button>
+            </div>
+          </div>
+          <div v-if="skillPath || inlineSourceRefs.length > 0" class="auto-instruction-chips">
+            <span v-if="skillPath" class="auto-ref-chip auto-ref-chip-skill" :title="skillPath">
+              <span class="auto-ref-chip-text">@{{ skillShortName(skillPath) }}</span>
+              <button
+                type="button"
+                class="auto-ref-chip-remove"
+                :title="t('agent.clear_skill')"
+                @click="skillPath = ''"
+              >
+                <AppIcon name="close-icon" :size="10" />
+              </button>
+            </span>
+            <span
+              v-for="sid in inlineSourceRefs"
+              :key="sid"
+              class="auto-ref-chip"
+              :title="`${t('agent.entity_source')} · ${inlineSourceLabel(sid)}`"
+            >
+              <span class="auto-ref-chip-text">{{ t('agent.entity_source') }} · {{ inlineSourceLabel(sid) }}</span>
+              <button
+                type="button"
+                class="auto-ref-chip-remove"
+                :title="t('agent.remove_entity')"
+                @click="removeInlineSourceRef(sid)"
+              >
+                <AppIcon name="close-icon" :size="10" />
+              </button>
+            </span>
+          </div>
+          <div class="auto-instruction-wrap">
+            <textarea
+              id="auto-rule-instruction-input"
+              ref="instructionTextareaRef"
+              v-model="instruction"
+              rows="3"
+              class="auto-textarea"
+              :placeholder="t('automation.instruction_placeholder')"
+              @input="handleInstructionInput"
+              @keydown="handleInstructionKeydown"
+            ></textarea>
+
+            <div v-if="showSkillMenu" class="auto-mention-menu">
+              <div class="auto-mention-menu-title">{{ t('agent.skill_pick') }}</div>
+              <button
+                v-for="(s, i) in mentionSkills"
+                :key="s"
+                type="button"
+                class="auto-mention-menu-item"
+                :class="{ selected: i === skillMenuIndex }"
+                @mouseenter="skillMenuIndex = i"
+                @mousedown.prevent="pickMentionSkill(s)"
+              >
+                <span class="auto-mention-menu-main">@{{ skillShortName(s) }}</span>
+                <span class="auto-mention-menu-sub">{{ s }}</span>
+              </button>
+              <div v-if="mentionSkills.length === 0" class="auto-mention-menu-empty">
+                {{ skills.length === 0 ? t('agent.no_skills') : t('agent.no_match') }}
+              </div>
+            </div>
+
+            <div v-if="showSourceMenu" class="auto-mention-menu">
+              <div class="auto-mention-menu-title">{{ t('automation.source_mention_pick') }}</div>
+              <button
+                v-for="(s, i) in mentionSources"
+                :key="s.id"
+                type="button"
+                class="auto-mention-menu-item"
+                :class="{ selected: i === sourceMenuIndex }"
+                @mouseenter="sourceMenuIndex = i"
+                @mousedown.prevent="pickMentionSource(s.id)"
+              >
+                <span class="auto-mention-menu-main">{{ sourceDisplayName(s) }}</span>
+                <span class="auto-mention-menu-sub">{{ s.source_type }} · #{{ s.id }}</span>
+              </button>
+              <div v-if="mentionSources.length === 0" class="auto-mention-menu-empty">
+                {{ t('agent.no_match') }}
+              </div>
+            </div>
+          </div>
           <span class="auto-hint">{{ t('automation.instruction_security_hint') }}</span>
         </div>
 
@@ -825,6 +1155,155 @@ onMounted(async () => {
   resize: vertical;
   font-family: inherit;
   line-height: 1.45;
+}
+
+.auto-instruction-wrap {
+  position: relative;
+}
+
+.auto-mention-triggers {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.auto-mention-trigger-btn {
+  padding: 1px 8px;
+  font-size: var(--fs-caption);
+  color: var(--text-muted);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-pill);
+  cursor: pointer;
+  transition: border-color var(--dur-hover) var(--ease-out), background var(--dur-hover) var(--ease-out), color var(--dur-hover) var(--ease-out);
+}
+
+.auto-mention-trigger-btn:hover {
+  color: var(--text);
+  background: var(--hover-surface);
+}
+
+.auto-mention-trigger-btn.active {
+  border-color: var(--primary-soft-border);
+  background: var(--primary-soft-bg);
+  color: var(--primary-soft-text);
+}
+
+.auto-instruction-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.auto-ref-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 240px;
+  padding: 2px 8px;
+  font-size: var(--fs-caption);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-pill);
+  background: var(--surface);
+  color: var(--text);
+}
+
+.auto-ref-chip-skill {
+  border-color: var(--primary-soft-border);
+  background: var(--primary-soft-bg);
+  color: var(--primary-soft-text);
+}
+
+.auto-ref-chip-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.auto-ref-chip-remove {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 14px;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.auto-ref-chip-remove:hover {
+  color: var(--danger);
+  background: var(--hover-surface);
+}
+
+.auto-mention-menu {
+  position: absolute;
+  bottom: calc(100% + 4px);
+  left: 0;
+  right: 0;
+  max-height: 220px;
+  overflow-y: auto;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow-lg);
+  padding: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  z-index: var(--z-menu);
+}
+
+.auto-mention-menu-title {
+  font-size: var(--fs-caption);
+  font-weight: 600;
+  color: var(--text-muted);
+  padding: 2px 8px 4px;
+}
+
+.auto-mention-menu-item {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  text-align: left;
+  padding: 6px 8px;
+  font-size: var(--fs-meta);
+  border: none;
+  background: transparent;
+  color: var(--text);
+  cursor: pointer;
+  border-radius: var(--radius-sm);
+}
+
+.auto-mention-menu-item:hover,
+.auto-mention-menu-item.selected {
+  background: var(--hover-surface);
+}
+
+.auto-mention-menu-main {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.auto-mention-menu-sub {
+  font-size: var(--fs-caption);
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-family: var(--mono-font);
+}
+
+.auto-mention-menu-empty {
+  padding: 10px 8px;
+  font-size: var(--fs-meta);
+  color: var(--text-muted);
+  text-align: center;
 }
 
 .auto-hint {

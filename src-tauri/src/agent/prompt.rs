@@ -7,8 +7,8 @@ pub(super) const MAX_TOTAL_ENTITY_CHARS: usize = 60000;
 
 pub fn render_source_entity(source: &Source) -> String {
     format!(
-        "- 监控源: {} | {}/{}",
-        source.source_type, source.owner, source.repo
+        "- 监控源 #{}: {} | {}/{}",
+        source.id, source.source_type, source.owner, source.repo
     )
 }
 
