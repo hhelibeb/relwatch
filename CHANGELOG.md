@@ -7,6 +7,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.24.0] - 2026-12-07
+
+### Added
+- 新增事件自动化，支持配置规则与护栏，在发现新内容或摘要完成时自动通知或调用 Agent 执行，支持规则试跑与独立会话追踪。(`fe86223`)
+- 新增暖纸（Paper）主题，柔和纸色底配低饱和文字，长时间阅读更新说明更护眼。(`fe97e3f`)
+
+### Changed
+- Agent 工作区单条指令支持 `@` 同时引用多个 Skill。(`fe86223`)
+- 顶栏收拢为 48px 单行通栏与圆角胶囊页签，同步优化画布层级、版本胶囊及 Agent 输入区外观。(`1944445`, `0f4e0b5`, `0aaf2a9`, `85da69e`)
+- 版本列表未读条目以左侧色条突出标识，已读条目收起状态标签，扫视更清爽。(`ad1319a`)
+- AI 翻译前先本地判定正文语种，已是目标语言的内容跳过检测与翻译请求，响应更快、更省 Token。(`49f3ff7`)
+- 依赖升级（`vitest`、`jsdom`、`dirs`、`quick-xml` 等前端与 Rust 依赖版本）。(`413b739`, `ea2af25`)
+
+### Fixed
+- 修复版本列表行高抖动与控制台持续报 `ResizeObserver loop` 错误的问题。(`911357e`)
+- 修复 Agent 异常退出后流式状态不结束、连续修改配置吞掉重启请求及历史消息归属错乱的问题。(`55a5767`)
+- 修复导入含未结束 Agent 任务的备份后，对应会话被永久占用、重启前无法发新消息的问题。(`66bb0a3`)
+
+### Security
+- 升级 `serde_json` 至 1.0.157，修复 RUSTSEC-2026-0649 / RUSTSEC-2026-0650。(`ea2af25`)
+- 收紧代理 TUN fake-ip 环境下的连接目标校验，堵住 DNS 重绑定绕过窗口。(`a29d959`)
+- 外链打开守卫补充拦截回环、未指定与链路本地地址，防止打开本机敏感端点。(`31cfc43`)
+
 ## [1.23.0] - 2026-11-28
 
 ### Added
@@ -604,7 +627,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 - Tab styling optimization and spacing unification.
 
-[Unreleased]: https://github.com/hhelibeb/relwatch/compare/v1.23.0...HEAD
+[Unreleased]: https://github.com/hhelibeb/relwatch/compare/v1.24.0...HEAD
+[1.24.0]: https://github.com/hhelibeb/relwatch/compare/v1.23.0...v1.24.0
 [1.23.0]: https://github.com/hhelibeb/relwatch/compare/v1.22.0...v1.23.0
 [1.22.0]: https://github.com/hhelibeb/relwatch/compare/v1.21.0...v1.22.0
 [1.21.0]: https://github.com/hhelibeb/relwatch/compare/v1.20.0...v1.21.0
