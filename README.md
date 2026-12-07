@@ -1,99 +1,87 @@
+<div align="center">
+
+<img src="src-tauri/icons/128x128@2x.png" alt="RelWatch Logo" width="88" height="88" />
+
 # RelWatch
 
-GitHub Release 监控桌面应用，使用 DeepSeek 开发。支持 GitHub / Hugging Face / YouTube / 哔哩哔哩多源监控，内置 AI 摘要与全文翻译（OpenAI 兼容 API），并集成可选的本地 Agent 工作区。
+**多源更新监控、AI 解读与事件自动化桌面端**
 
-## 功能
+汇聚 GitHub、Hugging Face、YouTube 与 B 站更新，自动生成摘要与翻译，并可联动本地 Agent 将“发现更新”直接转化为自动化执行。
 
-### 多源监控
+[![Release](https://img.shields.io/github/v/release/hhelibeb/relwatch?style=flat-square&color=3b82f6)](https://github.com/hhelibeb/relwatch/releases/latest)
+[![CI](https://img.shields.io/github/actions/workflow/status/hhelibeb/relwatch/ci.yml?branch=main&label=CI&style=flat-square)](https://github.com/hhelibeb/relwatch/actions/workflows/ci.yml)
+![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20Linux-64748b?style=flat-square)
+[![License](https://img.shields.io/github/license/hhelibeb/relwatch?style=flat-square&color=10b981)](LICENSE)
 
-| 功能 | 说明 |
-|------|------|
-| 自动轮询 | 定时检查监控源更新，轮询周期可配置 |
-| GitHub 仓库 | 监控 Release 更新，支持预发布过滤与完整分页拉取历史版本 |
-| Hugging Face 组织 | 监控模型发布，展示 pipeline_tag / downloads / likes 等元数据徽标 |
-| YouTube 频道 | RSS 与 Data API v3 双模式，支持按内容类型订阅，显示播放量 |
-| B 站 UP 主 | 基于 web-dynamic 接口（WBI 签名）拉取动态，支持 Cookie 一键登录 |
+[下载安装](#安装) · [核心特性](#核心特性) · [本地开发](#本地开发) · [更新日志](CHANGELOG.md)
 
-### 版本浏览
+<br />
 
-| 功能 | 说明 |
-|------|------|
-| 聚合视图 | 多源版本流统一聚合 |
-| 日历视图 | 按日期热力图展示发布记录，重要程度以语义色区分 |
-| 全文搜索 | 关键词分散命中仓库、tag、标题、摘要等字段实时过滤，长正文/译文支持深度搜索 |
-| 标记分组 | 六色旗标标记版本，可按已标记或指定颜色筛选浏览 |
-| 版本详情 | Markdown 渲染、图片复制、外链守卫、拖拽调整大小、上/下一版本导航 |
-| 虚拟滚动 | 长列表流畅滚动，Markdown 渲染带缓存 |
+<img src="images/screenshot_agent.webp" alt="RelWatch 版本列表与 Agent 工作区" width="100%" />
 
-![Screenshot](images/screenshot.webp)
+</div>
 
-*版本列表（默认状态）*
+---
 
-### AI 能力
+## 核心特性
 
-| 功能 | 说明 |
-|-------|------|
-| 自动摘要 | 轮询发现新版本时自动生成更新摘要，按重要性分级 |
-| 全文翻译 | 摘要 / 译文 / 原文三视图切换，可选自动翻译 Release Notes |
-| 灵活配置 | 兼容 OpenAI 接口格式，任意 OpenAI 兼容 API均可接入；模型、Prompt、API 地址可配置|
+### 1. 多源聚合与高效阅读
 
-### Agent 工作区（可选）
+- **多平台监控**：支持 **GitHub Releases**（含预发布过滤）、**Hugging Face 组织模型**、**YouTube 频道**（RSS / Data API v3）与 **B 站 UP 主**（WBI 签名与 Cookie 一键登录）。
+- **多视图与检索**：支持简单、聚合与日历热力图三种视图；内置实时检索、长正文深度搜索、六色旗标分组与批量已读操作。
+- **流畅阅读体验**：虚拟滚动长列表、详情页 Markdown 与代码块高亮、内置图片查看器（缩放/旋转）以及键盘快捷导航（`j`/`k`、`Ctrl+F`）。
 
-默认关闭；可单独启用/禁用，按需开启。
+<p align="center">
+  <img src="images/screenshot.webp" alt="RelWatch 多源版本列表与 AI 摘要" width="82%" />
+</p>
 
-| 功能 | 说明 |
-|------|------|
-| 内置聊天面板 | 右侧 Agent 工作区与本地 Agent 对话（当前仅支持 [pi](https://github.com/earendil-works/pi)） |
-| 上下文拖入 | 将监控源、版本记录直接拖入对话作为上下文，让 Agent 基于具体 Release 工作 |
-| 分析 + 处理 | 不止于分析解读：Agent 可执行实际操作，如整理摘要、生成报告、修改文件、运行命令等任务处理 |
-| Skill 调用 | 输入 `@` 快速选择 Skill，扩展 Agent 能力 |
-| 模型选择 | 支持为会话指定模型，默认模型可全局配置 |
-| 会话管理 | 同一监控上下文自动续接会话，支持删除会话与历史清理，会话记录本地保存（JSONL） |
-| 灵活配置 | Agent 启用开关、pi 路径、工作目录、Prompt 追加、超时时长均可在设置中调整 |
+### 2. AI 摘要与全文翻译
 
-![Agent Workspace](images/screenshot_agent.webp)
+- **自动摘要与分级**：轮询发现新内容时自动生成精炼摘要并标注重要程度；翻译前本地判语，减少无效请求。
+- **三视图无缝切换**：支持摘要、译文、原文自由切换，兼容任意 OpenAI 格式 API，内置模型、Prompt 配置与 Token 用量统计。
 
-*版本列表（开启 Agent 工作区）：将版本记录拖入对话作为上下文，对它说「帮我更新」，即可自动执行更新。可以执行任意查询或命令。*
+### 3. 事件自动化 & 本地 Agent 工作区
 
-### 应用体验
+- **事件自动化**：基于“发现新内容 / 摘要完成”等事件配置规则，内置去重、冷却、新鲜度与每日上限护栏，并支持规则试跑预览。
+- **本地 Agent 工作区（可选）**：右侧内置聊天面板（当前支持 [pi](https://github.com/earendil-works/pi)），支持拖入或 `[[` 引用监控源/版本、`@` 组合调用多个 Skill，让 Agent 直接完成解读、整理或本地升级等任务。
 
-| 功能 | 说明 |
-|------|------|
-| 桌面通知 | Windows / Linux 系统通知 |
-| 系统托盘 | 关闭窗口时最小化到托盘，后台运行 |
-| 开机自启 | Windows（注册表）/ Linux（.desktop） |
-| 批量管理 | 监控源搜索、排序、批量暂停 / 恢复 / 静默 / 删除 |
-| 多语言 | 中文 / English |
-| 主题切换 | 浅色 / 深色 / 暖纸多主题切换 |
-| 操作日志 | 本地日志页，可配置保留天数 |
-| 备份 | 导出含时间戳与主机名的备份文件，支持导入恢复 |
-| 功能统计 | 可选的使用埋点，本机存储，开发者面板可查看 |
+<p align="center">
+  <img src="images/screenshot_automation.webp" alt="RelWatch 事件自动化规则" width="82%" />
+</p>
 
-### 安全
+### 4. 桌面体验与安全设计
 
-| 功能 | 说明 |
-|------|------|
-| 凭据加密 | GitHub Token、API Key 经系统凭据存储加密保存 |
-| 外链守卫 | 打开外部链接与下载前二次确认，防误触 |
-| SSRF 防护 | 下载前校验目标为公网地址，拒绝私网 / 回环 / 保留地址 |
+- **轻量常驻**：系统托盘后台轮询、桌面通知、开机自启、应用内签名自动更新、数据库一键备份与恢复。
+- **个性化外观**：提供浅色 / 深色 / 暖纸三套主题，支持中英文双语与界面字号缩放。
+- **本地安全边界**：GitHub Token 与 API Key 经系统凭据库加密保存；内置外链协议白名单与二次确认、下载与网络请求 SSRF / DNS 重绑定防护。
 
-## 安装 & 使用
+---
 
-从 [GitHub Releases](https://github.com/hhelibeb/relwatch/releases/latest) 页面下载对应平台的安装包（Windows NSIS / Linux deb、AppImage），安装后在「监控源」中添加想要监控的仓库、组织、频道或 UP 主即可。
+## 安装
 
-## 技术栈
+前往 [GitHub Releases](https://github.com/hhelibeb/relwatch/releases/latest) 下载对应平台的安装包：
 
-Tauri v2 · Rust · Vue 3 · TypeScript · SQLite · pnpm
+- **Windows**：`RelWatch_<version>_x64-setup.exe`（NSIS 安装包）
+- **Linux**：`RelWatch_<version>_amd64.AppImage` / `RelWatch_<version>_amd64.deb`
 
-## 快速开始
+安装后在「监控源」中添加需要追踪的仓库、组织、频道或 UP 主即可；后续版本可直接在应用内检查更新。
+
+---
+
+## 本地开发
+
+> 技术栈：**Tauri v2** · **Rust** · **Vue 3** · **TypeScript** · **SQLite** · **pnpm**
 
 ```bash
 pnpm install
-pnpm run tauri dev    # 桌面开发模式
-pnpm run test         # 运行前端测试
-pnpm run tauri build  # 构建安装包（需配置 TAURI_SIGNING_PRIVATE_KEY 等签名环境变量）
+pnpm run tauri dev          # 启动桌面端开发环境
+bash scripts/verify.sh      # 运行完整前后端构建、测试、Lint 与 Clippy 检查
 ```
+
+> 打包发布由 GitHub Actions 自动完成签名与更新产物生成（本地需配置 `TAURI_SIGNING_PRIVATE_KEY` 等环境变量方可执行 `pnpm run tauri build`）。
+
+---
 
 ## License
 
-MIT
+[MIT](LICENSE)
