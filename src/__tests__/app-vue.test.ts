@@ -1350,6 +1350,7 @@ describe('App.vue — Agent 工作区窗口尺寸（L / R / W 三个宽度的账
     document.dispatchEvent(new MouseEvent('mousemove', { clientX: 950, buttons: 1 }))
     await wrapper.vm.$nextTick()
     expect(document.body.classList.contains('agent-resizing')).toBe(true)
+    expect(wrapper.find('.agent-divider').classes()).toContain('dragging')
     expect(ws().props('width')).toBe(390)
 
     // 收不到 mouseup（窗口外松开 / 被别的应用抢走输入）：buttons=0 的 move 即结束，
@@ -1357,6 +1358,7 @@ describe('App.vue — Agent 工作区窗口尺寸（L / R / W 三个宽度的账
     document.dispatchEvent(new MouseEvent('mousemove', { clientX: 1300, buttons: 0 }))
     await wrapper.vm.$nextTick()
     expect(document.body.classList.contains('agent-resizing')).toBe(false)
+    expect(wrapper.find('.agent-divider').classes()).not.toContain('dragging')
     expect(ws().props('width')).toBe(390)
     wrapper.unmount()
   })

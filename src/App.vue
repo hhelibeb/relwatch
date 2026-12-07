@@ -76,6 +76,7 @@ const {
   agentPanelSeed,
   agentPanelWidth,
   agentPanelVisible,
+  dividerDragging,
   mainWidth,
   onDividerMouseDown,
   openAgentWorkspace,
@@ -430,6 +431,7 @@ onUnmounted(() => {
     <div
       v-if="agentPanelVisible"
       class="agent-divider"
+      :class="{ dragging: dividerDragging }"
       title="拖拽调节主界面宽度"
       @mousedown="onDividerMouseDown"
     ></div>
@@ -527,7 +529,7 @@ onUnmounted(() => {
   transition: background var(--dur-state) var(--ease-out), width var(--dur-hover) var(--ease-out);
 }
 .agent-divider:hover::before,
-:global(body.agent-resizing) .agent-divider::before {
+.agent-divider.dragging::before {
   width: 2px;
   background: var(--primary);
 }

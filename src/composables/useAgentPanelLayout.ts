@@ -75,13 +75,13 @@ export function useAgentPanelLayout(options: UseAgentPanelLayoutOptions) {
     schedulePanelWidthSave()
   }
 
-  let dividerDragging = false
+  const dividerDragging = ref(false)
   let dividerStartX = 0
   let dividerStartMainWidth = 0
 
   function endDividerDrag() {
-    if (!dividerDragging) return
-    dividerDragging = false
+    if (!dividerDragging.value) return
+    dividerDragging.value = false
     document.removeEventListener('mousemove', onDividerMouseMove)
     document.removeEventListener('mouseup', onDividerMouseUp)
     window.removeEventListener('blur', endDividerDrag)
@@ -91,7 +91,7 @@ export function useAgentPanelLayout(options: UseAgentPanelLayoutOptions) {
   }
 
   function onDividerMouseMove(e: MouseEvent) {
-    if (!dividerDragging) return
+    if (!dividerDragging.value) return
     // 指针在窗口外松开 / 被其它应用抢走输入时收不到 mouseup，靠按键已抬起兜底，
     // 否则 col-resize 光标与拖拽态会永久卡死
     if ((e.buttons & 1) === 0) {
@@ -111,7 +111,7 @@ export function useAgentPanelLayout(options: UseAgentPanelLayoutOptions) {
   function onDividerMouseDown(e: MouseEvent) {
     if (e.button !== 0) return
     e.preventDefault()
-    dividerDragging = true
+    dividerDragging.value = true
     dividerStartX = e.clientX
     dividerStartMainWidth = clampMainWidth(mainWidth.value, viewportWidth.value)
     mainWidth.value = dividerStartMainWidth
@@ -246,8 +246,8 @@ export function useAgentPanelLayout(options: UseAgentPanelLayoutOptions) {
   onUnmounted(() => {
     window.removeEventListener('resize', onViewportResize)
     cancelPanelWidthSave()
-    if (dividerDragging) {
-      dividerDragging = false
+    if (dividerDragging.value) {
+      dividerDragging.value = false
       document.removeEventListener('mousemove', onDividerMouseMove)
       document.removeEventListener('mouseup', onDividerMouseUp)
       window.removeEventListener('blur', endDividerDrag)
@@ -260,6 +260,7 @@ export function useAgentPanelLayout(options: UseAgentPanelLayoutOptions) {
     agentPanelSeed,
     agentPanelWidth,
     agentPanelVisible,
+    dividerDragging,
     mainWidth,
     onDividerMouseDown,
     openAgentWorkspace,
