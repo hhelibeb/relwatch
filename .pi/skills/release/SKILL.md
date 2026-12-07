@@ -115,7 +115,7 @@ node scripts/check-version.mjs
 
 格式遵循 [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/)，每条末尾附短 commit hash，如 ``(`4c7bc62`)``。
 
-**按用户感知归类，不机械照搬 commit 前缀**：`refactor` 带来可见新行为时归 `### Added`，`chore` 修复用户可见问题时归 `### Fixed`。
+**按用户感知归类，不机械照搬 commit 前缀**：`refactor` 带来可见新行为时归 `### Added`，`chore` 修复用户可见问题时归 `### Fixed`。反之，`feat` 若只是对**已有功能的扩展或增强**（如单选扩为多选、放宽限制），应归入 `### Changed` 且只写本次增量变化，不要把原本就存在的能力一并写成新增；同一新功能内部自带的配套交互属于该功能本身，直接并入该功能条目，不另拆一条 `### Added`。
 
 **依赖升级归类规则**（以是否有安全公告为准）：
 
