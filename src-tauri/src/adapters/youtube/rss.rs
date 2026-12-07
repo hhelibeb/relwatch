@@ -81,7 +81,7 @@ pub(super) fn parse_feed(xml: &str, kind: FeedKind) -> Result<FeedParseResult, S
             .map_err(|e| format!("err.rss_parse|{}", e))?;
         match ev {
             Event::Start(e) => match e.local_name().as_ref() {
-                b"entry" if !in_entry => {
+                "entry" if !in_entry => {
                     in_entry = true;
                     target = TextTarget::None;
                     cur = Some(FeedEntry {
@@ -95,18 +95,18 @@ pub(super) fn parse_feed(xml: &str, kind: FeedKind) -> Result<FeedParseResult, S
                         view_count: None,
                     });
                 }
-                b"group" if in_entry => in_media_group = true,
-                b"title" if in_entry && !in_media_group => target = TextTarget::EntryTitle,
-                b"title" if !in_entry => target = TextTarget::FeedTitle,
-                b"videoId" if in_entry => target = TextTarget::VideoId,
-                b"published" if in_entry => target = TextTarget::Published,
-                b"description" if in_media_group => target = TextTarget::Description,
+                "group" if in_entry => in_media_group = true,
+                "title" if in_entry && !in_media_group => target = TextTarget::EntryTitle,
+                "title" if !in_entry => target = TextTarget::FeedTitle,
+                "videoId" if in_entry => target = TextTarget::VideoId,
+                "published" if in_entry => target = TextTarget::Published,
+                "description" if in_media_group => target = TextTarget::Description,
                 _ => {}
             },
-            Event::Empty(e) if in_media_group && e.local_name().as_ref() == b"thumbnail" => {
+            Event::Empty(e) if in_media_group && e.local_name().as_ref() == "thumbnail" => {
                 if let Some(entry) = cur.as_mut() {
                     for attr in e.attributes().flatten() {
-                        if attr.key.local_name().as_ref() == b"url" {
+                        if attr.key.local_name().as_ref() == "url" {
                             if let Ok(v) =
                                 attr.normalized_value(quick_xml::XmlVersion::Implicit1_0)
                             {
@@ -117,18 +117,17 @@ pub(super) fn parse_feed(xml: &str, kind: FeedKind) -> Result<FeedParseResult, S
                 }
             }
             Event::Text(t) => {
-                let decoded = t.decode().map_err(|e| format!("err.rss_parse|{}", e))?;
+                let decoded = t.xml10_content();
                 let text = quick_xml::escape::unescape(&decoded)
                     .map_err(|e| format!("err.rss_parse|{}", e))?;
                 apply_text_content(&mut channel_title, &mut cur, target, &text);
             }
             Event::GeneralRef(t) => {
-                let decoded = t.decode().map_err(|e| format!("err.rss_parse|{}", e))?;
-                let text = unescape_text(&decoded, true)?;
+                let text = unescape_text(&t.into_inner(), true)?;
                 apply_text_content(&mut channel_title, &mut cur, target, &text);
             }
             Event::End(e) => match e.local_name().as_ref() {
-                b"entry" if in_entry => {
+                "entry" if in_entry => {
                     if let Some(mut entry) = cur.take() {
                         entry.video_id = entry.video_id.trim().to_string();
                         entry.published = entry.published.trim().to_string();
@@ -148,8 +147,8 @@ pub(super) fn parse_feed(xml: &str, kind: FeedKind) -> Result<FeedParseResult, S
                     in_entry = false;
                     target = TextTarget::None;
                 }
-                b"group" if in_media_group => in_media_group = false,
-                b"title" | b"videoId" | b"published" | b"description" => {
+                "group" if in_media_group => in_media_group = false,
+                "title" | "videoId" | "published" | "description" => {
                     target = TextTarget::None;
                 }
                 _ => {}

@@ -35,17 +35,17 @@ futures-util = "0.3"
 md-5 = "0.10"
 tokio = { version = "1", features = ["full"] }
 chrono = { version = "0.4", features = ["serde"] }
-dirs = "5"
+dirs = "7"
 aes-gcm = "0.10"
 sha2 = "0.10"
 rand = "0.8"
-base64 = "0.22"
+base64 = "0.23"
 hostname = "0.4"
 keyring = "3"
 tauri-plugin-single-instance = "2"
 tauri-plugin-dialog = "2"
 tauri-plugin-clipboard-manager = "2"
-tauri-plugin-prevent-default = "5"
+tauri-plugin-prevent-default = "6"
 # 应用内检查更新：静态 JSON（GitHub Releases latest.json）+ Ed25519 强制签名验证
 # 2.14.1 起依赖 zip ^9（4.x 的 4 条 RUSTSEC 公告因此消除）；2.14 要求 tauri ^2.12
 tauri-plugin-updater = "2"
@@ -55,9 +55,8 @@ tauri-plugin-process = "2"
 arboard = "3.6"
 sys-locale = "0.3"
 async-trait = "0.1"
-# >= 0.41 修复 RUSTSEC-2026-0194（重复属性名检查二次方耗时）与 RUSTSEC-2026-0195
-# （NsReader 无界命名空间分配）——0.39→0.41 无 API 破坏性变更，调用点无需改动
-quick-xml = "0.41"
+# >= 0.41 修复 RUSTSEC-2026-0194（重复属性名检查二次方耗时）与 RUSTSEC-2026-0195（NsReader 无界命名空间分配）
+quick-xml = "0.42"
 # 前后端类型单一来源：为 Tauri 命令与事件自动生成 TS 绑定（pin 精确版本防 rc 漂移）
 tauri-specta = { version = "=2.0.0-rc.25", features = ["typescript", "derive"] }
 specta = { version = "=2.0.0-rc.25", features = ["derive", "serde_json"] }
@@ -70,7 +69,7 @@ tauri = { version = "~2.12.5", features = ["test"] }
 
 [target.'cfg(windows)'.dependencies]
 # >= 0.7.3 起不再依赖 quick-xml（旧版 0.7.2 拉入的 0.37.5 受 RUSTSEC-2026-0194/0195 影响）
-tauri-winrt-notification = "0.7.3"
+tauri-winrt-notification = "0.8.0"
 # Win32_System_JobObjects：把 pi 常驻进程纳入 JobObject（句柄关闭时由内核
 # 终止作业内全部进程，消除「pi 自身退出后其工具子进程残留」的窗口）。
 # Win32_System_Threading：OpenProcess 取进程句柄以纳管进 JobObject。
