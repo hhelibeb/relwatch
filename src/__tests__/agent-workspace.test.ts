@@ -24,6 +24,10 @@ vi.mock('@tauri-apps/plugin-dialog', () => ({
   confirm: confirmDialog,
   open: openDialog,
 }))
+vi.mock('../api/client', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../api/client')>()
+  return { ...actual, copyTextToClipboard: vi.fn().mockResolvedValue(undefined) }
+})
 
 // Agent API：默认空目录 / 空会话 / 空消息
 vi.mock('../api/agent', async (importOriginal) => {
@@ -91,7 +95,7 @@ import { getReleaseCatalog } from '../api/releases'
 import type { ReleaseInfo } from '../api/releases'
 import type { AgentEntityRefSeed } from '../types/agent'
 import { useUiStore } from '../stores/ui'
-import { InvokeI18nError } from '../api/client'
+import { InvokeI18nError, copyTextToClipboard } from '../api/client'
 import { dispatchFind, registerFindHandler, hasActiveOverlay } from '../composables/contextMenuBus'
 
 /** 等待流式合帧窗口（组件内 50ms）刷完：RPC 事件入队后须等真实 timer
@@ -246,6 +250,7 @@ beforeEach(() => {
   // 实体目录同理：mockResolvedValue/mockRejectedValue 跨用例残留会让断言依赖执行顺序
   vi.mocked(listSources).mockResolvedValue([])
   vi.mocked(getReleaseCatalog).mockResolvedValue([])
+  vi.mocked(copyTextToClipboard).mockReset().mockResolvedValue(undefined)
 })
 
 describe('AgentWorkspace 冒烟', () => {
@@ -2368,5 +2373,229 @@ describe('AgentWorkspace 页内查找（Ctrl+F 边界）', () => {
 
     wrapper.unmount()
     expect(dispatchFind()).toBe(false)
+  })
+})
+
+describe('AgentWorkspace 工具卡片摘要、完整参数与消息复制', () => {
+  it('toolCall 折叠行展示语义化摘要，展开展示完整缩进参数（不截断 >120 字符）', async () => {
+    const longCmd = 'echo ' + 'x'.repeat(200)
+    const fullArgs = JSON.stringify({ command: longCmd, cwd: '/workspace/relwatch' })
+    vi.mocked(listAgentMessages).mockResolvedValue([
+      {
+        role: 'assistant',
+        timestamp: '2025-01-01T00:00:01.000Z',
+        model: 'claude-test',
+        blocks: [
+          { kind: 'toolCall', id: 'c1', name: 'bash', args: fullArgs },
+          { kind: 'toolCall', id: 'c2', name: 'ping', args: '{}' },
+        ],
+      },
+    ])
+    const wrapper = mount(AgentWorkspace, { attachTo: document.body })
+    await flushPromises()
+
+    const cards = wrapper.findAll('.agent-ws-tool-card')
+    expect(cards.length).toBe(2)
+
+    // 第一张卡片有参数：折叠行含精简摘要，展开体展示完整缩进 JSON（含 200 个 x）
+    expect(cards[0].find('.agent-ws-tool-summary').text()).toContain('echo xxxx')
+    const preText = cards[0].find('.agent-ws-fold-body').text()
+    expect(preText).toContain(longCmd)
+    expect(preText).toContain('"/workspace/relwatch"')
+    expect(preText).toContain('\n  "command":')
+
+    // 点击参数复制按钮：写入格式化后的完整参数
+    await cards[0].find('.agent-ws-fold-copy').trigger('click')
+    await flushPromises()
+    expect(copyTextToClipboard).toHaveBeenCalledWith(JSON.stringify({ command: longCmd, cwd: '/workspace/relwatch' }, null, 2))
+    expect(cards[0].find('.agent-ws-fold-copy').classes()).toContain('copied')
+
+    // 第二张卡片为空对象 `{}`：不渲染无意义的空折叠区
+    expect(cards[1].find('details').exists()).toBe(false)
+
+    wrapper.unmount()
+  })
+
+  it('超大参数展示截断提示，但点击复制仍复制完整未截断参数', async () => {
+    const hugeArgs = JSON.stringify({ content: 'z'.repeat(60_000) })
+    vi.mocked(listAgentMessages).mockResolvedValue([
+      {
+        role: 'assistant',
+        timestamp: '2025-01-01T00:00:01.000Z',
+        model: 'claude-test',
+        blocks: [{ kind: 'toolCall', id: 'c1', name: 'write', args: hugeArgs }],
+      },
+    ])
+    const wrapper = mount(AgentWorkspace, { attachTo: document.body })
+    await flushPromises()
+
+    expect(wrapper.find('.agent-ws-fold-truncated').exists()).toBe(true)
+    expect(wrapper.find('.agent-ws-fold-body').text().length).toBe(50_000)
+
+    await wrapper.find('.agent-ws-fold-copy').trigger('click')
+    await flushPromises()
+    expect(copyTextToClipboard).toHaveBeenCalledWith(hugeArgs)
+
+    wrapper.unmount()
+  })
+
+  it('用户消息复制剥离脚手架后的真实指令；助手消息仅复制 Markdown 原文；工具结果可复制输出', async () => {
+    vi.mocked(listAgentMessages).mockResolvedValue([
+      {
+        role: 'user',
+        timestamp: '2025-01-01T00:00:00.000Z',
+        model: null,
+        blocks: [{ kind: 'text', text: '<skill name="s">规则全文</skill>\n模板脚手架\n<用户指令>\n只复制这句\n</用户指令>' }],
+      },
+      {
+        role: 'assistant',
+        timestamp: '2025-01-01T00:00:01.000Z',
+        model: 'claude-test',
+        blocks: [
+          { kind: 'thinking', text: '不应该被复制的思考' },
+          { kind: 'text', text: '**结论**：建议升级' },
+          { kind: 'toolCall', id: 'c1', name: 'read', args: '{"path":"README.md"}' },
+        ],
+      },
+      {
+        role: 'toolResult',
+        timestamp: '2025-01-01T00:00:02.000Z',
+        model: null,
+        blocks: [{ kind: 'toolResult', id: 'c1', tool_name: 'read', text: '第一行输出\n第二行输出', is_error: false }],
+      },
+    ])
+    const wrapper = mount(AgentWorkspace, { attachTo: document.body })
+    await flushPromises()
+
+    // 用户消息复制
+    await wrapper.find('.role-user .agent-ws-copy-btn').trigger('click')
+    await flushPromises()
+    expect(copyTextToClipboard).toHaveBeenLastCalledWith('只复制这句')
+
+    // 助手消息复制（排除 thinking 和 toolCall）
+    await wrapper.find('.role-assistant .agent-ws-msg-actions .agent-ws-copy-btn').trigger('click')
+    await flushPromises()
+    expect(copyTextToClipboard).toHaveBeenLastCalledWith('**结论**：建议升级')
+
+    // 工具结果折叠行摘要 + 输出复制
+    expect(wrapper.find('.role-toolResult .agent-ws-tool-summary').text()).toBe('第一行输出')
+    await wrapper.find('.role-toolResult .agent-ws-fold-copy').trigger('click')
+    await flushPromises()
+    expect(copyTextToClipboard).toHaveBeenLastCalledWith('第一行输出\n第二行输出')
+
+    wrapper.unmount()
+  })
+
+  it('流式输出中的助手消息不显示复制按钮；复制失败时弹 Toast 提示', async () => {
+    localStorage.setItem(
+      'relwatch.agent.sessions.v1',
+      JSON.stringify([{ key: 'test-session', title: 't', updatedAt: Date.now() }]),
+    )
+    vi.mocked(listAgentMessages).mockResolvedValue([
+      {
+        role: 'user',
+        timestamp: '2025-01-01T00:00:00.000Z',
+        model: null,
+        blocks: [{ kind: 'text', text: '测试失败' }],
+      },
+    ])
+    const wrapper = mount(AgentWorkspace, { attachTo: document.body })
+    await flushPromises()
+
+    // 复制失败时通过 Toast 提示错误
+    vi.mocked(copyTextToClipboard).mockRejectedValueOnce(new Error('clipboard locked'))
+    const ui = useUiStore()
+    await wrapper.find('.role-user .agent-ws-copy-btn').trigger('click')
+    await flushPromises()
+    expect(ui.toastMessage).toContain('clipboard locked')
+
+    // 流式输出中的 assistant 气泡下方不出现复制按钮
+    const handler = rpcHandlers.get('agent-rpc-stream') as ((e: { payload: unknown }) => void) | undefined
+    handler?.({
+      payload: {
+        session_key: 'test-session',
+        run_id: 1,
+        event: JSON.stringify({ type: 'message_update', assistantMessageEvent: { type: 'text_delta', delta: '流式回复中' } }),
+      },
+    })
+    await flushRpcFrame()
+    expect(wrapper.find('.role-assistant').exists()).toBe(true)
+    expect(wrapper.find('.role-assistant .agent-ws-msg-actions').exists()).toBe(false)
+
+    wrapper.unmount()
+    localStorage.removeItem('relwatch.agent.sessions.v1')
+  })
+
+  it('复制反馈 1.6s 后自动复位，且卸载时清理挂起定时器', async () => {
+    vi.useFakeTimers()
+    try {
+      vi.mocked(listAgentMessages).mockResolvedValue([
+        {
+          role: 'user',
+          timestamp: '2025-01-01T00:00:00.000Z',
+          model: null,
+          blocks: [{ kind: 'text', text: '测试定时复位' }],
+        },
+      ])
+      const wrapper = mount(AgentWorkspace, { attachTo: document.body })
+      await flushPromises()
+
+      const btn = () => wrapper.find('.role-user .agent-ws-copy-btn')
+      await btn().trigger('click')
+      await flushPromises()
+      expect(btn().classes()).toContain('copied')
+
+      vi.advanceTimersByTime(1600)
+      await nextTick()
+      expect(btn().classes()).not.toContain('copied')
+
+      // 再次点击后立即卸载：本组件新增的挂起定时器应被清空，不遗留定时回调
+      const timersBefore = vi.getTimerCount()
+      await btn().trigger('click')
+      await flushPromises()
+      expect(btn().classes()).toContain('copied')
+      expect(vi.getTimerCount()).toBe(timersBefore + 1)
+      wrapper.unmount()
+      expect(vi.getTimerCount()).toBe(timersBefore)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('切换会话后立即清空已复制状态，不串到新会话同下标消息', async () => {
+    localStorage.setItem(
+      'relwatch.agent.sessions.v1',
+      JSON.stringify([
+        { key: 's1', title: '会话一', updatedAt: Date.now() },
+        { key: 's2', title: '会话二', updatedAt: Date.now() - 1000 },
+      ]),
+    )
+    vi.mocked(listAgentMessages).mockImplementation(async (key: string) => [
+      {
+        role: 'user',
+        timestamp: '2025-01-01T00:00:00.000Z',
+        model: null,
+        blocks: [{ kind: 'text', text: key === 's1' ? '会话一消息' : '会话二消息' }],
+      },
+    ])
+    const wrapper = mount(AgentWorkspace, { attachTo: document.body })
+    await flushPromises()
+
+    await wrapper.find('.role-user .agent-ws-copy-btn').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('.role-user .agent-ws-copy-btn').classes()).toContain('copied')
+
+    // 打开会话列表并切到 s2
+    await wrapper.find('.agent-ws-sessions-btn').trigger('click')
+    await nextTick()
+    const items = wrapper.findAll('.agent-ws-session-item')
+    await items[1].trigger('click')
+    await flushPromises()
+
+    expect(wrapper.find('.role-user .agent-ws-msg-text').text()).toBe('会话二消息')
+    expect(wrapper.find('.role-user .agent-ws-copy-btn').classes()).not.toContain('copied')
+
+    wrapper.unmount()
+    localStorage.removeItem('relwatch.agent.sessions.v1')
   })
 })

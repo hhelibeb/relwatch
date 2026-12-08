@@ -103,6 +103,259 @@ export function toolCardBody(msg: AgentChatMessage): string {
   return parts.filter((p) => p.trim()).join('\n')
 }
 
+export const TOOL_ARGS_DISPLAY_LIMIT = 50_000
+const SUMMARY_SCAN_LIMIT = 2048
+
+function collapseLine(s: string): string {
+  return s.replace(/\s+/g, ' ').trim()
+}
+
+function truncateText(s: string, maxLen: number): string {
+  return s.length > maxLen ? `${s.slice(0, maxLen)}…` : s
+}
+
+/** 仅扫描前 scanLimit 字符，取第一条非空行，避免对数 MB 输出全文 split/正则。 */
+function firstNonEmptyLine(text: string, scanLimit = SUMMARY_SCAN_LIMIT): string {
+  const limit = Math.min(text.length, scanLimit)
+  let start = 0
+  while (start < limit) {
+    const nl = text.indexOf('\n', start)
+    const end = nl === -1 || nl > limit ? limit : nl
+    const line = collapseLine(text.slice(start, end))
+    if (line) return line
+    if (nl === -1) break
+    start = nl + 1
+  }
+  return ''
+}
+
+function pickStringField(obj: Record<string, unknown>, keys: readonly string[]): string | null {
+  for (const k of keys) {
+    const v = obj[k]
+    if (typeof v === 'string') {
+      const cleaned = collapseLine(v.slice(0, SUMMARY_SCAN_LIMIT))
+      if (cleaned) return cleaned
+    }
+  }
+  return null
+}
+
+/** 参数是否存在实质内容（空串 / null / `{}` / `[]` 视为无参数，不渲染空折叠区）。 */
+export function hasToolArgs(args: string): boolean {
+  const trimmed = args.trim()
+  if (!trimmed) return false
+  if (trimmed.length > TOOL_ARGS_DISPLAY_LIMIT) return true
+  try {
+    const parsed: unknown = JSON.parse(trimmed)
+    return hasParsedToolArgs(parsed)
+  } catch {
+    return true
+  }
+}
+
+function hasParsedToolArgs(parsed: unknown): boolean {
+  if (parsed === null) return false
+  if (Array.isArray(parsed)) return parsed.length > 0
+  if (typeof parsed === 'object') {
+    return Object.keys(parsed as Record<string, unknown>).length > 0
+  }
+  return true
+}
+
+const GENERIC_ARG_KEYS = [
+  'command',
+  'cmd',
+  'path',
+  'file_path',
+  'filePath',
+  'file',
+  'url',
+  'query',
+  'pattern',
+  'name',
+  'title',
+  'id',
+  'prompt',
+  'message',
+  'text',
+] as const
+
+function summarizeParsedArgs(name: string, parsed: unknown, rawTrimmed: string, maxLen: number): string {
+  if (!hasParsedToolArgs(parsed)) return ''
+  if (typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)) {
+    const obj = parsed as Record<string, unknown>
+    const keys = Object.keys(obj)
+    const tool = name.trim().toLowerCase()
+    let summary: string | null = null
+
+    if (tool === 'bash' || tool === 'shell' || tool === 'run_command' || tool === 'execute') {
+      summary = pickStringField(obj, ['command', 'cmd'])
+    } else if (
+      tool === 'read'
+      || tool === 'write'
+      || tool === 'edit'
+      || tool === 'view'
+      || tool === 'delete'
+      || tool === 'read_file'
+      || tool === 'write_file'
+      || tool === 'edit_file'
+    ) {
+      summary = pickStringField(obj, ['path', 'file_path', 'filePath', 'file'])
+    } else if (
+      tool === 'grep'
+      || tool === 'rg'
+      || tool === 'search'
+      || tool === 'find'
+      || tool === 'glob'
+    ) {
+      const pat = pickStringField(obj, ['pattern', 'query', 'regex', 'glob'])
+      const dir = pickStringField(obj, ['path', 'directory', 'dir'])
+      if (pat && dir) summary = `${pat} · ${dir}`
+      else summary = pat ?? dir
+    } else if (tool === 'fetch' || tool === 'web_search' || tool === 'search_web' || tool === 'http' || tool === 'curl') {
+      summary = pickStringField(obj, ['url', 'query'])
+    }
+
+    if (!summary) {
+      summary = pickStringField(obj, GENERIC_ARG_KEYS)
+    }
+    if (!summary) {
+      for (const k of keys) {
+        const v = obj[k]
+        if (typeof v === 'string') {
+          const c = collapseLine(v.slice(0, SUMMARY_SCAN_LIMIT))
+          if (c) {
+            summary = `${k}: ${c}`
+            break
+          }
+        } else if (typeof v === 'number' || typeof v === 'boolean') {
+          summary = `${k}: ${String(v)}`
+          break
+        }
+      }
+    }
+    return truncateText(summary ?? collapseLine(rawTrimmed.slice(0, SUMMARY_SCAN_LIMIT)), maxLen)
+  }
+  return truncateText(collapseLine(rawTrimmed.slice(0, SUMMARY_SCAN_LIMIT)), maxLen)
+}
+
+/** 提取工具调用的单行折叠摘要（按常见工具语义优先取关键参数，兜底取通用字段或紧凑 JSON）。 */
+export function toolCallArgsSummary(name: string, args: string, maxLen = 80): string {
+  const trimmed = args.trim()
+  if (!trimmed) return ''
+  if (trimmed.length > TOOL_ARGS_DISPLAY_LIMIT) {
+    return truncateText(collapseLine(trimmed.slice(0, SUMMARY_SCAN_LIMIT)), maxLen)
+  }
+  try {
+    const parsed: unknown = JSON.parse(trimmed)
+    return summarizeParsedArgs(name, parsed, trimmed, maxLen)
+  } catch {
+    return truncateText(collapseLine(trimmed.slice(0, SUMMARY_SCAN_LIMIT)), maxLen)
+  }
+}
+
+/** 展开区展示用的完整参数格式化：合法 JSON 缩进 2 格；超长 payload 限长保护主线程。 */
+export function formatToolArgs(
+  args: string,
+  maxChars = TOOL_ARGS_DISPLAY_LIMIT,
+): { text: string; truncated: boolean } {
+  const trimmed = args.trim()
+  if (!trimmed) return { text: '', truncated: false }
+  // 超大原始串跳过 JSON.parse，避免巨型 base64 / 文件正文阻塞渲染线程
+  if (trimmed.length > maxChars) {
+    return { text: trimmed.slice(0, maxChars), truncated: true }
+  }
+  try {
+    const parsed: unknown = JSON.parse(trimmed)
+    const pretty = JSON.stringify(parsed, null, 2)
+    if (pretty.length > maxChars) {
+      return { text: pretty.slice(0, maxChars), truncated: true }
+    }
+    return { text: pretty, truncated: false }
+  } catch {
+    return { text: trimmed, truncated: false }
+  }
+}
+
+export interface ToolCallDisplay {
+  hasArgs: boolean
+  summary: string
+  titleSummary: string
+  formattedText: string
+  truncated: boolean
+}
+
+/** 单次解析同时产出工具调用的折叠摘要、title 与格式化全文，避免同帧重复 JSON.parse。 */
+export function inspectToolCallArgs(
+  name: string,
+  args: string,
+  maxChars = TOOL_ARGS_DISPLAY_LIMIT,
+): ToolCallDisplay {
+  const trimmed = args.trim()
+  if (!trimmed) {
+    return { hasArgs: false, summary: '', titleSummary: '', formattedText: '', truncated: false }
+  }
+  if (trimmed.length > maxChars) {
+    const head = collapseLine(trimmed.slice(0, SUMMARY_SCAN_LIMIT))
+    return {
+      hasArgs: true,
+      summary: truncateText(head, 80),
+      titleSummary: truncateText(head, 200),
+      formattedText: trimmed.slice(0, maxChars),
+      truncated: true,
+    }
+  }
+  try {
+    const parsed: unknown = JSON.parse(trimmed)
+    if (!hasParsedToolArgs(parsed)) {
+      return { hasArgs: false, summary: '', titleSummary: '', formattedText: '', truncated: false }
+    }
+    const pretty = JSON.stringify(parsed, null, 2)
+    const truncated = pretty.length > maxChars
+    return {
+      hasArgs: true,
+      summary: summarizeParsedArgs(name, parsed, trimmed, 80),
+      titleSummary: summarizeParsedArgs(name, parsed, trimmed, 200),
+      formattedText: truncated ? pretty.slice(0, maxChars) : pretty,
+      truncated,
+    }
+  } catch {
+    const head = collapseLine(trimmed.slice(0, SUMMARY_SCAN_LIMIT))
+    return {
+      hasArgs: true,
+      summary: truncateText(head, 80),
+      titleSummary: truncateText(head, 200),
+      formattedText: trimmed,
+      truncated: false,
+    }
+  }
+}
+
+/** 提取工具结果 / 历史 bash 卡片的单行折叠摘要（bash 优先取命令，toolResult 取首条非空行）。 */
+export function toolResultSummary(msg: AgentChatMessage, maxLen = 80): string {
+  for (const b of msg.blocks) {
+    if (b.kind === 'bash') {
+      const cmd = collapseLine(b.command.slice(0, SUMMARY_SCAN_LIMIT))
+      if (cmd) return truncateText(cmd, maxLen)
+      const firstLine = firstNonEmptyLine(b.output)
+      if (firstLine) return truncateText(firstLine, maxLen)
+    } else if (b.kind === 'toolResult') {
+      const firstLine = firstNonEmptyLine(b.text)
+      if (firstLine) return truncateText(firstLine, maxLen)
+    }
+  }
+  return ''
+}
+
+/** 提取助手消息可复制的 Markdown 文本（仅含 text 块，排除 thinking 与 toolCall 噪声）。 */
+export function assistantCopyText(msg: AgentChatMessage): string {
+  return msg.blocks
+    .filter((b): b is Extract<AgentChatBlock, { kind: 'text' }> => b.kind === 'text')
+    .map((b) => b.text)
+    .filter((s) => s.trim().length > 0)
+    .join('\n\n')
+}
+
 export function runEntities(run: AgentRunSummary | undefined): AgentEntityRefSeed[] {
   if (!run) return []
   try {

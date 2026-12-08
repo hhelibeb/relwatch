@@ -110,7 +110,8 @@ export function useAgentFind(options: UseAgentFindOptions) {
     handleInputKeydown: handleFindInputKeydown,
   } = useElementFind({
     container: options.scrollRef,
-    skipSelector: 'button, .md-code-lang',
+    // 跳过按钮与工具折叠行摘要：摘要是正文/参数的预览，不跳过会在折叠行和展开正文各命中一次
+    skipSelector: 'button, .md-code-lang, .agent-ws-tool-summary',
     contentSource: () => findContentSource.value,
     isStreaming: options.isStreaming,
     shouldHandle: () => findScopeInside.value,

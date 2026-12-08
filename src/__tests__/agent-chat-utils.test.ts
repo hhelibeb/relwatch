@@ -2,11 +2,15 @@ import { describe, it, expect } from 'vitest'
 import type { AgentChatMessage, AgentRunSummary } from '../api/agent'
 import { InvokeI18nError } from '../api/client'
 import {
+  assistantCopyText,
   bashExitLabel,
   canRetry,
   errorKey,
   escapeRegExp,
   formatCostUsd,
+  formatToolArgs,
+  hasToolArgs,
+  inspectToolCallArgs,
   isToolError,
   runDurationText,
   runEntities,
@@ -16,8 +20,10 @@ import {
   runModelLabel,
   splitUserBlocks,
   timeAdjacent,
+  toolCallArgsSummary,
   toolCardBody,
   toolCardName,
+  toolResultSummary,
 } from '../components/agent/agentChatUtils'
 
 /** t 替身：键 + 参数简单拼接，不依赖 i18n 全局 locale 状态（保持纯函数单测）。 */
@@ -220,6 +226,132 @@ describe('工具卡片 / 消息块辅助', () => {
     const re = new RegExp(`@${escapeRegExp('code-review.v2')}\\s*`)
     expect(re.test('@code-review.v2 ')).toBe(true)
     expect(re.test('@code-reviewXv2 ')).toBe(false)
+  })
+})
+
+describe('工具卡片摘要、完整参数格式化与消息复制提取', () => {
+  it('hasToolArgs：空串、null、空对象、空数组为假，非空参数或半截 JSON 为真', () => {
+    expect(hasToolArgs('')).toBe(false)
+    expect(hasToolArgs('   ')).toBe(false)
+    expect(hasToolArgs('null')).toBe(false)
+    expect(hasToolArgs('{}')).toBe(false)
+    expect(hasToolArgs('[]')).toBe(false)
+    expect(hasToolArgs('{"a":1}')).toBe(true)
+    expect(hasToolArgs('[1,2]')).toBe(true)
+    expect(hasToolArgs('raw-non-json')).toBe(true)
+    expect(hasToolArgs('{"command":"echo')).toBe(true)
+  })
+
+  it('toolCallArgsSummary：按工具语义提取关键参数并支持兜底与截断', () => {
+    expect(toolCallArgsSummary('bash', '{"command":"git status\\n  --short"}')).toBe('git status --short')
+    expect(toolCallArgsSummary('read', '{"path":"src/App.vue","offset":1}')).toBe('src/App.vue')
+    expect(toolCallArgsSummary('grep', '{"pattern":"TODO","path":"src/"}')).toBe('TODO · src/')
+    expect(toolCallArgsSummary('grep', '{"pattern":"TODO"}')).toBe('TODO')
+    expect(toolCallArgsSummary('web_search', '{"query":"tauri v2"}')).toBe('tauri v2')
+    // 未知工具：命中通用键或首条标量字段
+    expect(toolCallArgsSummary('custom_tool', '{"url":"https://example.com"}')).toBe('https://example.com')
+    expect(toolCallArgsSummary('custom_tool', '{"count":42,"nested":{"x":1}}')).toBe('count: 42')
+    expect(toolCallArgsSummary('custom_tool', '{"nested":{"x":1}}')).toBe('{"nested":{"x":1}}')
+    // 空对象与坏 JSON
+    expect(toolCallArgsSummary('bash', '{}')).toBe('')
+    expect(toolCallArgsSummary('bash', 'plain arg')).toBe('plain arg')
+    // 超长截断
+    expect(toolCallArgsSummary('bash', JSON.stringify({ command: 'a'.repeat(100) }), 10)).toBe('aaaaaaaaaa…')
+  })
+
+  it('formatToolArgs：合法 JSON 缩进 2 格，超长按上限保护', () => {
+    expect(formatToolArgs('')).toEqual({ text: '', truncated: false })
+    expect(formatToolArgs('{"cmd":"ls","n":1}')).toEqual({
+      text: '{\n  "cmd": "ls",\n  "n": 1\n}',
+      truncated: false,
+    })
+    expect(formatToolArgs('not-json')).toEqual({ text: 'not-json', truncated: false })
+    expect(formatToolArgs('{"command":"echo')).toEqual({ text: '{"command":"echo', truncated: false })
+    // 原始串超限
+    const huge = '{"x":"' + 'a'.repeat(50) + '"}'
+    expect(formatToolArgs(huge, 20)).toEqual({ text: huge.slice(0, 20), truncated: true })
+    // 原始串未超限但 pretty 展开后超限
+    const dense = '{"a":1,"b":2,"c":3}'
+    const prettyRes = formatToolArgs(dense, 22)
+    expect(prettyRes.truncated).toBe(true)
+    expect(prettyRes.text.length).toBe(22)
+  })
+
+  it('inspectToolCallArgs：单次解析同时返回 hasArgs、摘要与格式化全文（含半截 JSON 与超限）', () => {
+    expect(inspectToolCallArgs('ping', '{}').hasArgs).toBe(false)
+    expect(inspectToolCallArgs('ping', '[]').hasArgs).toBe(false)
+
+    const ok = inspectToolCallArgs('read', '{"path":"src/App.vue","limit":50}')
+    expect(ok.hasArgs).toBe(true)
+    expect(ok.summary).toBe('src/App.vue')
+    expect(ok.truncated).toBe(false)
+    expect(ok.formattedText).toContain('\n  "path": "src/App.vue"')
+
+    const partial = inspectToolCallArgs('bash', '{"command":"echo')
+    expect(partial.hasArgs).toBe(true)
+    expect(partial.summary).toBe('{"command":"echo')
+    expect(partial.formattedText).toBe('{"command":"echo')
+    expect(partial.truncated).toBe(false)
+
+    const huge = '{"content":"' + 'x'.repeat(100) + '"}'
+    const cut = inspectToolCallArgs('write', huge, 30)
+    expect(cut.hasArgs).toBe(true)
+    expect(cut.truncated).toBe(true)
+    expect(cut.formattedText.length).toBe(30)
+  })
+
+  it('toolResultSummary：bash 优先命令，toolResult 取首条非空行', () => {
+    const bashWithCmd: AgentChatMessage = {
+      role: 'bash',
+      timestamp: '2025-01-01T00:00:00.000Z',
+      model: null,
+      blocks: [{ kind: 'bash', command: 'pnpm test', output: 'ok', exit_code: 0, truncated: false }],
+    }
+    const bashNoCmd: AgentChatMessage = {
+      role: 'bash',
+      timestamp: '2025-01-01T00:00:00.000Z',
+      model: null,
+      blocks: [{ kind: 'bash', command: '', output: '\n  first line \nsecond', exit_code: 0, truncated: false }],
+    }
+    const resMsg: AgentChatMessage = {
+      role: 'toolResult',
+      timestamp: '2025-01-01T00:00:00.000Z',
+      model: null,
+      blocks: [{ kind: 'toolResult', id: '1', tool_name: 'read', text: '\n\nhello world\nline2', is_error: false }],
+    }
+    const emptyRes: AgentChatMessage = {
+      role: 'toolResult',
+      timestamp: '2025-01-01T00:00:00.000Z',
+      model: null,
+      blocks: [{ kind: 'toolResult', id: '2', tool_name: 'read', text: '   \n  ', is_error: false }],
+    }
+    expect(toolResultSummary(bashWithCmd)).toBe('pnpm test')
+    expect(toolResultSummary(bashNoCmd)).toBe('first line')
+    expect(toolResultSummary(resMsg)).toBe('hello world')
+    expect(toolResultSummary(emptyRes)).toBe('')
+  })
+
+  it('assistantCopyText：仅提取非空 text 块并按段落拼接', () => {
+    const msg: AgentChatMessage = {
+      role: 'assistant',
+      timestamp: '2025-01-01T00:00:00.000Z',
+      model: 'claude',
+      blocks: [
+        { kind: 'thinking', text: '内部思考' },
+        { kind: 'text', text: '第一段' },
+        { kind: 'toolCall', id: 'c1', name: 'read', args: '{"path":"a.ts"}' },
+        { kind: 'text', text: '   ' },
+        { kind: 'text', text: '第二段' },
+      ],
+    }
+    expect(assistantCopyText(msg)).toBe('第一段\n\n第二段')
+    const noText: AgentChatMessage = {
+      role: 'assistant',
+      timestamp: '2025-01-01T00:00:00.000Z',
+      model: 'claude',
+      blocks: [{ kind: 'toolCall', id: 'c1', name: 'read', args: '{}' }],
+    }
+    expect(assistantCopyText(noText)).toBe('')
   })
 })
 
