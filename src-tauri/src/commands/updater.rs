@@ -25,9 +25,22 @@
 //! 它们按 rid 从 **webview** 资源表取 `Update`，并复用 check 时写入的
 //! `proxy` / `no_proxy`。因此这里必须把 `Update` 放进 webview 资源表：
 //! 换成 AppHandle（app 级资源表）会导致插件的 download 命令取不到资源。
+//!
+//! ## 为什么要在 check 阶段写入 GitHub Token
+//!
+//! `latest.json` 里 `platforms[*].url` 是 `api.github.com/.../releases/assets/<id>`
+//! （tauri-action 的 uploadUpdaterJson 产物），未鉴权只有 60 次/小时/IP 的配额；
+//! 配额耗尽时 GitHub 直接回 403 且不带 `Retry-After`，用户只能看到
+//! 「Download request failed with status: 403 Forbidden」。走共享代理出口 IP 时
+//! 这个配额是与他人共用的，很容易耗尽。已存 Token 时带 5000 次/小时，未存则保持
+//! 匿名下载（单次更新消耗 1 次，足够）。
+//!
+//! 插件 `download` 用的是 check 时随 `Update` 带过去的 `headers`，所以 Token 必须在
+//! 这里注入：`update.headers` 会在 download 阶段被 `self.headers.clone()` 复用。
 
 use std::time::Duration;
 
+use reqwest::header::{HeaderMap, HeaderValue, AUTHORIZATION};
 use serde::Serialize;
 use serde_json::json;
 use tauri::{Manager, ResourceId, State, Webview};
@@ -133,7 +146,27 @@ pub async fn updater_check(
     proxy_mode: String,
     proxy_url: String,
 ) -> Result<Option<UpdaterMetadata>, String> {
-    let result = updater_check_impl(&webview, timeout_ms, &proxy_mode, &proxy_url).await;
+    // Token 读取（解密 + v1 迁移回写）是同步 SQLite I/O，放 spawn_blocking；
+    // 读失败视作未配置，退回匿名下载。
+    let token = {
+        let pool = state.db.clone();
+        tokio::task::spawn_blocking(move || {
+            let conn = pool.get().ok()?;
+            read_github_token(&conn)
+        })
+        .await
+        .ok()
+        .flatten()
+    };
+
+    let result = updater_check_impl(
+        &webview,
+        timeout_ms,
+        &proxy_mode,
+        &proxy_url,
+        token.as_deref(),
+    )
+    .await;
 
     // 写操作日志：检查成功（发现/最新）与失败都记录；日志写入失败不阻塞更新链路。
     // 先在主线程把日志参数整理好（result 非 Copy），再 move 进 spawn_blocking 闭包。
@@ -155,6 +188,7 @@ async fn updater_check_impl(
     timeout_ms: u64,
     proxy_mode: &str,
     proxy_url: &str,
+    github_token: Option<&str>,
 ) -> Result<Option<UpdaterMetadata>, String> {
     let mut builder = webview
         .updater_builder()
@@ -165,7 +199,7 @@ async fn updater_check_impl(
         crate::net::ProxyDecision::System => {}
     }
 
-    let Some(update) = builder
+    let Some(mut update) = builder
         .build()
         .map_err(|e| e.to_string())?
         .check()
@@ -174,6 +208,9 @@ async fn updater_check_impl(
     else {
         return Ok(None);
     };
+
+    let download_host = update.download_url.host_str().map(str::to_owned);
+    attach_github_token(&mut update.headers, download_host.as_deref(), github_token);
 
     // Update.date 是 time 0.3 的 OffsetDateTime；项目统一用 chrono（time 仅随插件传递依赖引入），
     // 这里经 unix 时间戳转换，避免为格式化再直接依赖 time。
@@ -195,6 +232,30 @@ async fn updater_check_impl(
         body,
         raw_json,
     }))
+}
+
+/// 读取已配置的 GitHub Token（解密后的明文）。未配置 / 解密失败 → `None`（匿名下载）。
+fn read_github_token(conn: &rusqlite::Connection) -> Option<String> {
+    crate::credential::read_credential(conn, db::settings::KEY_GITHUB_TOKEN)
+}
+
+/// 把已存的 GitHub Token 注入下载请求头，返回是否注入。
+///
+/// 只对 `api.github.com` 注入：Token 会随请求发往 `latest.json` 里声明的主机，
+/// 而该 JSON 只受端点域名保护（签名只覆盖安装包本身），不加主机白名单等于把
+/// Token 交给远端配置。
+fn attach_github_token(headers: &mut HeaderMap, host: Option<&str>, token: Option<&str>) -> bool {
+    if host != Some("api.github.com") {
+        return false;
+    }
+    let Some(token) = token.map(str::trim).filter(|t| !t.is_empty()) else {
+        return false;
+    };
+    let Ok(value) = HeaderValue::from_str(&format!("Bearer {token}")) else {
+        return false;
+    };
+    headers.insert(AUTHORIZATION, value);
+    true
 }
 
 /// 写「开始下载更新」操作日志。由前端在调用 `Update.downloadAndInstall()` 之前触发。
@@ -365,5 +426,76 @@ mod tests {
         let args = logged_args(&entry);
         assert!(!args.contains("hunter2"), "凭据泄露到日志: {args}");
         assert!(args.contains("***:***@10.0.0.1:3128"));
+    }
+
+    // ── GitHub Token 注入（下载阶段 403 的主要成因，见模块头注释）──
+
+    /// 落一条加密 Token 后走真实凭据管道读取，验证「有则用、无则匿名」。
+    fn token_from_memory_db(token: Option<&str>) -> Option<String> {
+        let conn = crate::db::init::init_memory_db().unwrap();
+        crate::crypto::set_test_master_key();
+        if let Some(t) = token {
+            let encrypted = crate::crypto::encrypt(t);
+            db::settings::set_setting(&conn, db::settings::KEY_GITHUB_TOKEN, &encrypted).unwrap();
+        }
+        read_github_token(&conn)
+    }
+
+    #[test]
+    fn stored_token_is_attached_as_bearer() {
+        let token = token_from_memory_db(Some("ghp_stored"));
+        let mut headers = HeaderMap::new();
+        assert!(attach_github_token(
+            &mut headers,
+            Some("api.github.com"),
+            token.as_deref()
+        ));
+        assert_eq!(
+            headers.get(AUTHORIZATION).and_then(|v| v.to_str().ok()),
+            Some("Bearer ghp_stored")
+        );
+    }
+
+    #[test]
+    fn missing_token_keeps_anonymous_download() {
+        // 未配置 Token（含空值）→ 不注入头部，仍走未鉴权下载
+        for stored in [None, Some("")] {
+            let mut headers = HeaderMap::new();
+            assert!(!attach_github_token(
+                &mut headers,
+                Some("api.github.com"),
+                token_from_memory_db(stored).as_deref()
+            ));
+            assert!(headers.is_empty(), "stored={stored:?}");
+        }
+    }
+
+    #[test]
+    fn token_is_not_leaked_to_other_hosts() {
+        let mut headers = HeaderMap::new();
+        assert!(!attach_github_token(
+            &mut headers,
+            Some("example.com"),
+            Some("ghp_stored")
+        ));
+        assert!(headers.is_empty());
+        // 浏览器下载地址（releases/download）不需要也不应该有 Authorization
+        assert!(!attach_github_token(
+            &mut headers,
+            Some("github.com"),
+            Some("ghp_stored")
+        ));
+        assert!(headers.is_empty());
+    }
+
+    #[test]
+    fn blank_token_is_not_attached() {
+        let mut headers = HeaderMap::new();
+        assert!(!attach_github_token(
+            &mut headers,
+            Some("api.github.com"),
+            Some("   ")
+        ));
+        assert!(headers.is_empty());
     }
 }
