@@ -61,7 +61,8 @@ defineExpose({ clearThemePreview })
 
 <template>
   <div class="settings-form">
-    <div class="setting-row">
+    <div class="setting-section-title">{{ t('settings.section_appearance') }}</div>
+    <div class="setting-row" data-setting-key="language">
       <span class="setting-label" :data-dirty="dirtyFields.has('language') || null">
         {{ t('settings.language') }}<svg class="label-icon"><use href="/icons.svg#language-icon" /></svg>
       </span>
@@ -74,7 +75,7 @@ defineExpose({ clearThemePreview })
         @select="onSelectLang"
       />
     </div>
-    <div class="setting-row">
+    <div class="setting-row" data-setting-key="theme">
       <span class="setting-label" :data-dirty="dirtyFields.has('theme') || null">{{ t('settings.theme') }}</span>
       <BaseSelect
         ref="themeSelectRef"
@@ -86,7 +87,7 @@ defineExpose({ clearThemePreview })
         @select="onSelectTheme"
       />
     </div>
-    <div class="setting-row">
+    <div class="setting-row" data-setting-key="font_scale">
       <span class="setting-label" :data-dirty="dirtyFields.has('font_scale') || null">{{ t('settings.font_scale') }}</span>
       <BaseSelect
         :model-value="normalizedFontScale"
@@ -94,11 +95,7 @@ defineExpose({ clearThemePreview })
         @select="onSelectFontScale"
       />
     </div>
-    <label class="setting-row setting-row-checkbox">
-      <input type="checkbox" v-model="form.minimize_to_tray" />
-      <span class="setting-label" :data-dirty="dirtyFields.has('minimize_to_tray') || null">{{ t('settings.minimize_tray') }}</span>
-    </label>
-    <label class="setting-row setting-row-checkbox">
+    <label class="setting-row setting-row-checkbox" data-setting-key="show_source_type_icons">
       <input type="checkbox" v-model="form.show_source_type_icons" />
       <span class="setting-label" :data-dirty="dirtyFields.has('show_source_type_icons') || null">{{ t('settings.show_source_type_icons') }}</span>
     </label>

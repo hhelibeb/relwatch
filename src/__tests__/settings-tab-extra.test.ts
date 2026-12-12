@@ -755,9 +755,9 @@ describe('SettingsTab — 条件渲染', () => {
   it('fetch_history=true 时显示 fetch_history_count 输入框', async () => {
     const wrapper = mountSettings(createSettings({ fetch_history: true }))
 
-    const numberInputs = wrapper.findAll('input[type="number"]')
-    // 应该至少有 3 个 number input: poll_interval, log_retention, fetch_history_count
-    expect(numberInputs.length).toBeGreaterThanOrEqual(3)
+    const historyCountRow = wrapper.find('[data-setting-key="fetch_history_count"]')
+    expect(historyCountRow.exists()).toBe(true)
+    expect(historyCountRow.find('input[type="number"]').exists()).toBe(true)
   })
 
   it('AI tab 中 deepseek_enabled=false 时隐藏 AI 配置项', async () => {
@@ -812,6 +812,8 @@ describe('SettingsTab — Tab 导航与版本', () => {
 
     await clickSidebar(wrapper, 'settings.data')
     expect(wrapper.findAll('.backup-actions button').length).toBe(2)
+    expect(wrapper.find('[data-setting-key="log_retention_days"]').exists()).toBe(true)
+    expect(wrapper.find('[data-setting-key="enable_usage_stats"]').exists()).toBe(true)
   })
 
   it('点击 GitHub 按钮调用 openReleaseUrl', async () => {

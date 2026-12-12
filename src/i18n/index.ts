@@ -73,6 +73,16 @@ export function tm(key: string, args: Record<string, string>): string {
   return resolveSettingKeys(text)
 }
 
+/** 获取指定 key 在全部语言字典中的文案（用于双语搜索匹配） */
+export function tAllLocales(key: string): string[] {
+  const out: string[] = []
+  for (const dict of Object.values(messages)) {
+    const val = dict[key]
+    if (val !== undefined) out.push(val)
+  }
+  return out
+}
+
 export const languages = [
   { value: 'zh-CN', label: '中文' },
   { value: 'en-US', label: 'English' },

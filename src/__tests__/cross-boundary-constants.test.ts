@@ -6,6 +6,7 @@ import {
   AGENT_TIMEOUT_MAX,
   AGENT_TIMEOUT_MIN,
 } from '../api/agent'
+import { DEEPSEEK_PROMPT_FIXED_SUFFIX } from '../api/settings'
 import { MAIN_MIN_HEIGHT, MAIN_MIN_WIDTH } from '../composables/useAgentPanelLayout'
 
 const root = process.cwd()
@@ -54,5 +55,18 @@ describe('跨端手工同步常量静态对拍', () => {
     expect(AGENT_TIMEOUT_MAX).toBe(
       extractNumber(be, /const MAX_AGENT_TIMEOUT_SECONDS:\s*i64\s*=\s*(\d+)/, 'MAX_AGENT_TIMEOUT_SECONDS'),
     )
+  })
+
+  it('AI 固定提示词后缀：src/api/settings.ts ↔ src-tauri/src/db/settings.rs', () => {
+    const be = readProjectFile('src-tauri/src/db/settings.rs')
+    const blockMatch = be.match(
+      /pub const DEEPSEEK_PROMPT_FIXED_SUFFIX:\s*&str\s*=\s*concat!\(([\s\S]*?)\);/,
+    )
+    expect(blockMatch, 'db/settings.rs 中应声明 DEEPSEEK_PROMPT_FIXED_SUFFIX').not.toBeNull()
+    const literals = [...blockMatch![1].matchAll(/"((?:[^"\\]|\\.)*)"/g)].map(
+      (m) => JSON.parse(`"${m[1]}"`) as string,
+    )
+    expect(literals.length).toBeGreaterThan(0)
+    expect(DEEPSEEK_PROMPT_FIXED_SUFFIX).toBe(literals.join(''))
   })
 })

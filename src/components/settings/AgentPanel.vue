@@ -23,9 +23,16 @@ export interface AgentDraftForm {
 }
 
 const draft = defineModel<AgentDraftForm>('draft', { required: true })
+const props = defineProps<{
+  dirtyFields?: Set<string>
+}>()
 
 const ui = useUiStore()
 const newAgentSkill = ref('')
+
+function isDirty(key: string): true | null {
+  return props.dirtyFields?.has(key) ? true : null
+}
 
 function addAgentSkill() {
   const p = newAgentSkill.value.trim()
@@ -47,28 +54,15 @@ function removeAgentSkill(index: number) {
   <div class="settings-form">
     <div class="setting-section-title">{{ t('agent.section_title') }}</div>
     <p class="setting-section-desc">{{ t('agent.section_desc') }}</p>
-    <label class="setting-row setting-row-checkbox">
+    <label class="setting-row setting-row-checkbox" data-setting-key="agent.enabled">
       <input type="checkbox" v-model="draft.enabled" />
-      <span class="setting-label">{{ t('agent.enabled_global') }}</span>
+      <span class="setting-label" :data-dirty="isDirty('enabled')">{{ t('agent.enabled_global') }}</span>
     </label>
     <template v-if="draft.enabled">
-      <label class="setting-row">
-        <span class="setting-label">{{ t('agent.type') }}</span>
-        <select v-model="draft.agentType" class="select-input setting-select">
-          <option value="pi">{{ t('agent.type_pi') }}</option>
-        </select>
-      </label>
-      <label class="setting-row">
-        <span class="setting-label">{{ t('agent.binary_path') }}</span>
-        <input
-          type="text"
-          v-model="draft.binary"
-          :placeholder="t('agent.binary_path_placeholder')"
-          class="setting-input"
-        />
-      </label>
-      <label class="setting-row">
-        <span class="setting-label">{{ t('agent.model') }}</span>
+      <hr class="setting-divider" />
+      <div class="setting-sub-title">{{ t('settings.section_agent_basic') }}</div>
+      <label class="setting-row" data-setting-key="agent.model">
+        <span class="setting-label" :data-dirty="isDirty('model')">{{ t('agent.model') }}</span>
         <input
           type="text"
           v-model="draft.model"
@@ -76,8 +70,8 @@ function removeAgentSkill(index: number) {
           class="setting-input"
         />
       </label>
-      <label class="setting-row">
-        <span class="setting-label">{{ t('agent.working_dir') }}</span>
+      <label class="setting-row" data-setting-key="agent.working_dir">
+        <span class="setting-label" :data-dirty="isDirty('workingDir')">{{ t('agent.working_dir') }}</span>
         <input
           type="text"
           v-model="draft.workingDir"
@@ -85,8 +79,8 @@ function removeAgentSkill(index: number) {
           class="setting-input"
         />
       </label>
-      <label class="setting-row">
-        <span class="setting-label">{{ t('agent.prompt_suffix') }}</span>
+      <label class="setting-row" data-setting-key="agent.prompt_suffix">
+        <span class="setting-label" :data-dirty="isDirty('promptSuffix')">{{ t('agent.prompt_suffix') }}</span>
         <input
           type="text"
           v-model="draft.promptSuffix"
@@ -94,30 +88,8 @@ function removeAgentSkill(index: number) {
           class="setting-input"
         />
       </label>
-      <label class="setting-row">
-        <span class="setting-label">{{ t('agent.timeout_seconds') }}</span>
-        <input
-          type="number"
-          v-model.number="draft.timeout"
-          :min="AGENT_TIMEOUT_MIN"
-          :max="AGENT_TIMEOUT_MAX"
-          class="setting-input setting-input-narrow agent-num-input"
-        />
-      </label>
-      <label class="setting-row">
-        <span class="setting-label">{{ t('agent.max_concurrency') }}</span>
-        <input
-          type="number"
-          v-model.number="draft.maxConcurrency"
-          min="1"
-          :max="AGENT_MAX_CONCURRENCY_LIMIT"
-          class="setting-input setting-input-narrow agent-num-input"
-          :title="t('agent.max_concurrency_hint')"
-        />
-      </label>
-      <p class="setting-section-desc agent-concurrency-hint">{{ t('agent.max_concurrency_hint') }}</p>
-      <div class="setting-row setting-row-skills">
-        <span class="setting-label">{{ t('agent.skill_path') }}</span>
+      <div class="setting-row setting-row-skills" data-setting-key="agent.skills">
+        <span class="setting-label" :data-dirty="isDirty('skills')">{{ t('agent.skill_path') }}</span>
         <div class="agent-skill-list">
           <div v-for="(sp, i) in draft.skills" :key="sp" class="agent-skill-item">
             <span class="agent-skill-path" :title="sp">{{ skillShortName(sp) }}</span>
@@ -136,6 +108,46 @@ function removeAgentSkill(index: number) {
           </div>
         </div>
       </div>
+
+      <hr class="setting-divider" />
+      <div class="setting-sub-title">{{ t('settings.section_agent_runtime') }}</div>
+      <label class="setting-row" data-setting-key="agent.type">
+        <span class="setting-label" :data-dirty="isDirty('agentType')">{{ t('agent.type') }}</span>
+        <select v-model="draft.agentType" class="select-input setting-select">
+          <option value="pi">{{ t('agent.type_pi') }}</option>
+        </select>
+      </label>
+      <label class="setting-row" data-setting-key="agent.binary">
+        <span class="setting-label" :data-dirty="isDirty('binary')">{{ t('agent.binary_path') }}</span>
+        <input
+          type="text"
+          v-model="draft.binary"
+          :placeholder="t('agent.binary_path_placeholder')"
+          class="setting-input"
+        />
+      </label>
+      <label class="setting-row" data-setting-key="agent.timeout">
+        <span class="setting-label" :data-dirty="isDirty('timeout')">{{ t('agent.timeout_seconds') }}</span>
+        <input
+          type="number"
+          v-model.number="draft.timeout"
+          :min="AGENT_TIMEOUT_MIN"
+          :max="AGENT_TIMEOUT_MAX"
+          class="setting-input setting-input-narrow agent-num-input"
+        />
+      </label>
+      <label class="setting-row" data-setting-key="agent.max_concurrency">
+        <span class="setting-label" :data-dirty="isDirty('maxConcurrency')">{{ t('agent.max_concurrency') }}</span>
+        <input
+          type="number"
+          v-model.number="draft.maxConcurrency"
+          min="1"
+          :max="AGENT_MAX_CONCURRENCY_LIMIT"
+          class="setting-input setting-input-narrow agent-num-input"
+          :title="t('agent.max_concurrency_hint')"
+        />
+        <span class="setting-note">{{ t('agent.max_concurrency_hint') }}</span>
+      </label>
     </template>
   </div>
 </template>
@@ -143,10 +155,6 @@ function removeAgentSkill(index: number) {
 <style scoped>
 .agent-num-input {
   width: calc(8ch * 1.25);
-}
-
-.agent-concurrency-hint {
-  margin-top: -4px;
 }
 
 .setting-row-skills {
@@ -202,7 +210,7 @@ function removeAgentSkill(index: number) {
 
 .agent-skill-remove:hover {
   color: var(--danger);
-  background: var(--bg-hover);
+  background: var(--hover-surface);
 }
 
 .agent-skill-add {

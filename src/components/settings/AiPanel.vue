@@ -1,9 +1,11 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import type { AppSettings } from '../../api/settings'
+import {
+  DEEPSEEK_PROMPT_FIXED_SUFFIX,
+  type AppSettings,
+  type CredentialKind,
+} from '../../api/settings'
 import { t } from '../../i18n'
-
-const DEEPSEEK_PROMPT_SUFFIX = '请严格按以下 JSON 格式返回（不要包含其他内容）：\n{"summary":"简短中文摘要","importance":"大|中|小"}'
 
 const form = defineModel<AppSettings>('form', { required: true })
 defineProps<{
@@ -16,6 +18,7 @@ const emit = defineEmits<{
   'update:deepseekApiKey': [value: string]
   openAiUsage: []
   testConnection: []
+  clearCredential: [kind: Extract<CredentialKind, 'deepseek_api_key'>]
 }>()
 
 function resolveChatCompletionUrl(baseUrl: string): string {
@@ -35,35 +38,38 @@ const resolvedEndpointPreview = computed(() => {
 
 <template>
   <div class="settings-form">
-    <div class="setting-row">
-      <button class="btn-secondary" @click="emit('openAiUsage')">{{ t('settings.ai_usage_stats') }}</button>
-      <span class="setting-hint">{{ t('settings.ai_usage_stats_hint') }}</span>
-    </div>
-    <label class="setting-row setting-row-checkbox">
+    <div class="setting-section-title">{{ t('settings.section_ai') }}</div>
+    <label class="setting-row setting-row-checkbox" data-setting-key="deepseek_enabled">
       <input type="checkbox" v-model="form.deepseek_enabled" />
       <span class="setting-label" :data-dirty="dirtyFields.has('deepseek_enabled') || null">{{ t('settings.enable_ai') }}</span>
     </label>
+
     <template v-if="form.deepseek_enabled">
-      <label class="setting-row setting-row-checkbox">
-        <input type="checkbox" v-model="form.deepseek_proxy_bypass" />
-        <span class="setting-label" :data-dirty="dirtyFields.has('deepseek_proxy_bypass') || null">{{ t('settings.deepseek_proxy_bypass') }}</span>
-      </label>
-      <label class="setting-row setting-row-checkbox">
-        <input type="checkbox" v-model="form.deepseek_translate_release" />
-        <span class="setting-label" :data-dirty="dirtyFields.has('deepseek_translate_release') || null">{{ t('settings.translate_release') }}</span>
-        <span class="setting-hint">{{ t('settings.translate_release_desc') }}</span>
-      </label>
-      <label class="setting-row">
-        <span class="setting-label" :data-dirty="dirtyFields.has('deepseek_api_key') || null">{{ t('settings.api_key') }}</span>
-        <input
-          type="password"
-          :value="deepseekApiKey"
-          :placeholder="form.deepseek_api_key_set ? t('settings.api_key_set') : t('settings.api_key_input')"
-          class="setting-input"
-          @input="emit('update:deepseekApiKey', ($event.target as HTMLInputElement).value)"
-        />
-      </label>
-      <label class="setting-row">
+      <hr class="setting-divider" />
+      <div class="setting-sub-title">{{ t('settings.section_ai_connection') }}</div>
+      <div class="setting-row" data-setting-key="deepseek_api_key">
+        <label class="setting-label" for="setting-deepseek-api-key" :data-dirty="dirtyFields.has('deepseek_api_key') || null">{{ t('settings.api_key') }}</label>
+        <div class="credential-input-row">
+          <input
+            id="setting-deepseek-api-key"
+            type="password"
+            :value="deepseekApiKey"
+            :placeholder="form.deepseek_api_key_set ? t('settings.api_key_set') : t('settings.api_key_input')"
+            class="setting-input"
+            @input="emit('update:deepseekApiKey', ($event.target as HTMLInputElement).value)"
+          />
+          <button
+            v-if="form.deepseek_api_key_set && !deepseekApiKey"
+            type="button"
+            class="btn-secondary credential-action-btn"
+            data-testid="clear-deepseek-api-key"
+            @click="emit('clearCredential', 'deepseek_api_key')"
+          >
+            {{ t('settings.credential_clear') }}
+          </button>
+        </div>
+      </div>
+      <label class="setting-row" data-setting-key="deepseek_model">
         <span class="setting-label" :data-dirty="dirtyFields.has('deepseek_model') || null">{{ t('settings.model') }}</span>
         <input
           type="text"
@@ -72,7 +78,7 @@ const resolvedEndpointPreview = computed(() => {
           class="setting-input"
         />
       </label>
-      <label class="setting-row">
+      <label class="setting-row" data-setting-key="deepseek_base_url">
         <span class="setting-label" :data-dirty="dirtyFields.has('deepseek_base_url') || null">{{ t('settings.api_url') }}</span>
         <input
           type="text"
@@ -82,7 +88,25 @@ const resolvedEndpointPreview = computed(() => {
         />
         <span v-if="resolvedEndpointPreview" class="setting-note">{{ t('settings.endpoint_preview', resolvedEndpointPreview) }}</span>
       </label>
-      <label class="setting-row setting-row-textarea">
+      <label class="setting-row setting-row-checkbox" data-setting-key="deepseek_proxy_bypass">
+        <input type="checkbox" v-model="form.deepseek_proxy_bypass" />
+        <span class="setting-label" :data-dirty="dirtyFields.has('deepseek_proxy_bypass') || null">{{ t('settings.deepseek_proxy_bypass') }}</span>
+      </label>
+      <div class="setting-row" data-setting-key="deepseek_test_connection">
+        <button type="button" class="btn-secondary ai-inline-btn" :disabled="testingDeepseek" @click="emit('testConnection')">
+          {{ testingDeepseek ? t('settings.testing') : t('settings.test_connection') }}
+        </button>
+        <span class="setting-hint">{{ t('settings.test_connection_hint') }}</span>
+      </div>
+
+      <hr class="setting-divider" />
+      <div class="setting-sub-title">{{ t('settings.section_ai_features') }}</div>
+      <label class="setting-row setting-row-checkbox" data-setting-key="deepseek_translate_release">
+        <input type="checkbox" v-model="form.deepseek_translate_release" />
+        <span class="setting-label" :data-dirty="dirtyFields.has('deepseek_translate_release') || null">{{ t('settings.translate_release') }}</span>
+        <span class="setting-hint">{{ t('settings.translate_release_desc') }}</span>
+      </label>
+      <label class="setting-row setting-row-textarea" data-setting-key="deepseek_prompt">
         <span class="setting-label" :data-dirty="dirtyFields.has('deepseek_prompt') || null">{{ t('settings.deepseek_prompt') }}</span>
         <textarea
           v-model="form.deepseek_prompt"
@@ -91,10 +115,10 @@ const resolvedEndpointPreview = computed(() => {
           rows="10"
         />
         <div class="setting-prompt-fixed">
-          <code>{{ DEEPSEEK_PROMPT_SUFFIX }}</code>
+          <code>{{ DEEPSEEK_PROMPT_FIXED_SUFFIX }}</code>
         </div>
       </label>
-      <label class="setting-row">
+      <label class="setting-row" data-setting-key="deepseek_min_importance">
         <span class="setting-label" :data-dirty="dirtyFields.has('deepseek_min_importance') || null">{{ t('settings.notify_threshold') }}</span>
         <select v-model="form.deepseek_min_importance" class="select-input setting-select">
           <option value="小">{{ t('settings.importance_any') }}</option>
@@ -102,22 +126,27 @@ const resolvedEndpointPreview = computed(() => {
           <option value="大">{{ t('settings.importance_high_only') }}</option>
         </select>
       </label>
-      <label class="setting-row setting-row-checkbox">
+      <label class="setting-row setting-row-checkbox" data-setting-key="show_importance">
         <input type="checkbox" v-model="form.show_importance" />
         <span class="setting-label" :data-dirty="dirtyFields.has('show_importance') || null">{{ t('settings.show_importance') }}</span>
         <span class="setting-hint">{{ t('settings.show_importance_hint') }}</span>
       </label>
-      <div class="setting-row">
-        <button class="btn-secondary" :disabled="testingDeepseek" @click="emit('testConnection')">
-          {{ testingDeepseek ? t('settings.testing') : t('settings.test_connection') }}
-        </button>
-        <span class="setting-hint">{{ t('settings.test_connection_hint') }}</span>
-      </div>
     </template>
+
+    <hr class="setting-divider" />
+    <div class="setting-sub-title">{{ t('settings.section_ai_usage') }}</div>
+    <div class="setting-row" data-setting-key="ai_usage_stats">
+      <button type="button" class="btn-secondary ai-inline-btn" @click="emit('openAiUsage')">{{ t('settings.ai_usage_stats') }}</button>
+      <span class="setting-hint">{{ t('settings.ai_usage_stats_hint') }}</span>
+    </div>
   </div>
 </template>
 
 <style scoped>
+.ai-inline-btn {
+  align-self: flex-start;
+}
+
 .setting-textarea {
   width: 100%;
   min-height: 120px;

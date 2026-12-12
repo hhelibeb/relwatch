@@ -8,6 +8,14 @@ export type { AppSettings } from '../bindings'
 /** 凭据 kind：与后端 `CREDENTIAL_KINDS` 注册表一一对应。 */
 export type CredentialKind = 'deepseek_api_key' | 'github_token' | 'youtube_api_key' | 'bilibili_cookie'
 
+/**
+ * 固定追加在用户可编辑提示词后的 JSON 格式约束。
+ * 必须与 Rust 端 `src-tauri/src/db/settings.rs` 的 `DEEPSEEK_PROMPT_FIXED_SUFFIX` 保持逐字符一致
+ * （由 `cross-boundary-constants.test.ts` 静态对拍守卫）。
+ */
+export const DEEPSEEK_PROMPT_FIXED_SUFFIX =
+  '请严格按以下 JSON 格式返回（不要包含其他内容）：\n{"summary":"简短中文摘要","importance":"大|中|小"}'
+
 export async function getSettings(): Promise<AppSettings> {
   return invokeI18nFn(commands.getSettings)
 }

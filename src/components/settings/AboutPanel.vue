@@ -53,7 +53,7 @@ const showUpdateDownloadPage = computed(() => updateErrorKind.value !== 'unsuppo
     </div>
     <hr class="setting-divider" />
     <div class="setting-section-title">{{ t('update.section_title') }}</div>
-    <div class="setting-row setting-row-checkbox">
+    <div class="setting-row setting-row-checkbox" data-setting-key="app_update">
       <span class="setting-label">{{ t('update.current_version') }} <strong>v{{ updateCurrentVersion }}</strong></span>
       <button
         class="btn-secondary"

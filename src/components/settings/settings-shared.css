@@ -10,6 +10,8 @@
   display: flex;
   flex-direction: column;
   gap: 6px;
+  border-radius: var(--radius-sm);
+  transition: background var(--dur-overlay) var(--ease-out), box-shadow var(--dur-overlay) var(--ease-out);
 }
 
 .setting-label {
@@ -95,6 +97,13 @@
   margin: 0;
 }
 
+.setting-sub-title {
+  font-size: var(--fs-body);
+  font-weight: 600;
+  color: var(--text);
+  margin: 4px 0 -4px;
+}
+
 .setting-section-desc {
   font-size: var(--fs-meta);
   color: var(--text-muted);
@@ -110,4 +119,25 @@
   width: 100%;
   margin-left: 0;
   margin-top: -2px;
+}
+
+.credential-input-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.credential-input-row .setting-input {
+  flex: 1;
+  min-width: 0;
+}
+
+.credential-action-btn {
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.setting-row-flash {
+  background: var(--primary-soft-bg);
+  box-shadow: 0 0 0 4px var(--primary-soft-bg);
 }

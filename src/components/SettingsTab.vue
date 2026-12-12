@@ -1,9 +1,10 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, nextTick, onUnmounted, ref, watch } from 'vue'
 import { storeToRefs } from 'pinia'
 import { version } from '../../package.json'
 import {
   type AppSettings,
+  type CredentialKind,
   testDeepseekConnection,
   exportBackup,
   importBackup,
@@ -35,6 +36,13 @@ import {
   defaultAutomationSettings,
   type AutomationSettings,
 } from '../api/automation'
+import {
+  SETTINGS_TABS,
+  TAB_SETTING_KEYS,
+  type SettingGateState,
+  type SettingSearchMatch,
+} from './settings/settingsCatalog'
+import SettingsSearch from './settings/SettingsSearch.vue'
 import GeneralPanel from './settings/GeneralPanel.vue'
 import AccountsPanel from './settings/AccountsPanel.vue'
 import DataPanel from './settings/DataPanel.vue'
@@ -59,6 +67,8 @@ const automationStore = useAutomationStore()
 const { draft: form } = storeToRefs(settingsStore)
 
 const settingsTab = ref<SettingsSubTab>('general')
+const settingsMainRef = ref<HTMLElement | null>(null)
+const settingsSearchRef = ref<InstanceType<typeof SettingsSearch> | null>(null)
 
 watch(
   () => ui.requestedSettingsTab,
@@ -69,6 +79,7 @@ watch(
   },
   { immediate: true },
 )
+
 const savingSettings = ref(false)
 const deepseekApiKey = ref('')
 const githubToken = ref('')
@@ -116,50 +127,72 @@ watch(
   { immediate: true, deep: true },
 )
 
-const agentDraft = ref<AgentDraftForm>({
-  enabled: false,
-  agentType: 'pi',
-  binary: '',
-  model: '',
-  workingDir: '',
-  promptSuffix: '',
-  timeout: 300,
-  maxConcurrency: 3,
-  skills: [],
-})
+function defaultAgentDraft(): AgentDraftForm {
+  return {
+    enabled: false,
+    agentType: 'pi',
+    binary: '',
+    model: '',
+    workingDir: '',
+    promptSuffix: '',
+    timeout: 300,
+    maxConcurrency: 3,
+    skills: [],
+  }
+}
 
-function normalizedAgentTimeout(): number {
-  const v = agentDraft.value.timeout
+const agentDraft = ref<AgentDraftForm>(defaultAgentDraft())
+const agentSavedBase = ref<AgentDraftForm>(defaultAgentDraft())
+
+function normalizedAgentTimeout(v = agentDraft.value.timeout): number {
   if (!Number.isFinite(v)) return AGENT_TIMEOUT_MIN
   return Math.min(AGENT_TIMEOUT_MAX, Math.max(AGENT_TIMEOUT_MIN, Math.floor(v)))
 }
 
-function normalizedAgentMaxConcurrency(): number {
-  const v = agentDraft.value.maxConcurrency
+function normalizedAgentMaxConcurrency(v = agentDraft.value.maxConcurrency): number {
   if (!Number.isFinite(v)) return 1
   return Math.min(AGENT_MAX_CONCURRENCY_LIMIT, Math.max(1, Math.floor(v)))
 }
 
-function agentSnapshot(): string {
-  const d = agentDraft.value
-  return JSON.stringify({
+function normalizedAgentRecord(d: AgentDraftForm) {
+  return {
     enabled: d.enabled,
-    type: d.agentType.trim() || 'pi',
-    binary: d.binary.trim() || null,
-    model: d.model.trim() || null,
-    wd: d.workingDir.trim() || null,
-    suffix: d.promptSuffix.trim() || null,
-    timeout: normalizedAgentTimeout(),
-    maxConcurrency: normalizedAgentMaxConcurrency(),
+    agentType: d.agentType.trim() || 'pi',
+    binary: d.binary.trim(),
+    model: d.model.trim(),
+    workingDir: d.workingDir.trim(),
+    promptSuffix: d.promptSuffix.trim(),
+    timeout: normalizedAgentTimeout(d.timeout),
+    maxConcurrency: normalizedAgentMaxConcurrency(d.maxConcurrency),
     skills: d.skills,
-  })
+  }
+}
+
+function agentSnapshot(d: AgentDraftForm = agentDraft.value): string {
+  return JSON.stringify(normalizedAgentRecord(d))
 }
 
 const agentSavedSnapshot = ref(agentSnapshot())
 const agentDirty = computed(() => agentSnapshot() !== agentSavedSnapshot.value)
 
+const agentDirtyFields = computed(() => {
+  const dirty = new Set<string>()
+  const cur = normalizedAgentRecord(agentDraft.value)
+  const base = normalizedAgentRecord(agentSavedBase.value)
+  if (cur.enabled !== base.enabled) dirty.add('enabled')
+  if (cur.agentType !== base.agentType) dirty.add('agentType')
+  if (cur.binary !== base.binary) dirty.add('binary')
+  if (cur.model !== base.model) dirty.add('model')
+  if (cur.workingDir !== base.workingDir) dirty.add('workingDir')
+  if (cur.promptSuffix !== base.promptSuffix) dirty.add('promptSuffix')
+  if (cur.timeout !== base.timeout) dirty.add('timeout')
+  if (cur.maxConcurrency !== base.maxConcurrency) dirty.add('maxConcurrency')
+  if (JSON.stringify(cur.skills) !== JSON.stringify(base.skills)) dirty.add('skills')
+  return dirty
+})
+
 function applyAgentConfig(cfg: AgentConfig) {
-  agentDraft.value = {
+  const next: AgentDraftForm = {
     enabled: cfg.enabled,
     agentType: cfg.agent_type,
     binary: cfg.binary ?? '',
@@ -170,7 +203,9 @@ function applyAgentConfig(cfg: AgentConfig) {
     maxConcurrency: cfg.max_concurrency,
     skills: [...cfg.skills],
   }
-  agentSavedSnapshot.value = agentSnapshot()
+  agentDraft.value = next
+  agentSavedBase.value = { ...next, skills: [...next.skills] }
+  agentSavedSnapshot.value = agentSnapshot(next)
 }
 
 async function loadAgentConfig() {
@@ -188,14 +223,14 @@ async function loadAgentConfig() {
 void loadAgentConfig()
 
 const automationDraft = ref<AutomationSettings>(defaultAutomationSettings())
+const automationSavedBase = ref<AutomationSettings>(defaultAutomationSettings())
 
 function clampInt(v: number, min: number, max: number, fallback: number): number {
   if (!Number.isFinite(v)) return fallback
   return Math.min(max, Math.max(min, Math.floor(v)))
 }
 
-function normalizedAutomationDraft(): AutomationSettings {
-  const d = automationDraft.value
+function normalizedAutomationDraft(d: AutomationSettings = automationDraft.value): AutomationSettings {
   return {
     enabled: d.enabled,
     paused: automationStore.settings.paused,
@@ -223,8 +258,22 @@ const automationDirty = computed(
   () => automationSnapshot(normalizedAutomationDraft()) !== automationSavedSnapshot.value,
 )
 
+const automationDirtyFields = computed(() => {
+  const dirty = new Set<string>()
+  const cur = normalizedAutomationDraft(automationDraft.value)
+  const base = normalizedAutomationDraft(automationSavedBase.value)
+  if (cur.enabled !== base.enabled) dirty.add('enabled')
+  if (cur.default_skip_initial_sync !== base.default_skip_initial_sync) dirty.add('default_skip_initial_sync')
+  if (cur.default_only_latest_per_poll !== base.default_only_latest_per_poll) dirty.add('default_only_latest_per_poll')
+  if (cur.default_max_age_hours !== base.default_max_age_hours) dirty.add('default_max_age_hours')
+  if (cur.default_cooldown_minutes !== base.default_cooldown_minutes) dirty.add('default_cooldown_minutes')
+  if (cur.default_max_runs_per_day !== base.default_max_runs_per_day) dirty.add('default_max_runs_per_day')
+  return dirty
+})
+
 function applyAutomationSettings(cfg: AutomationSettings) {
   automationDraft.value = { ...cfg }
+  automationSavedBase.value = { ...cfg }
   automationSavedSnapshot.value = automationSnapshot(cfg)
 }
 
@@ -261,17 +310,34 @@ const { biliLoginBusy, handleBilibiliLogin, handleClearBilibiliCookie } = useBil
   },
 })
 
+const CREDENTIAL_LABEL_KEY: Record<Exclude<CredentialKind, 'bilibili_cookie'>, string> = {
+  github_token: 'settings.github_token',
+  youtube_api_key: 'settings.youtube_api_key',
+  deepseek_api_key: 'settings.api_key',
+}
+
+async function handleClearCredential(kind: Exclude<CredentialKind, 'bilibili_cookie'>) {
+  const label = t(CREDENTIAL_LABEL_KEY[kind])
+  const confirmed = await confirmAction(t('settings.credential_clear_confirm', label), {
+    title: t('settings.credential_clear_title'),
+    kind: 'warning',
+  })
+  if (!confirmed) return
+  try {
+    await settingsStore.saveCredential(kind, '')
+    if (kind === 'github_token') githubToken.value = ''
+    else if (kind === 'youtube_api_key') youtubeApiKey.value = ''
+    else if (kind === 'deepseek_api_key') deepseekApiKey.value = ''
+    ui.showToast(t('settings.credential_cleared', label))
+  } catch (e: unknown) {
+    ui.showToast(t('settings.save_failed') + extractErrorMessage(e))
+  }
+}
+
 const appUpdate = useAppUpdate(
   () => ({ mode: settingsStore.settings.proxy_mode, url: settingsStore.settings.proxy_url.trim() }),
   () => emit('updateLogWritten'),
 )
-
-const TAB_SETTING_KEYS: Record<'general' | 'accounts' | 'appearance' | 'ai', readonly string[]> = {
-  general: ['auto_start', 'poll_interval_minutes', 'proxy_mode', 'proxy_url', 'log_retention_days', 'check_prereleases', 'fetch_history', 'fetch_history_count', 'enable_usage_stats', 'auto_read_detail'],
-  accounts: ['github_token', 'youtube_api_key', 'bilibili_cookie'],
-  appearance: ['language', 'theme', 'font_scale', 'minimize_to_tray', 'show_source_type_icons'],
-  ai: ['deepseek_enabled', 'deepseek_api_key', 'deepseek_model', 'deepseek_base_url', 'deepseek_proxy_bypass', 'deepseek_prompt', 'deepseek_min_importance', 'show_importance', 'deepseek_translate_release'],
-}
 
 const dirtyFields = computed(() => {
   const dirty = new Set<string>()
@@ -288,23 +354,119 @@ const dirtyFields = computed(() => {
 })
 
 const dirtyCount = computed(
-  () => dirtyFields.value.size + (agentDirty.value ? 1 : 0) + (automationDirty.value ? 1 : 0),
+  () => dirtyFields.value.size + agentDirtyFields.value.size + automationDirtyFields.value.size,
 )
 
-const dirtyByTab = computed(() => {
+const dirtyByTab = computed<Record<SettingsSubTab, number>>(() => {
   const f = dirtyFields.value
-  return {
-    general: TAB_SETTING_KEYS.general.filter((k) => f.has(k)).length,
-    accounts: TAB_SETTING_KEYS.accounts.filter((k) => f.has(k)).length,
-    appearance: TAB_SETTING_KEYS.appearance.filter((k) => f.has(k)).length,
-    ai: TAB_SETTING_KEYS.ai.filter((k) => f.has(k)).length,
-    agent: agentDirty.value ? 1 : 0,
-    automation: automationDirty.value ? 1 : 0,
-    about: 0,
+  const counts = {} as Record<SettingsSubTab, number>
+  for (const tab of SETTINGS_TABS) {
+    if (tab.id === 'agent') {
+      counts[tab.id] = agentDirtyFields.value.size
+    } else if (tab.id === 'automation') {
+      counts[tab.id] = automationDirtyFields.value.size
+    } else {
+      counts[tab.id] = TAB_SETTING_KEYS[tab.id].filter((k) => f.has(k)).length
+    }
   }
+  return counts
+})
+
+const showSaveAction = computed(
+  () => SETTINGS_TABS.find((tab) => tab.id === settingsTab.value)?.hasSaveAction ?? false,
+)
+
+const searchGateState = computed<SettingGateState>(() => ({
+  form: form.value,
+  agentEnabled: agentDraft.value.enabled,
+  automationEnabled: automationDraft.value.enabled,
+}))
+
+let activeFlashEl: HTMLElement | null = null
+let activeFlashTimer: ReturnType<typeof setTimeout> | null = null
+
+function clearFlashHighlight() {
+  if (activeFlashTimer) {
+    clearTimeout(activeFlashTimer)
+    activeFlashTimer = null
+  }
+  if (activeFlashEl) {
+    activeFlashEl.classList.remove('setting-row-flash')
+    activeFlashEl = null
+  }
+}
+
+function flashSettingRow(el: HTMLElement, shouldFocus: boolean) {
+  clearFlashHighlight()
+  el.scrollIntoView?.({ block: 'center', behavior: 'smooth' })
+  el.classList.add('setting-row-flash')
+  activeFlashEl = el
+  activeFlashTimer = setTimeout(() => {
+    clearFlashHighlight()
+  }, 1600)
+
+  if (shouldFocus) {
+    const focusable = el.querySelector<HTMLElement>(
+      'input:not([disabled]), select:not([disabled]), textarea:not([disabled]), button.theme-select-trigger:not([disabled])',
+    )
+    focusable?.focus({ preventScroll: true })
+  }
+}
+
+async function handleSearchSelect(match: SettingSearchMatch) {
+  clearFlashHighlight()
+  settingsTab.value = match.entry.tab
+  await nextTick()
+
+  const root = settingsMainRef.value
+  if (!root) return
+
+  const targetEl = root.querySelector<HTMLElement>(`[data-setting-key="${match.entry.key}"]`)
+  if (targetEl) {
+    flashSettingRow(targetEl, !match.entry.isAction)
+    return
+  }
+
+  if (match.gateKey) {
+    const gateEl = root.querySelector<HTMLElement>(`[data-setting-key="${match.gateKey}"]`)
+    if (gateEl) {
+      flashSettingRow(gateEl, true)
+    }
+    ui.showToast(t('settings.search_gate_toast', match.gateLabel, match.label))
+  }
+}
+
+function selectSidebarTab(tabId: SettingsSubTab) {
+  clearFlashHighlight()
+  settingsTab.value = tabId
+}
+
+// SettingsTab 在 App.vue 中通过 v-show 常驻挂载：
+// 必须按 activeTab 守卫，且外部弹窗打开时消费按键避免穿透或误跳回版本页。
+const unregisterFind = ui.registerFindHandler(() => {
+  if (ui.activeTab !== 'settings') return false
+  if (ui.hasActiveOverlay() && !settingsSearchRef.value?.isOpen()) return true
+  settingsSearchRef.value?.focusSearch()
+  return true
+})
+
+watch(
+  () => ui.activeTab,
+  (tab) => {
+    if (tab !== 'settings') {
+      settingsSearchRef.value?.clearSearch()
+      clearFlashHighlight()
+    }
+  },
+)
+
+onUnmounted(() => {
+  unregisterFind()
+  clearFlashHighlight()
 })
 
 async function handleSave() {
+  if (savingSettings.value) return
   savingSettings.value = true
   track('settings.save')
   const prevSettings = { ...settingsStore.settings }
@@ -329,7 +491,7 @@ async function handleSave() {
     if (pollChanged) prevPollInterval.value = payload.poll_interval_minutes
 
     const credentials: Array<{
-      kind: 'deepseek_api_key' | 'github_token' | 'youtube_api_key' | 'bilibili_cookie'
+      kind: CredentialKind
       refVal: typeof deepseekApiKey
     }> = [
       { kind: 'deepseek_api_key', refVal: deepseekApiKey },
@@ -399,7 +561,7 @@ function discardChanges() {
   githubToken.value = ''
   youtubeApiKey.value = ''
   bilibiliCookie.value = ''
-  void loadAgentConfig()
+  agentDraft.value = { ...agentSavedBase.value, skills: [...agentSavedBase.value.skills] }
   applyAutomationSettings(automationStore.settings)
 }
 
@@ -448,6 +610,10 @@ async function handleImportBackup() {
   track('settings.import')
   try {
     await importBackup()
+    deepseekApiKey.value = ''
+    githubToken.value = ''
+    youtubeApiKey.value = ''
+    bilibiliCookie.value = ''
     ui.showToast(t('backup.import_success'))
     emit('update', false, true)
   } catch (e: unknown) {
@@ -465,16 +631,26 @@ async function handleImportBackup() {
   <section class="tab-content">
     <div class="settings-layout">
       <aside class="settings-sidebar">
-        <button :class="{ active: settingsTab === 'general' }" @click="settingsTab = 'general'">{{ t('settings.general') }}<span v-if="dirtyByTab.general" class="sidebar-dirty-dot"></span></button>
-        <button :class="{ active: settingsTab === 'accounts' }" @click="settingsTab = 'accounts'">{{ t('settings.accounts') }}<span v-if="dirtyByTab.accounts" class="sidebar-dirty-dot"></span></button>
-        <button :class="{ active: settingsTab === 'appearance' }" @click="settingsTab = 'appearance'">{{ t('settings.appearance') }}<span v-if="dirtyByTab.appearance" class="sidebar-dirty-dot"></span></button>
-        <button :class="{ active: settingsTab === 'ai' }" @click="settingsTab = 'ai'">{{ t('settings.ai') }}<span v-if="dirtyByTab.ai" class="sidebar-dirty-dot"></span></button>
-        <button :class="{ active: settingsTab === 'agent' }" @click="settingsTab = 'agent'">{{ t('settings.agent') }}<span v-if="dirtyByTab.agent" class="sidebar-dirty-dot"></span></button>
-        <button :class="{ active: settingsTab === 'automation' }" @click="settingsTab = 'automation'">{{ t('settings.automation') }}<span v-if="dirtyByTab.automation" class="sidebar-dirty-dot"></span></button>
-        <button :class="{ active: settingsTab === 'data' }" @click="settingsTab = 'data'">{{ t('settings.data') }}</button>
-        <button :class="{ active: settingsTab === 'about' }" data-testid="settings-tab-about" @click="settingsTab = 'about'">{{ t('settings.about') }}</button>
+        <SettingsSearch
+          ref="settingsSearchRef"
+          :gate-state="searchGateState"
+          @select="handleSearchSelect"
+        />
+        <nav class="settings-nav">
+          <button
+            v-for="tab in SETTINGS_TABS"
+            :key="tab.id"
+            type="button"
+            class="settings-nav-btn"
+            :class="{ active: settingsTab === tab.id }"
+            :data-testid="`settings-tab-${tab.id}`"
+            @click="selectSidebarTab(tab.id)"
+          >
+            {{ t(tab.labelKey) }}<span v-if="dirtyByTab[tab.id]" class="sidebar-dirty-dot"></span>
+          </button>
+        </nav>
         <div class="version-row">
-          <button class="version-github-btn" title="GitHub" @click="openReleaseUrl('https://github.com/hhelibeb/relwatch')">
+          <button type="button" class="version-github-btn" title="GitHub" @click="openReleaseUrl('https://github.com/hhelibeb/relwatch')">
             <svg viewBox="0 0 19 19" width="16" height="16" fill="currentColor">
               <path fill-rule="evenodd" d="M9.356 1.85C5.05 1.85 1.57 5.356 1.57 9.694a7.84 7.84 0 0 0 5.324 7.44c.387.079.528-.168.528-.376 0-.182-.013-.805-.013-1.454-2.165.467-2.616-.935-2.616-.935-.349-.91-.864-1.143-.864-1.143-.71-.48.051-.48.051-.48.787.051 1.2.805 1.2.805.695 1.194 1.817.857 2.268.649.064-.507.27-.857.49-1.052-1.728-.182-3.545-.857-3.545-3.87 0-.857.31-1.558.8-2.104-.078-.195-.349-1 .077-2.078 0 0 .657-.208 2.14.805a7.5 7.5 0 0 1 1.946-.26c.657 0 1.328.092 1.946.26 1.483-1.013 2.14-.805 2.14-.805.426 1.078.155 1.883.078 2.078.502.546.799 1.247.799 2.104 0 3.013-1.818 3.675-3.558 3.87.284.247.528.714.528 1.454 0 1.052-.012 1.896-.012 2.156 0 .208.142.455.528.377a7.84 7.84 0 0 0 5.324-7.441c.013-4.338-3.48-7.844-7.773-7.844"/>
             </svg>
@@ -482,16 +658,22 @@ async function handleImportBackup() {
           <span class="version-text">v{{ version }}</span>
         </div>
       </aside>
-      <div class="settings-main">
+      <div ref="settingsMainRef" class="settings-main">
         <div v-if="dirtyCount > 0" class="settings-banner">
           <span class="settings-banner-text">{{ t('settings.unsaved_banner', String(dirtyCount)) }}</span>
           <div class="settings-banner-actions">
-            <button class="btn-secondary" @click="discardChanges">{{ t('settings.discard') }}</button>
-            <button class="btn-primary" @click="handleSave">{{ t('settings.save') }}</button>
+            <button type="button" class="btn-secondary" :disabled="savingSettings" @click="discardChanges">{{ t('settings.discard') }}</button>
+            <button type="button" class="btn-primary" :disabled="savingSettings" @click="handleSave">{{ t('settings.save') }}</button>
           </div>
         </div>
 
         <GeneralPanel v-if="settingsTab === 'general'" v-model:form="form" :dirty-fields="dirtyFields" />
+        <AppearancePanel
+          v-else-if="settingsTab === 'appearance'"
+          ref="appearancePanelRef"
+          v-model:form="form"
+          :dirty-fields="dirtyFields"
+        />
         <AccountsPanel
           v-else-if="settingsTab === 'accounts'"
           v-model:github-token="githubToken"
@@ -502,18 +684,7 @@ async function handleImportBackup() {
           :bili-login-busy="biliLoginBusy"
           @bilibili-login="handleBilibiliLogin"
           @clear-bilibili-cookie="handleClearBilibiliCookie"
-        />
-        <DataPanel
-          v-else-if="settingsTab === 'data'"
-          :github-token-set="form.github_token_set"
-          @export-backup="handleExportBackup"
-          @import-backup="handleImportBackup"
-        />
-        <AppearancePanel
-          v-else-if="settingsTab === 'appearance'"
-          ref="appearancePanelRef"
-          v-model:form="form"
-          :dirty-fields="dirtyFields"
+          @clear-credential="handleClearCredential"
         />
         <AiPanel
           v-else-if="settingsTab === 'ai'"
@@ -523,13 +694,21 @@ async function handleImportBackup() {
           :testing-deepseek="testingDeepseek"
           @open-ai-usage="showAiUsage = true"
           @test-connection="handleTestDeepseek"
+          @clear-credential="handleClearCredential"
         />
-        <AgentPanel v-else-if="settingsTab === 'agent'" v-model:draft="agentDraft" />
-        <AutomationPanel v-else-if="settingsTab === 'automation'" v-model:draft="automationDraft" />
+        <AgentPanel v-else-if="settingsTab === 'agent'" v-model:draft="agentDraft" :dirty-fields="agentDirtyFields" />
+        <AutomationPanel v-else-if="settingsTab === 'automation'" v-model:draft="automationDraft" :dirty-fields="automationDirtyFields" />
+        <DataPanel
+          v-else-if="settingsTab === 'data'"
+          v-model:form="form"
+          :dirty-fields="dirtyFields"
+          @export-backup="handleExportBackup"
+          @import-backup="handleImportBackup"
+        />
         <AboutPanel v-else-if="settingsTab === 'about'" :update="appUpdate" />
 
-        <div v-if="settingsTab !== 'data' && settingsTab !== 'about'" class="setting-actions">
-          <button class="btn-primary" :disabled="savingSettings" @click="handleSave">
+        <div v-if="showSaveAction" class="setting-actions">
+          <button type="button" class="btn-primary" :disabled="savingSettings" @click="handleSave">
             {{ savingSettings ? t('settings.saving') : t('settings.save') }}
           </button>
         </div>
@@ -551,15 +730,23 @@ async function handleImportBackup() {
 .settings-sidebar {
   display: flex;
   flex-direction: column;
-  gap: 2px;
-  min-width: 120px;
+  width: 168px;
+  flex-shrink: 0;
   position: sticky;
   top: 0;
+  /* sticky 自成层叠上下文；不抬高则搜索浮层（absolute）会被右侧 settings-main 中的定位元素（如下拉框）盖住 */
+  z-index: var(--z-menu);
   align-self: flex-start;
   padding: 0 12px 0 0;
 }
 
-.settings-sidebar button {
+.settings-nav {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.settings-nav-btn {
   position: relative;
   padding: 7px 10px;
   border: none;
@@ -583,19 +770,19 @@ async function handleImportBackup() {
   background: var(--warning);
 }
 
-.settings-sidebar button:hover {
+.settings-nav-btn:hover {
   background: var(--hover-surface);
   color: var(--text);
 }
 
-.settings-sidebar button.active {
+.settings-nav-btn.active {
   background: var(--bg-subtle);
   color: var(--text);
   font-weight: 600;
 }
 
 .version-row {
-  margin-top: auto;
+  margin-top: 10px;
   padding: 8px 14px 4px 11px;
   border-top: 1px solid var(--border);
   display: flex;
@@ -633,16 +820,15 @@ async function handleImportBackup() {
   height: 18px;
 }
 
-.settings-sidebar .version-github-btn {
-  padding: 0;
-}
-
 .settings-main {
   flex: 1;
   min-width: 0;
 }
 
 .settings-banner {
+  position: sticky;
+  top: 0;
+  z-index: var(--z-sticky);
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -652,6 +838,7 @@ async function handleImportBackup() {
   background: var(--warning-soft-bg);
   border: 1px solid var(--border);
   border-radius: var(--radius);
+  box-shadow: var(--shadow-sticky);
 }
 
 .settings-banner-text {
