@@ -182,3 +182,231 @@
   ${EndIf}
   Push $3
 !macroend
+
+!define /ifndef HWND_BROADCAST 0xffff
+!define /ifndef WM_WININICHANGE 0x001A
+
+; Safely add a directory to HKCU\Environment\Path without duplicating or
+!ifndef _RELWATCH_PATH_OP_OK_VAR
+  !define _RELWATCH_PATH_OP_OK_VAR
+  Var _RelWatchPathOpOk
+!endif
+
+; Safely add a directory to HKCU\Environment\Path using exact semicolon-delimited
+; segment matching (case-insensitive in NSIS).
+; Pre-checks exact registry value type and byte length via advapi32::RegGetValueW
+; (RRF_RT_ANY | RRF_NOEXPAND = 0x1000FFFF) so overlong PATH values, unsupported
+; types, or registry read errors can never truncate or overwrite the user's PATH.
+; Sets ${out_ok} to "1" when the directory is present/registered, or "0" if skipped.
+!macro AddDirToUserPath dir out_ok
+  Push $0
+  Push $1
+  Push $2
+  Push $3
+  Push $4
+  Push $5
+  Push $6
+  Push $7
+  Push $8
+  Push $R0
+  Push $R1
+  Push $R2
+  Push $R3
+  Push $R4
+
+  StrCpy $_RelWatchPathOpOk "0"
+  StrCpy $R0 "${dir}"
+  StrCpy $R1 $R0 "" -1
+  ${If} $R1 == "\"
+    StrCpy $R0 $R0 -1
+  ${EndIf}
+  StrLen $R2 $R0
+
+  ; Query HKCU\Environment\Path type ($1) and raw byte length ($2) without expanding env vars.
+  System::Call 'advapi32::RegGetValueW(i 0x80000001, w "Environment", w "Path", i 0x1000FFFF, *i 0 r1, i 0, *i 0 r2) i.r3'
+
+  ${If} $3 = 2
+    ; ERROR_FILE_NOT_FOUND: user Path value does not exist yet, safe to initialize.
+    WriteRegExpandStr HKCU "Environment" "Path" $R0
+    ${IfNot} ${Errors}
+      SendMessage ${HWND_BROADCAST} ${WM_WININICHANGE} 0 "STR:Environment" /TIMEOUT=5000
+      StrCpy $_RelWatchPathOpOk "1"
+    ${EndIf}
+  ${ElseIf} $3 <> 0
+    DetailPrint "Skipping user PATH registration: RegGetValueW failed with status $3."
+  ${ElseIf} $1 <> 1
+  ${AndIf} $1 <> 2
+    DetailPrint "Skipping user PATH registration: unsupported Path registry value type ($1)."
+  ${Else}
+    ; Convert UTF-16 byte count to characters and verify safe headroom below NSIS_MAX_STRLEN.
+    IntOp $4 $2 / 2
+    IntOp $5 $4 + $R2
+    IntOp $5 $5 + 8
+    ${If} $5 >= ${NSIS_MAX_STRLEN}
+      DetailPrint "Skipping user PATH registration: existing PATH ($4 chars) exceeds safe NSIS buffer."
+    ${Else}
+      ClearErrors
+      ReadRegStr $0 HKCU "Environment" "Path"
+      ${If} ${Errors}
+        DetailPrint "Skipping user PATH registration: ReadRegStr failed."
+      ${Else}
+        StrLen $3 $0
+        StrCpy $1 0
+        StrCpy $2 0
+        StrCpy $R3 0
+        StrCpy $R4 ""
+        ${DoWhile} $1 <= $3
+          ${If} $1 = $3
+            StrCpy $4 ";"
+          ${Else}
+            StrCpy $4 $0 1 $1
+          ${EndIf}
+          ${If} $4 == ";"
+            IntOp $5 $1 - $2
+            StrCpy $6 $0 $5 $2
+            StrCpy $7 $6
+            StrCpy $8 $7 "" -1
+            ${If} $8 == "\"
+              StrCpy $7 $7 -1
+            ${EndIf}
+            ${If} $7 == $R0
+              StrCpy $R3 1
+            ${ElseIf} $6 != ""
+              ${If} $R4 == ""
+                StrCpy $R4 $6
+              ${Else}
+                StrCpy $R4 "$R4;$6"
+              ${EndIf}
+            ${EndIf}
+            IntOp $2 $1 + 1
+          ${EndIf}
+          IntOp $1 $1 + 1
+        ${Loop}
+
+        ${If} $R3 = 1
+          StrCpy $_RelWatchPathOpOk "1"
+        ${Else}
+          ${If} $R4 == ""
+            StrCpy $R4 $R0
+          ${Else}
+            StrCpy $R4 "$R4;$R0"
+          ${EndIf}
+          ClearErrors
+          WriteRegExpandStr HKCU "Environment" "Path" $R4
+          ${IfNot} ${Errors}
+            SendMessage ${HWND_BROADCAST} ${WM_WININICHANGE} 0 "STR:Environment" /TIMEOUT=5000
+            StrCpy $_RelWatchPathOpOk "1"
+          ${EndIf}
+        ${EndIf}
+      ${EndIf}
+    ${EndIf}
+  ${EndIf}
+
+  Pop $R4
+  Pop $R3
+  Pop $R2
+  Pop $R1
+  Pop $R0
+  Pop $8
+  Pop $7
+  Pop $6
+  Pop $5
+  Pop $4
+  Pop $3
+  Pop $2
+  Pop $1
+  Pop $0
+  StrCpy ${out_ok} $_RelWatchPathOpOk
+!macroend
+
+; Safely remove exact matching directory segments from HKCU\Environment\Path.
+; Pre-checks value type and byte length via advapi32::RegGetValueW before reading.
+!macro RemoveDirFromUserPath dir
+  Push $0
+  Push $1
+  Push $2
+  Push $3
+  Push $4
+  Push $5
+  Push $6
+  Push $7
+  Push $8
+  Push $R0
+  Push $R1
+  Push $R3
+  Push $R4
+
+  StrCpy $R0 "${dir}"
+  StrCpy $R1 $R0 "" -1
+  ${If} $R1 == "\"
+    StrCpy $R0 $R0 -1
+  ${EndIf}
+
+  System::Call 'advapi32::RegGetValueW(i 0x80000001, w "Environment", w "Path", i 0x1000FFFF, *i 0 r1, i 0, *i 0 r2) i.r3'
+  ${If} $3 = 0
+  ${AndIf} $1 >= 1
+  ${AndIf} $1 <= 2
+    IntOp $4 $2 / 2
+    IntOp $5 $4 + 8
+    ${If} $5 >= ${NSIS_MAX_STRLEN}
+      DetailPrint "Skipping user PATH cleanup: existing PATH ($4 chars) exceeds safe NSIS buffer."
+    ${Else}
+      ClearErrors
+      ReadRegStr $0 HKCU "Environment" "Path"
+      ${IfNot} ${Errors}
+      ${AndIf} $0 != ""
+        StrLen $3 $0
+        StrCpy $1 0
+        StrCpy $2 0
+        StrCpy $R3 0
+        StrCpy $R4 ""
+        ${DoWhile} $1 <= $3
+          ${If} $1 = $3
+            StrCpy $4 ";"
+          ${Else}
+            StrCpy $4 $0 1 $1
+          ${EndIf}
+          ${If} $4 == ";"
+            IntOp $5 $1 - $2
+            StrCpy $6 $0 $5 $2
+            StrCpy $7 $6
+            StrCpy $8 $7 "" -1
+            ${If} $8 == "\"
+              StrCpy $7 $7 -1
+            ${EndIf}
+            ${If} $7 == $R0
+              StrCpy $R3 1
+            ${ElseIf} $6 != ""
+              ${If} $R4 == ""
+                StrCpy $R4 $6
+              ${Else}
+                StrCpy $R4 "$R4;$6"
+              ${EndIf}
+            ${EndIf}
+            IntOp $2 $1 + 1
+          ${EndIf}
+          IntOp $1 $1 + 1
+        ${Loop}
+
+        ${If} $R3 = 1
+          WriteRegExpandStr HKCU "Environment" "Path" $R4
+          SendMessage ${HWND_BROADCAST} ${WM_WININICHANGE} 0 "STR:Environment" /TIMEOUT=5000
+        ${EndIf}
+      ${EndIf}
+    ${EndIf}
+  ${EndIf}
+
+  Pop $R4
+  Pop $R3
+  Pop $R1
+  Pop $R0
+  Pop $8
+  Pop $7
+  Pop $6
+  Pop $5
+  Pop $4
+  Pop $3
+  Pop $2
+  Pop $1
+  Pop $0
+!macroend

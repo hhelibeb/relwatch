@@ -25,3 +25,7 @@ LangString webview2Downloading ${LANG_ENGLISH} "Downloading WebView2 bootstrappe
 LangString webview2InstallError ${LANG_ENGLISH} "Error: Installing WebView2 failed with exit code $1"
 LangString webview2InstallSuccess ${LANG_ENGLISH} "WebView2 installed successfully"
 LangString deleteAppData ${LANG_ENGLISH} "Delete the application data"
+LangString cliOptionsHeader ${LANG_ENGLISH} "Command-Line Tool (relwatch-cli)"
+LangString cliOptionsSubHeader ${LANG_ENGLISH} "Optional PATH registration for external AI agents and MCP clients."
+LangString cliOptionsDesc ${LANG_ENGLISH} "RelWatch includes the relwatch-cli companion tool in the installation folder. You can optionally add it to your user PATH so terminals and AI agents can invoke relwatch-cli directly."
+LangString addCliToPath ${LANG_ENGLISH} "Add relwatch-cli to current user PATH (recommended for CLI & MCP)"

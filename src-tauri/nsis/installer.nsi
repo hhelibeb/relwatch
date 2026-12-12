@@ -70,6 +70,8 @@ Var UpdateMode
 Var NoShortcutMode
 Var WixMode
 Var OldMainBinaryName
+Var AddCliToPath
+Var AddCliToPathCheckbox
 
 Name "${PRODUCTNAME}"
 BrandingText "${COPYRIGHT}"
@@ -369,6 +371,39 @@ FunctionEnd
 !define MUI_PAGE_CUSTOMFUNCTION_PRE SkipIfPassive
 !insertmacro MUI_PAGE_DIRECTORY
 
+; 5.5 Optional CLI PATH registration page
+Page custom PageCliOptions PageLeaveCliOptions
+Function PageCliOptions
+  ${If} $PassiveMode = 1
+  ${OrIf} $UpdateMode = 1
+    Abort
+  ${EndIf}
+
+  !insertmacro MUI_HEADER_TEXT "$(cliOptionsHeader)" "$(cliOptionsSubHeader)"
+  nsDialogs::Create 1018
+  Pop $0
+  ${IfThen} $(^RTL) = 1 ${|} nsDialogs::SetRTL $(^RTL) ${|}
+
+  ${NSD_CreateLabel} 0 0 100% 42u "$(cliOptionsDesc)"
+  Pop $0
+
+  ${NSD_CreateCheckbox} 0 54u 100% 12u "$(addCliToPath)"
+  Pop $AddCliToPathCheckbox
+  ${If} $AddCliToPath == "1"
+    ${NSD_Check} $AddCliToPathCheckbox
+  ${EndIf}
+
+  nsDialogs::Show
+FunctionEnd
+Function PageLeaveCliOptions
+  ${NSD_GetState} $AddCliToPathCheckbox $0
+  ${If} $0 == ${BST_CHECKED}
+    StrCpy $AddCliToPath "1"
+  ${Else}
+    StrCpy $AddCliToPath "0"
+  ${EndIf}
+FunctionEnd
+
 ; 6. Start menu shortcut page
 Var AppStartMenuFolder
 !if "${STARTMENUFOLDER}" != ""
@@ -476,6 +511,13 @@ Function .onInit
   !endif
 
   !insertmacro SetContext
+
+  ; Restore previous optional relwatch-cli PATH choice (stored in HKCU alongside HKCU\Environment\Path)
+  ReadRegStr $AddCliToPath HKCU "${MANUPRODUCTKEY}" "CliInPath"
+  ${GetOptions} $CMDLINE "/ADDPATH" $0
+  ${IfNot} ${Errors}
+    StrCpy $AddCliToPath "1"
+  ${EndIf}
 
   ${If} $INSTDIR == "${PLACEHOLDER_INSTALL_DIR}"
     ; Set default install location
@@ -711,6 +753,23 @@ Section Install
     Call CreateOrUpdateDesktopShortcut
   ${EndIf}
 
+  ; Optional user PATH registration for bundled relwatch-cli.exe
+  ${If} $AddCliToPath == "1"
+  ${AndIf} ${FileExists} "$INSTDIR\relwatch-cli.exe"
+    !insertmacro AddDirToUserPath "$INSTDIR" $0
+    ${If} $0 == "1"
+      WriteRegStr HKCU "${MANUPRODUCTKEY}" "CliInPath" "1"
+    ${Else}
+      DeleteRegValue HKCU "${MANUPRODUCTKEY}" "CliInPath"
+    ${EndIf}
+  ${ElseIf} $UpdateMode <> 1
+    ReadRegStr $0 HKCU "${MANUPRODUCTKEY}" "CliInPath"
+    ${If} $0 == "1"
+      !insertmacro RemoveDirFromUserPath "$INSTDIR"
+      DeleteRegValue HKCU "${MANUPRODUCTKEY}" "CliInPath"
+    ${EndIf}
+  ${EndIf}
+
   !ifmacrodef NSIS_HOOK_POSTINSTALL
     !insertmacro NSIS_HOOK_POSTINSTALL
   !endif
@@ -844,6 +903,9 @@ Section Uninstall
   ; We do this when not updating (to preserve the registry value on updates)
   ${If} $UpdateMode <> 1
     DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "${PRODUCTNAME}"
+    ; Remove optional relwatch-cli user PATH entry on real uninstall
+    !insertmacro RemoveDirFromUserPath "$INSTDIR"
+    DeleteRegValue HKCU "${MANUPRODUCTKEY}" "CliInPath"
   ${EndIf}
 
   ; Delete app data if the checkbox is selected
