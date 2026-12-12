@@ -21,6 +21,10 @@
   - 前端：`src/components/AgentWorkspace.vue` 及 `src/components/agent/`
   - 后端：`src-tauri/src/agent/`、`src-tauri/src/agent_rpc/`、`src-tauri/src/agent_session.rs`、`src-tauri/src/commands/agent.rs`、`src-tauri/src/services/agent_service.rs`、`src-tauri/src/db/agent.rs`
   - 本地数据：Windows 在 `%APPDATA%\RelWatch\`，Linux 在 `$XDG_DATA_HOME/RelWatch/`（含 `database.db` 的 `agent_runs` 表，以及会话文件 `agent-sessions/ws-<session_key>.jsonl`）。
+- **外部 Agent 本地控制接口**：主进程内嵌的 Named Pipe / Unix Domain Socket 控制面（默认关闭，支持 `off` / `read_only` / `read_write` 热切换），供外部 AI Agent 通过伴生命令行工具 `relwatch-cli` 调用并实时同步桌面 UI。
+  - 后端与共享协议：`src-tauri/src/local_api/`、`src-tauri/crates/relwatch-ipc/`
+  - 伴生 CLI 与 Skill：`src-tauri/crates/relwatch-cli/`、`src-tauri/crates/relwatch-cli/SKILL.md`
+  - 运行期发现文件：`%APPDATA%\RelWatch\ipc.json`（Linux 为 `$XDG_DATA_HOME/RelWatch/ipc.json`，含 `pid`、`endpoint`、会话随机 `token` 与 `protocol_version`）。
 
 排查问题时，优先查看 RelWatch 源码与上述本地数据目录。
 
