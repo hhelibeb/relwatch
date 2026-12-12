@@ -18,10 +18,18 @@ pub async fn update_settings(
     app: tauri::AppHandle,
     payload: AppSettings,
 ) -> Result<(), String> {
+    let next_local_api_mode = relwatch_ipc::LocalApiMode::parse_lossy(&payload.local_api_mode);
     let state = app.state::<AppState>();
     setting_service::update_settings(&state.db, &state.next_poll_at, payload)
         .await
-        .map_err(|e| e.to_ipc_string())
+        .map_err(|e| e.to_ipc_string())?;
+    state.local_api.apply_mode_for_app(
+        app.clone(),
+        state.db.clone(),
+        state.next_poll_at.clone(),
+        next_local_api_mode,
+    );
+    Ok(())
 }
 
 #[tauri::command]

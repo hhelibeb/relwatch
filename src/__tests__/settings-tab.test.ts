@@ -81,6 +81,7 @@ function createSettings(overrides: Partial<AppSettings> = {}): AppSettings {
     show_importance: false,
     enable_usage_stats: true,
     auto_read_detail: 'open',
+    local_api_mode: 'off',
     github_token_set: false,
     youtube_api_key_set: false,
     bilibili_cookie_set: false,
@@ -177,6 +178,28 @@ describe('SettingsTab — 表单保护性行为', () => {
     await flushPromises()
 
     expect(updateSettingsMock).toHaveBeenCalledWith(expect.objectContaining({ auto_read_detail: 'navigate' }))
+  })
+
+  it('常规分组：本地控制接口权限可切换，并随保存写入 payload', async () => {
+    const wrapper = mountSettings()
+    const localApiSelect = wrapper.findAll('select')
+      .find(s => s.findAll('option').some(o => (o.element as HTMLOptionElement).value === 'read_write'))
+
+    expect(localApiSelect).toBeTruthy()
+    expect((localApiSelect!.element as HTMLSelectElement).value).toBe('off')
+    expect(localApiSelect!.findAll('option').map(o => (o.element as HTMLOptionElement).value)).toEqual([
+      'off',
+      'read_only',
+      'read_write',
+    ])
+
+    await localApiSelect!.setValue('read_write')
+    expect(wrapper.find('.settings-banner').exists()).toBe(true)
+
+    await wrapper.get('.setting-actions .btn-primary').trigger('click')
+    await flushPromises()
+
+    expect(updateSettingsMock).toHaveBeenCalledWith(expect.objectContaining({ local_api_mode: 'read_write' }))
   })
 
   it('语言预览后离开恢复为当前表单语言', async () => {

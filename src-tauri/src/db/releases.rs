@@ -738,6 +738,144 @@ pub fn get_release_bodies_by_ids(
     Ok(rows)
 }
 
+/// 转义 SQLite `LIKE ... ESCAPE '\'` 中的通配符，防止查询词里的 `%` / `_` 退化为任意匹配。
+pub fn escape_like_pattern(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for ch in raw.chars() {
+        match ch {
+            '\\' | '%' | '_' => {
+                out.push('\\');
+                out.push(ch);
+            }
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+#[derive(Debug, Default, Clone)]
+pub struct ReleaseQueryFilter {
+    pub unread: Option<bool>,
+    pub source_id: Option<i64>,
+    pub source_type: Option<String>,
+    pub flag: Option<i64>,
+    pub since: Option<String>,
+    pub query: Option<String>,
+    pub include_body: bool,
+    pub limit: u32,
+    pub offset: u32,
+}
+
+/// 面向外部 Agent 的 SQL 过滤与分页查询：默认不拉取大字段 `body` / `body_translated`，
+/// 返回 `(当前页摘要列表, 命中总数)`。
+pub fn query_releases_filtered(
+    conn: &Connection,
+    filter: &ReleaseQueryFilter,
+) -> DbResult<(Vec<ReleaseInfo>, u64)> {
+    let mut clauses: Vec<String> = Vec::new();
+    let mut params_vec: Vec<Box<dyn rusqlite::ToSql>> = Vec::new();
+
+    if let Some(unread) = filter.unread {
+        // `julianday(ns.snooze_until) IS NULL` 兜底空串/非法格式，与前端 isUnreadStatus / is_release_due 口径一致
+        let unread_expr = "(COALESCE(ns.status, 'pending') = 'pending' OR (ns.status = 'snoozed' AND (ns.snooze_until IS NULL OR julianday(ns.snooze_until) IS NULL OR julianday(ns.snooze_until) <= julianday('now'))))";
+        if unread {
+            clauses.push(unread_expr.to_string());
+        } else {
+            clauses.push(format!("NOT {unread_expr}"));
+        }
+    }
+
+    if let Some(source_id) = filter.source_id {
+        clauses.push("r.source_id = ?".to_string());
+        params_vec.push(Box::new(source_id));
+    }
+
+    if let Some(source_type) = filter
+        .source_type
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        clauses.push("LOWER(s.source_type) = LOWER(?)".to_string());
+        params_vec.push(Box::new(source_type.to_string()));
+    }
+
+    if let Some(flag) = filter.flag {
+        clauses.push("r.flag = ?".to_string());
+        params_vec.push(Box::new(flag));
+    }
+
+    if let Some(since) = filter
+        .since
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        clauses.push("julianday(r.published_at) >= julianday(?)".to_string());
+        params_vec.push(Box::new(since.to_string()));
+    }
+
+    if let Some(query) = filter
+        .query
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let pattern = format!("%{}%", escape_like_pattern(query));
+        if filter.include_body {
+            clauses.push(
+                "(r.tag_name LIKE ? ESCAPE '\\' OR r.release_name LIKE ? ESCAPE '\\' OR COALESCE(r.ai_summary, '') LIKE ? ESCAPE '\\' OR s.owner LIKE ? ESCAPE '\\' OR s.repo LIKE ? ESCAPE '\\' OR COALESCE(s.description, '') LIKE ? ESCAPE '\\' OR COALESCE(r.body, '') LIKE ? ESCAPE '\\')"
+                    .to_string(),
+            );
+            for _ in 0..7 {
+                params_vec.push(Box::new(pattern.clone()));
+            }
+        } else {
+            clauses.push(
+                "(r.tag_name LIKE ? ESCAPE '\\' OR r.release_name LIKE ? ESCAPE '\\' OR COALESCE(r.ai_summary, '') LIKE ? ESCAPE '\\' OR s.owner LIKE ? ESCAPE '\\' OR s.repo LIKE ? ESCAPE '\\' OR COALESCE(s.description, '') LIKE ? ESCAPE '\\')"
+                    .to_string(),
+            );
+            for _ in 0..6 {
+                params_vec.push(Box::new(pattern.clone()));
+            }
+        }
+    }
+
+    let where_sql = if clauses.is_empty() {
+        String::new()
+    } else {
+        format!(" WHERE {}", clauses.join(" AND "))
+    };
+
+    let count_sql = format!(
+        "SELECT COUNT(*)
+         FROM releases r
+         JOIN sources s ON r.source_id = s.id
+         LEFT JOIN notification_state ns ON r.id = ns.release_id{where_sql}"
+    );
+    let count_refs: Vec<&dyn rusqlite::ToSql> = params_vec.iter().map(|b| b.as_ref()).collect();
+    let total: i64 = conn.query_row(&count_sql, count_refs.as_slice(), |row| row.get(0))?;
+
+    let limit = i64::from(filter.limit.clamp(1, 200));
+    let offset = i64::from(filter.offset);
+    let data_sql = format!(
+        "{}{where_sql}
+         ORDER BY julianday(r.published_at) DESC, r.id DESC
+         LIMIT ? OFFSET ?",
+        release_select_from("NULL", "NULL")
+    );
+    params_vec.push(Box::new(limit));
+    params_vec.push(Box::new(offset));
+    let data_refs: Vec<&dyn rusqlite::ToSql> = params_vec.iter().map(|b| b.as_ref()).collect();
+
+    let mut stmt = conn.prepare(&data_sql)?;
+    let rows = stmt
+        .query_map(data_refs.as_slice(), row_to_release_info)?
+        .collect::<Result<Vec<_>, _>>()?;
+
+    Ok((rows, total.max(0) as u64))
+}
+
 fn query_unread_releases(conn: &Connection, only_notified_missing: bool) -> DbResult<Vec<ReleaseInfo>> {
     let notified_filter = if only_notified_missing { " AND ns.last_notified_at IS NULL" } else { "" };
     let sql = format!(

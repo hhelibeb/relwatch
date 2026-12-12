@@ -117,6 +117,7 @@ export default {
   'settings.section_polling': '轮询与拉取',
   'settings.section_network': '网络代理',
   'settings.section_reading': '阅读体验',
+  'settings.section_local_api': '外部 Agent 本地接口',
   'settings.section_appearance': '外观与显示',
   'settings.section_accounts': '账号与凭据',
   'settings.section_ai': 'AI 摘要与翻译',
@@ -185,6 +186,11 @@ export default {
   'settings.auto_read_detail_open': '仅打开弹窗时',
   'settings.auto_read_detail_navigate': '打开弹窗与翻页时',
   'settings.auto_read_detail_hint': '打开版本详情的那一刻就消未读（不必读到底或关窗）。翻页档位下用 ←/→ 或底栏的上一/下一版本连续浏览也会同步标记。已忽略、已读以及还在稍后提醒中的版本不会被改写。',
+  'settings.local_api_mode': '本地控制接口权限',
+  'settings.local_api_mode_off': '关闭（默认）',
+  'settings.local_api_mode_read_only': '仅只读（查询源、版本与日志）',
+  'settings.local_api_mode_read_write': '读写（允许标已读、打旗标、加源与轮询）',
+  'settings.local_api_mode_hint': '通过本机 Named Pipe / Unix Socket 供当前系统用户下的外部 AI Agent（如 relwatch-cli）凭会话随机令牌调用，并自动同步桌面界面；明文凭据与备份导入永不对外暴露，导入备份后会自动重置为关闭。',
   'settings.enable_ai': '启用 AI 摘要与翻译',
   'settings.api_key': 'API Key',
   'settings.api_key_set': '已设置（留空不修改）',
@@ -492,6 +498,8 @@ export default {
   'setting.show_importance': '显示重要度',
   'setting.enable_usage_stats': '记录使用统计',
   'setting.auto_read_detail': '详情自动已读',
+  'setting.local_api_mode': '本地控制接口权限',
+  'local_api.audit': '外部 Agent ({client}) 调用了 {method}',
 
   'log.cleared': '已清空所有操作日志',
 

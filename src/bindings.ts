@@ -146,6 +146,7 @@ export const commands = {
 export const events = {
 	agentRpcStream: makeEvent<AgentRpcStream>("agent-rpc-stream"),
 	agentRunFinished: makeEvent<AgentRunFinished>("agent-run-finished"),
+	automationRulesChanged: makeEvent<AutomationRulesChanged>("automation-rules-changed"),
 	automationRunUpdated: makeEvent<AutomationRunUpdated>("automation-run-updated"),
 	focusAgentSession: makeEvent<FocusAgentSession>("focus-agent-session"),
 	focusRelease: makeEvent<FocusRelease>("focus-release"),
@@ -155,6 +156,7 @@ export const events = {
 	releaseStateChanged: makeEvent<ReleaseStateChanged>("release-state-changed"),
 	releaseTranslateChunk: makeEvent<ReleaseTranslateChunk>("release-translate-chunk"),
 	sourceAutoDisabled: makeEvent<SourceAutoDisabled>("source-auto-disabled"),
+	sourcesChanged: makeEvent<SourcesChanged>("sources-changed"),
 };
 
 /* Types */
@@ -489,6 +491,8 @@ export type AppSettings = {
 	 *  未到期的稍后提醒不动。
 	 */
 	auto_read_detail: string,
+	/**  本地外部 Agent 控制面模式：`off`（默认关闭）/ `read_only` / `read_write`。 */
+	local_api_mode: string,
 	github_token_set: boolean,
 	youtube_api_key_set: boolean,
 	bilibili_cookie_set: boolean,
@@ -558,6 +562,9 @@ export type AutomationRuleInput = {
 	action_config: RunAgentActionConfig,
 	guards: AutomationGuards,
 };
+
+/**  自动化规则或全局状态发生变更（创建/修改/开关/删除/暂停），前端据此刷新自动化页。 */
+export type AutomationRulesChanged = null;
 
 export type AutomationRun = {
 	id: number,
@@ -782,6 +789,9 @@ export type SourceTypeInfo = {
 	always_fetch_history: boolean,
 	refresh_description_after_check: boolean,
 };
+
+/**  监控源列表发生变更（新增/更新/删除/批量操作），payload 为 source id（0 表示批量变更）。 */
+export type SourcesChanged = number;
 
 export type TestDeepseekPayload = {
 	model: string | null,

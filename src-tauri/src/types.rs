@@ -26,6 +26,12 @@ pub trait Emitter: Send + Sync {
     /// 默认空实现：测试或纯逻辑场景无需刷新 UI 时不必实现。
     fn emit_log_appended(&self) {}
 
+    /// 通知前端刷新监控源列表（外部 Agent 或服务端修改监控源后调用）。
+    fn emit_sources_changed(&self, _source_id: i64) {}
+
+    /// 通知前端刷新自动化规则与设置。
+    fn emit_automation_rules_changed(&self) {}
+
     fn emit_automation_event(&self, _event: crate::automation::DomainEvent) {}
 }
 
@@ -88,6 +94,14 @@ impl Emitter for tauri::AppHandle {
         let _ = crate::events::LogAppended.emit(self);
     }
 
+    fn emit_sources_changed(&self, source_id: i64) {
+        let _ = crate::events::SourcesChanged(source_id).emit(self);
+    }
+
+    fn emit_automation_rules_changed(&self) {
+        let _ = crate::events::AutomationRulesChanged.emit(self);
+    }
+
     fn emit_automation_event(&self, event: crate::automation::DomainEvent) {
         let ctx = crate::automation::AutomationRuntimeCtx::from_app(self);
         tauri::async_runtime::spawn(async move {
@@ -101,6 +115,8 @@ impl Emitter for tauri::AppHandle {
 pub struct NoopEmitter {
     calls: std::sync::Mutex<Vec<ReleaseNotifyParams>>,
     state_changed: std::sync::Mutex<Vec<i64>>,
+    sources_changed: std::sync::Mutex<Vec<i64>>,
+    automation_rules_changed: std::sync::Mutex<usize>,
     log_appended: std::sync::Mutex<usize>,
 }
 
@@ -110,6 +126,8 @@ impl NoopEmitter {
         NoopEmitter {
             calls: std::sync::Mutex::new(Vec::new()),
             state_changed: std::sync::Mutex::new(Vec::new()),
+            sources_changed: std::sync::Mutex::new(Vec::new()),
+            automation_rules_changed: std::sync::Mutex::new(0),
             log_appended: std::sync::Mutex::new(0),
         }
     }
@@ -133,6 +151,14 @@ impl NoopEmitter {
     pub fn log_appended_count(&self) -> usize {
         *self.log_appended.lock().unwrap()
     }
+
+    pub fn sources_changed_ids(&self) -> Vec<i64> {
+        self.sources_changed.lock().unwrap().clone()
+    }
+
+    pub fn automation_rules_changed_count(&self) -> usize {
+        *self.automation_rules_changed.lock().unwrap()
+    }
 }
 
 #[cfg(test)]
@@ -147,6 +173,14 @@ impl Emitter for NoopEmitter {
 
     fn emit_log_appended(&self) {
         *self.log_appended.lock().unwrap() += 1;
+    }
+
+    fn emit_sources_changed(&self, source_id: i64) {
+        self.sources_changed.lock().unwrap().push(source_id);
+    }
+
+    fn emit_automation_rules_changed(&self) {
+        *self.automation_rules_changed.lock().unwrap() += 1;
     }
 }
 
@@ -163,6 +197,8 @@ pub struct AppState {
     pub agent_rpc: std::sync::Arc<crate::agent_rpc::RpcManager>,
     /// 用户请求取消的 run 集合（dispatch 结束写入 cancelled 状态）。
     pub agent_cancelled: std::sync::Arc<std::sync::Mutex<std::collections::HashSet<i64>>>,
+    /// 本地外部 Agent 控制面（Named Pipe / Unix Socket，默认关闭，支持热切换）。
+    pub local_api: std::sync::Arc<crate::local_api::LocalApiManager>,
 }
 
 #[derive(Serialize, Type)]
@@ -216,6 +252,8 @@ pub struct AppSettings {
     /// （见 `db::settings::normalize_auto_read_detail`）。仅改写未读条目，已读/已忽略/
     /// 未到期的稍后提醒不动。
     pub auto_read_detail: String,
+    /// 本地外部 Agent 控制面模式：`off`（默认关闭）/ `read_only` / `read_write`。
+    pub local_api_mode: String,
     pub github_token_set: bool,
     pub youtube_api_key_set: bool,
     pub bilibili_cookie_set: bool,
@@ -252,6 +290,7 @@ mod tests {
             show_importance: false,
             enable_usage_stats: true,
             auto_read_detail: "open".into(),
+            local_api_mode: "off".into(),
             github_token_set: true,
             youtube_api_key_set: true,
             bilibili_cookie_set: true,

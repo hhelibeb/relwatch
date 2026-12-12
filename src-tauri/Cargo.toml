@@ -1,3 +1,8 @@
+[workspace]
+members = [".", "crates/relwatch-ipc", "crates/relwatch-cli"]
+default-members = ["."]
+resolver = "2"
+
 [package]
 name = "relwatch"
 version = "1.24.0"
@@ -17,6 +22,7 @@ crate-type = ["rlib"]
 tauri-build = { version = "~2.7.4", features = [] }
 
 [dependencies]
+relwatch-ipc = { path = "crates/relwatch-ipc" }
 serde_json = "1.0"
 serde = { version = "1.0", features = ["derive"] }
 thiserror = "2"

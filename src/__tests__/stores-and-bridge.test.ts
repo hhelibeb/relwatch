@@ -6,6 +6,7 @@ import { useSettingsStore } from '../stores/settings'
 import { useReleaseFilterStore } from '../stores/releaseFilter'
 import { useUiStore } from '../stores/ui'
 import { useAgentStore } from '../stores/agent'
+import { useAutomationStore } from '../stores/automation'
 import {
   mountEventBridge,
   isEventBridgeMounted,
@@ -94,6 +95,8 @@ vi.mock('../bindings', () => {
       releaseTranslateChunk: makeEvent('releaseTranslateChunk'),
       automationRunUpdated: makeEvent('automationRunUpdated'),
       focusAgentSession: makeEvent('focusAgentSession'),
+      sourcesChanged: makeEvent('sourcesChanged'),
+      automationRulesChanged: makeEvent('automationRulesChanged'),
     },
     commands: {
       getNextPollSeconds: vi.fn().mockResolvedValue(null),
@@ -277,17 +280,20 @@ describe('mountEventBridge', () => {
     const catalog = useCatalogStore()
     const filter = useReleaseFilterStore()
     const agent = useAgentStore()
+    const automation = useAutomationStore()
 
     const toastSpy = vi.spyOn(ui, 'showToast')
     const refreshLogsSpy = vi.spyOn(ui, 'refreshLogs')
     const scheduleLogsSpy = vi.spyOn(ui, 'scheduleRefreshLogs')
+    const scheduleSourcesSpy = vi.spyOn(catalog, 'scheduleLoadSources')
     const scheduleReleasesSpy = vi.spyOn(catalog, 'scheduleLoadReleases')
+    const scheduleAutomationSpy = vi.spyOn(automation, 'scheduleRefresh').mockImplementation(() => {})
     const onRunFinishedSpy = vi.spyOn(agent, 'onRunFinished').mockResolvedValue(undefined)
     const handleRpcStreamSpy = vi.spyOn(agent, 'handleRpcStream').mockImplementation(() => {})
 
     const unmount = await mountEventBridge()
     expect(isEventBridgeMounted()).toBe(true)
-    expect(eventListeners.size).toBe(11)
+    expect(eventListeners.size).toBe(13)
 
     eventListeners.get('navigate')?.({ payload: 'logs' })
     expect(ui.activeTab).toBe('logs')
@@ -325,9 +331,15 @@ describe('mountEventBridge', () => {
     expect(chunkSpy).toHaveBeenCalledWith({ release_id: 3, delta: '你好' })
     unsubChunk()
 
+    eventListeners.get('sourcesChanged')?.({ payload: 42 })
+    expect(scheduleSourcesSpy).toHaveBeenCalledTimes(1)
+
+    eventListeners.get('automationRulesChanged')?.({ payload: null })
+    expect(scheduleAutomationSpy).toHaveBeenCalledTimes(1)
+
     unmount()
     expect(isEventBridgeMounted()).toBe(false)
-    expect(unlistenFns).toHaveLength(11)
+    expect(unlistenFns).toHaveLength(13)
     for (const off of unlistenFns) {
       expect(off).toHaveBeenCalledTimes(1)
     }

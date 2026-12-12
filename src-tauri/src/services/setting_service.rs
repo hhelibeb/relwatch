@@ -8,17 +8,17 @@ use crate::autostart;
 use crate::crypto;
 use crate::db::settings::{
     self, get_default_language, get_setting_bool, get_setting_i64, get_setting_str,
-    normalize_auto_read_detail, strip_prompt_suffix, DEFAULT_AUTO_READ_DETAIL,
-    DEFAULT_DEEPSEEK_BASE_URL, DEFAULT_DEEPSEEK_MIN_IMPORTANCE, DEFAULT_DEEPSEEK_MODEL,
-    DEFAULT_DEEPSEEK_PROMPT_EDITABLE, DEFAULT_THEME, FONT_SCALE_MAX, FONT_SCALE_MIN,
-    KEY_AUTO_READ_DETAIL, KEY_AUTO_START, KEY_BILIBILI_COOKIE, KEY_CHECK_PRERELEASES,
-    KEY_DEEPSEEK_API_KEY, KEY_DEEPSEEK_BASE_URL, KEY_DEEPSEEK_ENABLED,
-    KEY_DEEPSEEK_MIN_IMPORTANCE, KEY_DEEPSEEK_MODEL, KEY_DEEPSEEK_PROMPT,
+    normalize_auto_read_detail, normalize_local_api_mode, strip_prompt_suffix,
+    DEFAULT_AUTO_READ_DETAIL, DEFAULT_DEEPSEEK_BASE_URL, DEFAULT_DEEPSEEK_MIN_IMPORTANCE,
+    DEFAULT_DEEPSEEK_MODEL, DEFAULT_DEEPSEEK_PROMPT_EDITABLE, DEFAULT_LOCAL_API_MODE,
+    DEFAULT_THEME, FONT_SCALE_MAX, FONT_SCALE_MIN, KEY_AUTO_READ_DETAIL, KEY_AUTO_START,
+    KEY_BILIBILI_COOKIE, KEY_CHECK_PRERELEASES, KEY_DEEPSEEK_API_KEY, KEY_DEEPSEEK_BASE_URL,
+    KEY_DEEPSEEK_ENABLED, KEY_DEEPSEEK_MIN_IMPORTANCE, KEY_DEEPSEEK_MODEL, KEY_DEEPSEEK_PROMPT,
     KEY_DEEPSEEK_PROXY_BYPASS, KEY_DEEPSEEK_TRANSLATE_RELEASE, KEY_ENABLE_USAGE_STATS,
     KEY_FETCH_HISTORY, KEY_FETCH_HISTORY_COUNT, KEY_FONT_SCALE, KEY_GITHUB_TOKEN, KEY_LANGUAGE,
-    KEY_LOG_RETENTION, KEY_MINIMIZE_TO_TRAY, KEY_NEXT_POLL_AT, KEY_POLL_INTERVAL,
-    KEY_SHOW_IMPORTANCE, KEY_SHOW_SOURCE_TYPE_ICONS, KEY_THEME, KEY_YOUTUBE_API_KEY,
-    SETTING_SPECS,
+    KEY_LOCAL_API_MODE, KEY_LOG_RETENTION, KEY_MINIMIZE_TO_TRAY, KEY_NEXT_POLL_AT,
+    KEY_POLL_INTERVAL, KEY_SHOW_IMPORTANCE, KEY_SHOW_SOURCE_TYPE_ICONS, KEY_THEME,
+    KEY_YOUTUBE_API_KEY, SETTING_SPECS,
 };
 use crate::db::{self, DbPool};
 use crate::deepseek;
@@ -66,6 +66,7 @@ fn sanitize_settings(payload: AppSettings) -> AppSettings {
         font_scale: payload.font_scale.clamp(FONT_SCALE_MIN, FONT_SCALE_MAX),
         deepseek_prompt: strip_prompt_suffix(&payload.deepseek_prompt),
         auto_read_detail: normalize_auto_read_detail(&payload.auto_read_detail),
+        local_api_mode: normalize_local_api_mode(&payload.local_api_mode),
         ..payload
     }
 }
@@ -121,6 +122,11 @@ pub async fn get_settings(pool: &DbPool) -> AppResult<AppSettings> {
                 conn,
                 KEY_AUTO_READ_DETAIL,
                 DEFAULT_AUTO_READ_DETAIL,
+            )?),
+            local_api_mode: normalize_local_api_mode(&get_setting_str(
+                conn,
+                KEY_LOCAL_API_MODE,
+                DEFAULT_LOCAL_API_MODE,
             )?),
             github_token_set: get_setting_str(conn, KEY_GITHUB_TOKEN, "")?
                 .chars()
@@ -395,6 +401,7 @@ mod tests {
             "show_importance": false,
             "enable_usage_stats": true,
             "auto_read_detail": "navigate",
+            "local_api_mode": "off",
             "github_token_set": false,
             "youtube_api_key_set": false,
             "bilibili_cookie_set": false,
@@ -410,7 +417,7 @@ mod tests {
         for spec in SETTING_SPECS {
             assert!(obj.contains_key(spec.key), "missing key '{}'", spec.key);
         }
-        assert_eq!(SETTING_SPECS.len(), 23);
+        assert_eq!(SETTING_SPECS.len(), 24);
     }
 
     #[test]

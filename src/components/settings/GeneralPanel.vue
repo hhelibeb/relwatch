@@ -83,5 +83,17 @@ defineProps<{
       </select>
       <span class="setting-hint">{{ t('settings.auto_read_detail_hint') }}</span>
     </label>
+
+    <hr class="setting-divider" />
+    <div class="setting-sub-title">{{ t('settings.section_local_api') }}</div>
+    <label class="setting-row" data-setting-key="local_api_mode">
+      <span class="setting-label" :data-dirty="dirtyFields.has('local_api_mode') || null">{{ t('settings.local_api_mode') }}</span>
+      <select v-model="form.local_api_mode" class="select-input setting-select">
+        <option value="off">{{ t('settings.local_api_mode_off') }}</option>
+        <option value="read_only">{{ t('settings.local_api_mode_read_only') }}</option>
+        <option value="read_write">{{ t('settings.local_api_mode_read_write') }}</option>
+      </select>
+      <span class="setting-hint">{{ t('settings.local_api_mode_hint') }}</span>
+    </label>
   </div>
 </template>

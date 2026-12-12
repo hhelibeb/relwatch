@@ -64,5 +64,21 @@ pub async fn import_backup(app: tauri::AppHandle) -> Result<(), String> {
         src_path,
     )
     .await
-    .map_err(|e| e.to_ipc_string())
+    .map_err(|e| e.to_ipc_string())?;
+
+    // 安全 fail-closed：导入备份后一律强制关闭本地控制面，防止旧/外部备份静默开启 read_write
+    if let Ok(conn) = state.db.get() {
+        let _ = crate::db::settings::set_setting(
+            &conn,
+            crate::db::settings::KEY_LOCAL_API_MODE,
+            crate::db::settings::DEFAULT_LOCAL_API_MODE,
+        );
+    }
+    state.local_api.apply_mode_for_app(
+        app.clone(),
+        state.db.clone(),
+        state.next_poll_at.clone(),
+        relwatch_ipc::LocalApiMode::Off,
+    );
+    Ok(())
 }

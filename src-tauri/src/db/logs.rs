@@ -157,9 +157,19 @@ pub fn search_logs(
     page: i64,
     page_size: i64,
 ) -> DbResult<(Vec<LogEntry>, i64)> {
-    let offset = (page - 1) * page_size;
+    let offset = (page.max(1) - 1) * page_size;
+    search_logs_with_offset(conn, keyword, level, page_size, offset)
+}
+
+pub fn search_logs_with_offset(
+    conn: &Connection,
+    keyword: &str,
+    level: Option<&str>,
+    limit: i64,
+    offset: i64,
+) -> DbResult<(Vec<LogEntry>, i64)> {
     let has_keyword = !keyword.is_empty();
-    let has_level = level.is_some_and(|l| !l.is_empty() && l != "all");
+    let has_level = level.is_some_and(|l| !l.is_empty() && !l.eq_ignore_ascii_case("all"));
 
     let mut sql = format!(
         "SELECT {LOG_ENTRY_COLUMNS}, COUNT(*) OVER() as total FROM logs WHERE 1=1"
@@ -167,8 +177,11 @@ pub fn search_logs(
     let mut params_vec: Vec<Box<dyn rusqlite::types::ToSql>> = Vec::new();
 
     if has_keyword {
-        let pattern = format!("%{}%", keyword);
-        sql.push_str(" AND (message LIKE ? OR level LIKE ? OR message_key LIKE ? OR rendered_message LIKE ?)");
+        let escaped = crate::db::releases::escape_like_pattern(keyword);
+        let pattern = format!("%{}%", escaped);
+        sql.push_str(
+            " AND (message LIKE ? ESCAPE '\\' OR level LIKE ? ESCAPE '\\' OR message_key LIKE ? ESCAPE '\\' OR rendered_message LIKE ? ESCAPE '\\')",
+        );
         params_vec.push(Box::new(pattern.clone()));
         params_vec.push(Box::new(pattern.clone()));
         params_vec.push(Box::new(pattern.clone()));
@@ -176,13 +189,13 @@ pub fn search_logs(
     }
 
     if has_level {
-        sql.push_str(" AND level = ?");
+        sql.push_str(" AND UPPER(level) = UPPER(?)");
         params_vec.push(Box::new(level.unwrap().to_string()));
     }
 
     sql.push_str(" ORDER BY id DESC LIMIT ? OFFSET ?");
-    params_vec.push(Box::new(page_size));
-    params_vec.push(Box::new(offset));
+    params_vec.push(Box::new(limit.max(1)));
+    params_vec.push(Box::new(offset.max(0)));
 
     let mut stmt = conn.prepare(&sql)?;
     let params_refs: Vec<&dyn rusqlite::types::ToSql> = params_vec.iter().map(|p| p.as_ref()).collect();

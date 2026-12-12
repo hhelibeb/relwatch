@@ -42,6 +42,7 @@ pub async fn add_source(
     owner: String,
     repo: String,
     config: Option<String>,
+    emitter: &dyn Emitter,
 ) -> AppResult<i64> {
     let adapter = match source::get_adapter(&source_type) {
         Ok(a) => a,
@@ -51,7 +52,13 @@ pub async fn add_source(
             return Err(AppError::Source(e));
         }
     };
-    add_source_with_adapter(pool, adapter.as_ref(), &source_type, &owner, &repo, config).await
+    let id =
+        add_source_with_adapter(pool, adapter.as_ref(), &source_type, &owner, &repo, config).await?;
+    if id > 0 {
+        emitter.emit_sources_changed(id);
+        emitter.emit_log_appended();
+    }
+    Ok(id)
 }
 
 async fn add_source_with_adapter(
@@ -178,7 +185,9 @@ pub async fn remove_source(pool: &DbPool, id: i64, emitter: &dyn Emitter) -> App
         Ok(())
     })
     .await?;
+    emitter.emit_sources_changed(id);
     emitter.emit_release_state_changed(id);
+    emitter.emit_log_appended();
     Ok(())
 }
 
@@ -298,6 +307,8 @@ pub async fn update_source(
         update_source_conn(conn, id, enabled, poll_interval_minutes, muted, config)
     })
     .await?;
+    emitter.emit_sources_changed(id);
+    emitter.emit_log_appended();
     if muted_changed {
         emitter.emit_release_state_changed(id);
     }
@@ -363,6 +374,10 @@ pub async fn batch_update_sources(
         batch_update_sources_conn(conn, &ids, enabled, muted)
     })
     .await?;
+    if updated > 0 {
+        emitter.emit_sources_changed(0);
+        emitter.emit_log_appended();
+    }
     if muted_changed {
         emitter.emit_release_state_changed(0);
     }
@@ -395,7 +410,9 @@ pub async fn batch_remove_sources(
     let removed =
         db::run_blocking_mut(pool, move |conn| batch_remove_sources_conn(conn, &ids)).await?;
     if removed > 0 {
+        emitter.emit_sources_changed(0);
         emitter.emit_release_state_changed(0);
+        emitter.emit_log_appended();
     }
     Ok(removed)
 }

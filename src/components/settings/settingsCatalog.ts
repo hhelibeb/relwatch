@@ -153,6 +153,19 @@ export const SETTINGS_CATALOG: readonly SettingCatalogEntry[] = [
     ],
     keywords: ['read', 'unread', 'detail', 'modal', '已读', '未读', '翻页'],
   },
+  {
+    key: 'local_api_mode',
+    tab: 'general',
+    sectionKey: 'settings.section_local_api',
+    labelKey: 'settings.local_api_mode',
+    descKey: 'settings.local_api_mode_hint',
+    optionKeys: [
+      'settings.local_api_mode_off',
+      'settings.local_api_mode_read_only',
+      'settings.local_api_mode_read_write',
+    ],
+    keywords: ['api', 'cli', 'ipc', 'mcp', 'agent', 'external', '外部', '接口', '本地', '命令行'],
+  },
 
   // ── 外观 ──
   {

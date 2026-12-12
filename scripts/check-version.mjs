@@ -10,22 +10,22 @@
 import fs from 'node:fs'
 
 const readJsonVersion = (path) => JSON.parse(fs.readFileSync(path, 'utf8')).version
-// [package] 段的 version 是行首匹配；依赖行里的 version 都嵌在表内联写法里，不会命中
-const cargoVersion = fs
-  .readFileSync('src-tauri/Cargo.toml', 'utf8')
-  .match(/^version\s*=\s*"([^"]+)"/m)?.[1]
+const readCargoVersion = (path) =>
+  fs.readFileSync(path, 'utf8').match(/^version\s*=\s*"([^"]+)"/m)?.[1]
 
 const versions = {
   'package.json': readJsonVersion('package.json'),
   'src-tauri/tauri.conf.json': readJsonVersion('src-tauri/tauri.conf.json'),
-  'src-tauri/Cargo.toml': cargoVersion,
+  'src-tauri/Cargo.toml': readCargoVersion('src-tauri/Cargo.toml'),
+  'src-tauri/crates/relwatch-ipc/Cargo.toml': readCargoVersion('src-tauri/crates/relwatch-ipc/Cargo.toml'),
+  'src-tauri/crates/relwatch-cli/Cargo.toml': readCargoVersion('src-tauri/crates/relwatch-cli/Cargo.toml'),
 }
 
 if (new Set(Object.values(versions)).size !== 1) {
   for (const [file, version] of Object.entries(versions)) {
     console.error(`  ${file}: ${version ?? '(未找到 version)'}`)
   }
-  console.error('❌ 版本号不一致：三处必须相同（tauri.conf.json 决定发布产物版本）')
+  console.error('❌ 版本号不一致：全部清单必须相同（tauri.conf.json 决定发布产物版本）')
   process.exit(1)
 }
 

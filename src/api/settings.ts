@@ -57,6 +57,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   show_importance: false,
   enable_usage_stats: true,
   auto_read_detail: 'open',
+  local_api_mode: 'off',
   github_token_set: false,
   youtube_api_key_set: false,
   bilibili_cookie_set: false,

@@ -75,6 +75,10 @@ pub fn is_poll_running() -> bool {
     RUNTIME.is_running()
 }
 
+pub fn is_poll_in_progress() -> bool {
+    RUNTIME.lock.load(Ordering::Relaxed)
+}
+
 pub fn notify_poll_wake() {
     RUNTIME.notify_wake();
 }

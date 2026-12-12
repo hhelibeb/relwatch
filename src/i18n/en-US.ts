@@ -117,6 +117,7 @@ export default {
   'settings.section_polling': 'Polling & Fetching',
   'settings.section_network': 'Network Proxy',
   'settings.section_reading': 'Reading Experience',
+  'settings.section_local_api': 'External Agent Local API',
   'settings.section_appearance': 'Appearance & Display',
   'settings.section_accounts': 'Accounts & Credentials',
   'settings.section_ai': 'AI Summary & Translation',
@@ -185,6 +186,11 @@ export default {
   'settings.auto_read_detail_open': 'Only when the detail is opened',
   'settings.auto_read_detail_navigate': 'When opening and paging',
   'settings.auto_read_detail_hint': 'The unread state is cleared the moment the detail opens (no need to scroll to the end or close it). With paging enabled, browsing with ←/→ or the footer prev/next buttons marks those releases too. Ignored, already read, and still-snoozed releases are left untouched.',
+  'settings.local_api_mode': 'Local Control API Access',
+  'settings.local_api_mode_off': 'Off (Default)',
+  'settings.local_api_mode_read_only': 'Read-only (Query sources, releases & logs)',
+  'settings.local_api_mode_read_write': 'Read & Write (Mark read, flag, add sources & poll)',
+  'settings.local_api_mode_hint': 'Exposes a local-only Named Pipe / Unix Socket control API for external AI agents running under the current OS user (e.g. relwatch-cli) with live UI sync and per-session token auth. Credentials and backup imports are never exposed, and importing a backup resets this to Off.',
   'settings.enable_ai': 'Enable AI summaries & translation',
   'settings.api_key': 'API Key',
   'settings.api_key_set': 'Already set (leave empty to keep)',
@@ -492,6 +498,8 @@ export default {
   'setting.show_importance': 'Show Importance',
   'setting.enable_usage_stats': 'Usage Stats',
   'setting.auto_read_detail': 'Auto Read on Detail',
+  'setting.local_api_mode': 'Local Control API Access',
+  'local_api.audit': 'External Agent ({client}) invoked {method}',
 
   'log.cleared': 'All operation logs cleared',
 
