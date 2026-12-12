@@ -140,6 +140,9 @@ export const commands = {
 	listAutomationRuns: (filter: AutomationRunFilter) => __TAURI_INVOKE<AutomationRunsPage>("list_automation_runs", { filter }),
 	previewAutomationRule: (input: AutomationRuleInput, ruleId: number | null) => __TAURI_INVOKE<AutomationPreviewResult>("preview_automation_rule", { input, ruleId }),
 	testRunAutomationRule: (ruleId: number, releaseId: number) => __TAURI_INVOKE<AutomationTestRunResult>("test_run_automation_rule", { ruleId, releaseId }),
+	getLocalApiCliInfo: () => __TAURI_INVOKE<LocalApiCliInfo>("get_local_api_cli_info"),
+	installLocalApiCli: () => __TAURI_INVOKE<InstallCliResult>("install_local_api_cli"),
+	exportLocalApiSkill: () => __TAURI_INVOKE<string>("export_local_api_skill"),
 };
 
 /** Events */
@@ -645,6 +648,24 @@ export type FocusAgentSession = {
  *  不代表已处理），因此不 emit ReleaseStateChanged，托盘红点与未读计数保持不变。
  */
 export type FocusRelease = number;
+
+export type InstallCliResult = {
+	installed_path: string,
+	mode: string,
+	in_path: boolean,
+};
+
+export type LocalApiCliInfo = {
+	platform: string,
+	is_appimage: boolean,
+	bundled_cli_path: string | null,
+	installed_cli_path: string | null,
+	preferred_cli_path: string,
+	preferred_cli_exists: boolean,
+	can_install_unix_cli: boolean,
+	installed_cli_outdated: boolean,
+	mcp_config_json: string,
+};
 
 /**
  *  日志表写入了新条目，前端据此刷新日志 tab。

@@ -1,9 +1,9 @@
 import { invokeI18nFn } from './client'
 import { commands } from '../bindings'
-import type { AppSettings } from '../bindings'
+import type { AppSettings, InstallCliResult, LocalApiCliInfo } from '../bindings'
 
 // 类型由 tauri-specta 从 Rust 生成（src/bindings.ts），此处 re-export 保持调用方路径不变
-export type { AppSettings } from '../bindings'
+export type { AppSettings, InstallCliResult, LocalApiCliInfo } from '../bindings'
 
 /** 凭据 kind：与后端 `CREDENTIAL_KINDS` 注册表一一对应。 */
 export type CredentialKind = 'deepseek_api_key' | 'github_token' | 'youtube_api_key' | 'bilibili_cookie'
@@ -110,4 +110,16 @@ export async function exportBackup(): Promise<string> {
 
 export async function importBackup(): Promise<void> {
   await invokeI18nFn(commands.importBackup)
+}
+
+export async function getLocalApiCliInfo(): Promise<LocalApiCliInfo> {
+  return invokeI18nFn(commands.getLocalApiCliInfo)
+}
+
+export async function installLocalApiCli(): Promise<InstallCliResult> {
+  return invokeI18nFn(commands.installLocalApiCli)
+}
+
+export async function exportLocalApiSkill(): Promise<string> {
+  return invokeI18nFn(commands.exportLocalApiSkill)
 }

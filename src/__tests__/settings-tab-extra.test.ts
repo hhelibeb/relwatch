@@ -28,11 +28,29 @@ vi.mock('../api/settings', async (importOriginal) => {
     testDeepseekConnection: vi.fn().mockResolvedValue(undefined),
     exportBackup: vi.fn().mockResolvedValue('/tmp/relwatch-backup.zip'),
     importBackup: vi.fn().mockResolvedValue(undefined),
+    getLocalApiCliInfo: vi.fn().mockResolvedValue({
+      platform: 'windows',
+      is_appimage: false,
+      bundled_cli_path: 'C:\\RelWatch\\relwatch-cli.exe',
+      installed_cli_path: null,
+      preferred_cli_path: 'C:\\RelWatch\\relwatch-cli.exe',
+      preferred_cli_exists: true,
+      can_install_unix_cli: false,
+      installed_cli_outdated: false,
+      mcp_config_json: '{"mcpServers":{}}',
+    }),
+    installLocalApiCli: vi.fn().mockResolvedValue({
+      installed_path: '/home/user/.local/bin/relwatch-cli',
+      mode: 'copied',
+      in_path: true,
+    }),
+    exportLocalApiSkill: vi.fn().mockResolvedValue('/tmp/SKILL.md'),
   }
 })
 
 vi.mock('../api/client', () => ({
   openReleaseUrl: vi.fn(),
+  copyTextToClipboard: vi.fn().mockResolvedValue(undefined),
 }))
 
 const updateSettingsMock = vi.mocked(updateSettings)

@@ -166,6 +166,28 @@ export const SETTINGS_CATALOG: readonly SettingCatalogEntry[] = [
     ],
     keywords: ['api', 'cli', 'ipc', 'mcp', 'agent', 'external', '外部', '接口', '本地', '命令行'],
   },
+  {
+    key: 'local_api_tools',
+    tab: 'general',
+    sectionKey: 'settings.section_local_api',
+    labelKey: 'settings.local_api_tools_title',
+    keywords: [
+      'cli',
+      'mcp',
+      'skill',
+      'cursor',
+      'claude',
+      'pi',
+      'codex',
+      'appimage',
+      'install',
+      'export',
+      '安装',
+      '复制',
+      '导出',
+    ],
+    isAction: true,
+  },
 
   // ── 外观 ──
   {

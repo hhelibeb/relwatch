@@ -10,18 +10,36 @@ import {
   getAutomationSettings,
   saveAutomationSettings,
 } from '../api/automation'
-import type { AppSettings } from '../api/settings'
+import type { AppSettings, LocalApiCliInfo } from '../api/settings'
 import {
   updateSettings,
   setCredential,
   importBackup,
+  getLocalApiCliInfo,
+  installLocalApiCli,
+  exportLocalApiSkill,
 } from '../api/settings'
+import { copyTextToClipboard } from '../api/client'
 import { confirm } from '@tauri-apps/plugin-dialog'
 import { setLocale, getLocale, t } from '../i18n'
 
 vi.mock('@tauri-apps/plugin-dialog', () => ({
   message: vi.fn(),
   confirm: vi.fn(),
+}))
+
+const { DEFAULT_CLI_INFO } = vi.hoisted(() => ({
+  DEFAULT_CLI_INFO: {
+    platform: 'windows',
+    is_appimage: false,
+    bundled_cli_path: 'C:\\RelWatch\\relwatch-cli.exe',
+    installed_cli_path: null,
+    preferred_cli_path: 'C:\\RelWatch\\relwatch-cli.exe',
+    preferred_cli_exists: true,
+    can_install_unix_cli: false,
+    installed_cli_outdated: false,
+    mcp_config_json: '{"mcpServers":{"relwatch":{"command":"C:\\\\RelWatch\\\\relwatch-cli.exe","args":["mcp"]}}}',
+  } as LocalApiCliInfo,
 }))
 
 vi.mock('../api/settings', async (importOriginal) => {
@@ -33,11 +51,19 @@ vi.mock('../api/settings', async (importOriginal) => {
     testDeepseekConnection: vi.fn().mockResolvedValue('ok'),
     exportBackup: vi.fn().mockResolvedValue('/tmp/relwatch-backup.zip'),
     importBackup: vi.fn().mockResolvedValue(undefined),
+    getLocalApiCliInfo: vi.fn().mockResolvedValue(DEFAULT_CLI_INFO),
+    installLocalApiCli: vi.fn().mockResolvedValue({
+      installed_path: '/home/user/.local/bin/relwatch-cli',
+      mode: 'copied',
+      in_path: true,
+    }),
+    exportLocalApiSkill: vi.fn().mockResolvedValue('/tmp/SKILL.md'),
   }
 })
 
 vi.mock('../api/client', () => ({
   openReleaseUrl: vi.fn(),
+  copyTextToClipboard: vi.fn().mockResolvedValue(undefined),
 }))
 
 vi.mock('../api/automation', async (importOriginal) => {
@@ -53,6 +79,10 @@ vi.mock('../api/automation', async (importOriginal) => {
 const updateSettingsMock = vi.mocked(updateSettings)
 const setCredentialMock = vi.mocked(setCredential)
 const importBackupMock = vi.mocked(importBackup)
+const getLocalApiCliInfoMock = vi.mocked(getLocalApiCliInfo)
+const installLocalApiCliMock = vi.mocked(installLocalApiCli)
+const exportLocalApiSkillMock = vi.mocked(exportLocalApiSkill)
+const copyTextToClipboardMock = vi.mocked(copyTextToClipboard)
 const confirmMock = vi.mocked(confirm)
 
 function createSettings(overrides: Partial<AppSettings> = {}): AppSettings {
@@ -111,6 +141,14 @@ beforeEach(() => {
   updateSettingsMock.mockResolvedValue(undefined)
   setCredentialMock.mockResolvedValue(undefined)
   importBackupMock.mockResolvedValue(undefined)
+  getLocalApiCliInfoMock.mockResolvedValue(DEFAULT_CLI_INFO)
+  installLocalApiCliMock.mockResolvedValue({
+    installed_path: '/home/user/.local/bin/relwatch-cli',
+    mode: 'copied',
+    in_path: true,
+  })
+  exportLocalApiSkillMock.mockResolvedValue('/tmp/SKILL.md')
+  copyTextToClipboardMock.mockResolvedValue(undefined)
   confirmMock.mockResolvedValue(true)
 })
 
@@ -200,6 +238,75 @@ describe('SettingsTab — 表单保护性行为', () => {
     await flushPromises()
 
     expect(updateSettingsMock).toHaveBeenCalledWith(expect.objectContaining({ local_api_mode: 'read_write' }))
+  })
+
+  it('常规分组：可复制 MCP 配置、导出 Skill，且 Linux AppImage 支持安装 CLI 到 ~/.local/bin', async () => {
+    const appImageInfo: LocalApiCliInfo = {
+      platform: 'linux',
+      is_appimage: true,
+      bundled_cli_path: '/tmp/.mount_RelWatch/usr/bin/relwatch-cli',
+      installed_cli_path: null,
+      preferred_cli_path: '/home/user/.local/bin/relwatch-cli',
+      preferred_cli_exists: false,
+      can_install_unix_cli: true,
+      installed_cli_outdated: false,
+      mcp_config_json: '{"mcpServers":{"relwatch":{"command":"/home/user/.local/bin/relwatch-cli","args":["mcp"]}}}',
+    }
+    const installedInfo: LocalApiCliInfo = {
+      ...appImageInfo,
+      installed_cli_path: '/home/user/.local/bin/relwatch-cli',
+      preferred_cli_exists: true,
+    }
+    getLocalApiCliInfoMock
+      .mockResolvedValueOnce(appImageInfo)
+      .mockResolvedValueOnce(installedInfo)
+
+    const wrapper = mountSettings()
+    await flushPromises()
+
+    expect(wrapper.find('.local-api-appimage-hint').exists()).toBe(true)
+    expect(wrapper.get('[data-testid="local-api-copy-mcp-btn"]').attributes('disabled')).toBeDefined()
+    const installBtn = wrapper.get('[data-testid="local-api-install-cli-btn"]')
+    await installBtn.trigger('click')
+    await flushPromises()
+
+    expect(installLocalApiCliMock).toHaveBeenCalledOnce()
+    expect(getLocalApiCliInfoMock).toHaveBeenCalledTimes(2)
+    expect(wrapper.find('.local-api-appimage-hint').exists()).toBe(false)
+    expect(wrapper.get('[data-testid="local-api-copy-mcp-btn"]').attributes('disabled')).toBeUndefined()
+
+    await wrapper.get('[data-testid="local-api-copy-mcp-btn"]').trigger('click')
+    await flushPromises()
+    expect(copyTextToClipboardMock).toHaveBeenCalledWith(installedInfo.mcp_config_json)
+
+    await wrapper.get('[data-testid="local-api-export-skill-btn"]').trigger('click')
+    await flushPromises()
+    expect(exportLocalApiSkillMock).toHaveBeenCalledOnce()
+    wrapper.unmount()
+  })
+
+  it('常规分组：已安装的 CLI 副本过期时显示更新提示，取消导出 Skill 给出取消提示', async () => {
+    getLocalApiCliInfoMock.mockResolvedValueOnce({
+      platform: 'linux',
+      is_appimage: true,
+      bundled_cli_path: '/tmp/.mount_RelWatch/usr/bin/relwatch-cli',
+      installed_cli_path: '/home/user/.local/bin/relwatch-cli',
+      preferred_cli_path: '/home/user/.local/bin/relwatch-cli',
+      preferred_cli_exists: true,
+      can_install_unix_cli: true,
+      installed_cli_outdated: true,
+      mcp_config_json: '{"mcpServers":{}}',
+    })
+    exportLocalApiSkillMock.mockRejectedValueOnce(new Error(t('err.local_api_skill_export_cancelled')))
+
+    const wrapper = mountSettings()
+    await flushPromises()
+
+    expect(wrapper.find('.local-api-outdated-hint').exists()).toBe(true)
+    await wrapper.get('[data-testid="local-api-export-skill-btn"]').trigger('click')
+    await flushPromises()
+    expect(exportLocalApiSkillMock).toHaveBeenCalledOnce()
+    wrapper.unmount()
   })
 
   it('语言预览后离开恢复为当前表单语言', async () => {

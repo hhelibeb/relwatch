@@ -18,6 +18,9 @@ import {
   testDeepseekConnection,
   exportBackup,
   importBackup,
+  getLocalApiCliInfo,
+  installLocalApiCli,
+  exportLocalApiSkill,
 } from '../api/settings'
 import type { AppSettings } from '../api/settings'
 
@@ -205,5 +208,37 @@ describe('importBackup', () => {
     await importBackup()
 
     expect(invoke).toHaveBeenCalledWith('import_backup')
+  })
+})
+
+describe('Local API CLI helpers', () => {
+  it('调起 get_local_api_cli_info / install_local_api_cli / export_local_api_skill', async () => {
+    const cliInfo = {
+      platform: 'linux',
+      is_appimage: true,
+      bundled_cli_path: '/tmp/.mount_RelWatch/usr/bin/relwatch-cli',
+      installed_cli_path: null,
+      preferred_cli_path: '/home/user/.local/bin/relwatch-cli',
+      preferred_cli_exists: false,
+      can_install_unix_cli: true,
+      installed_cli_outdated: false,
+      mcp_config_json: '{"mcpServers":{}}',
+    }
+    vi.mocked(invoke).mockResolvedValueOnce(cliInfo)
+    expect(await getLocalApiCliInfo()).toEqual(cliInfo)
+    expect(invoke).toHaveBeenCalledWith('get_local_api_cli_info')
+
+    const installRes = {
+      installed_path: '/home/user/.local/bin/relwatch-cli',
+      mode: 'copied',
+      in_path: true,
+    }
+    vi.mocked(invoke).mockResolvedValueOnce(installRes)
+    expect(await installLocalApiCli()).toEqual(installRes)
+    expect(invoke).toHaveBeenCalledWith('install_local_api_cli')
+
+    vi.mocked(invoke).mockResolvedValueOnce('/home/user/SKILL.md')
+    expect(await exportLocalApiSkill()).toBe('/home/user/SKILL.md')
+    expect(invoke).toHaveBeenCalledWith('export_local_api_skill')
   })
 })

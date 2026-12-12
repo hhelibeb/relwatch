@@ -1,10 +1,19 @@
 <script setup lang="ts">
-import type { AppSettings } from '../../api/settings'
+import type { AppSettings, LocalApiCliInfo } from '../../api/settings'
 import { t } from '../../i18n'
 
 const form = defineModel<AppSettings>('form', { required: true })
 defineProps<{
   dirtyFields: Set<string>
+  localApiCliInfo?: LocalApiCliInfo | null
+  installingCli?: boolean
+  exportingSkill?: boolean
+}>()
+
+const emit = defineEmits<{
+  installLocalApiCli: []
+  copyMcpConfig: []
+  exportLocalApiSkill: []
 }>()
 </script>
 
@@ -95,5 +104,89 @@ defineProps<{
       </select>
       <span class="setting-hint">{{ t('settings.local_api_mode_hint') }}</span>
     </label>
+    <div class="setting-row local-api-tools" data-setting-key="local_api_tools">
+      <span class="setting-label">{{ t('settings.local_api_tools_title') }}</span>
+      <div v-if="localApiCliInfo" class="local-api-cli-path">
+        <span class="local-api-cli-path-label">{{ t('settings.local_api_cli_path') }}:</span>
+        <code class="local-api-cli-code">{{ localApiCliInfo.preferred_cli_path }}</code>
+      </div>
+      <span
+        v-if="localApiCliInfo?.is_appimage && !localApiCliInfo.preferred_cli_exists"
+        class="setting-hint local-api-appimage-hint"
+      >
+        {{ t('settings.local_api_appimage_hint') }}
+      </span>
+      <span
+        v-else-if="localApiCliInfo?.installed_cli_outdated"
+        class="setting-hint local-api-outdated-hint"
+      >
+        {{ t('settings.local_api_cli_outdated_hint') }}
+      </span>
+      <div class="local-api-actions">
+        <button
+          v-if="localApiCliInfo?.can_install_unix_cli"
+          type="button"
+          class="btn-secondary"
+          data-testid="local-api-install-cli-btn"
+          :disabled="installingCli"
+          @click="emit('installLocalApiCli')"
+        >
+          {{
+            localApiCliInfo.installed_cli_path
+              ? t('settings.local_api_update_cli_btn')
+              : t('settings.local_api_install_cli_btn')
+          }}
+        </button>
+        <button
+          type="button"
+          class="btn-secondary"
+          data-testid="local-api-copy-mcp-btn"
+          :disabled="!localApiCliInfo?.preferred_cli_exists"
+          :title="!localApiCliInfo?.preferred_cli_exists ? t('settings.local_api_copy_mcp_disabled_hint') : undefined"
+          @click="emit('copyMcpConfig')"
+        >
+          {{ t('settings.local_api_copy_mcp_btn') }}
+        </button>
+        <button
+          type="button"
+          class="btn-secondary"
+          data-testid="local-api-export-skill-btn"
+          :disabled="exportingSkill"
+          @click="emit('exportLocalApiSkill')"
+        >
+          {{ t('settings.local_api_export_skill_btn') }}
+        </button>
+      </div>
+    </div>
   </div>
 </template>
+
+<style scoped>
+.local-api-tools {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.local-api-cli-path {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  font-size: var(--fs-meta);
+  color: var(--text-muted);
+  flex-wrap: wrap;
+}
+
+.local-api-cli-code {
+  font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace);
+  font-size: var(--fs-meta);
+  word-break: break-all;
+}
+
+.local-api-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 2px;
+}
+</style>

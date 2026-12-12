@@ -1,15 +1,19 @@
 <script setup lang="ts">
-import { computed, nextTick, onUnmounted, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { storeToRefs } from 'pinia'
 import { version } from '../../package.json'
 import {
   type AppSettings,
   type CredentialKind,
+  type LocalApiCliInfo,
   testDeepseekConnection,
   exportBackup,
   importBackup,
+  getLocalApiCliInfo,
+  installLocalApiCli,
+  exportLocalApiSkill,
 } from '../api/settings'
-import { openReleaseUrl } from '../api/client'
+import { copyTextToClipboard, openReleaseUrl } from '../api/client'
 import {
   AGENT_MAX_CONCURRENCY_LIMIT,
   AGENT_TIMEOUT_MAX,
@@ -87,6 +91,9 @@ const youtubeApiKey = ref('')
 const bilibiliCookie = ref('')
 const testingDeepseek = ref(false)
 const showAiUsage = ref(false)
+const localApiCliInfo = ref<LocalApiCliInfo | null>(null)
+const installingCli = ref(false)
+const exportingSkill = ref(false)
 const prevPollInterval = ref(props.settings.poll_interval_minutes)
 const appearancePanelRef = ref<InstanceType<typeof AppearancePanel> | null>(null)
 
@@ -456,6 +463,8 @@ watch(
     if (tab !== 'settings') {
       settingsSearchRef.value?.clearSearch()
       clearFlashHighlight()
+    } else {
+      void refreshLocalApiCliInfo()
     }
   },
 )
@@ -601,6 +610,63 @@ async function handleExportBackup() {
   }
 }
 
+async function refreshLocalApiCliInfo() {
+  try {
+    localApiCliInfo.value = await getLocalApiCliInfo()
+  } catch {
+    localApiCliInfo.value = null
+  }
+}
+
+onMounted(() => {
+  void refreshLocalApiCliInfo()
+})
+
+async function handleInstallLocalApiCli() {
+  installingCli.value = true
+  try {
+    const res = await installLocalApiCli()
+    await refreshLocalApiCliInfo()
+    ui.showToast(
+      res.in_path
+        ? t('settings.local_api_cli_installed', res.installed_path)
+        : t('settings.local_api_cli_installed_no_path', res.installed_path),
+    )
+  } catch (e: unknown) {
+    ui.showToast(extractErrorMessage(e) || t('settings.local_api_cli_install_failed'))
+  } finally {
+    installingCli.value = false
+  }
+}
+
+async function handleCopyMcpConfig() {
+  const snippet = localApiCliInfo.value?.mcp_config_json
+  if (!snippet) return
+  try {
+    await copyTextToClipboard(snippet)
+    ui.showToast(t('settings.local_api_mcp_copied'))
+  } catch (e: unknown) {
+    ui.showToast(t('settings.local_api_mcp_copy_failed') + extractErrorMessage(e))
+  }
+}
+
+async function handleExportLocalApiSkill() {
+  exportingSkill.value = true
+  try {
+    const savedPath = await exportLocalApiSkill()
+    ui.showToast(t('settings.local_api_skill_exported') + savedPath)
+  } catch (e: unknown) {
+    const msg = extractErrorMessage(e)
+    if (msg === t('err.local_api_skill_export_cancelled')) {
+      ui.showToast(t('settings.local_api_skill_cancelled'))
+    } else {
+      ui.showToast(msg || t('settings.local_api_skill_export_failed'))
+    }
+  } finally {
+    exportingSkill.value = false
+  }
+}
+
 async function handleImportBackup() {
   const confirmed = await confirmAction(t('backup.import_confirm'), {
     title: t('backup.import_confirm_title'),
@@ -667,7 +733,17 @@ async function handleImportBackup() {
           </div>
         </div>
 
-        <GeneralPanel v-if="settingsTab === 'general'" v-model:form="form" :dirty-fields="dirtyFields" />
+        <GeneralPanel
+          v-if="settingsTab === 'general'"
+          v-model:form="form"
+          :dirty-fields="dirtyFields"
+          :local-api-cli-info="localApiCliInfo"
+          :installing-cli="installingCli"
+          :exporting-skill="exportingSkill"
+          @install-local-api-cli="handleInstallLocalApiCli"
+          @copy-mcp-config="handleCopyMcpConfig"
+          @export-local-api-skill="handleExportLocalApiSkill"
+        />
         <AppearancePanel
           v-else-if="settingsTab === 'appearance'"
           ref="appearancePanelRef"
