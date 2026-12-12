@@ -6,7 +6,7 @@ use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWrite
 use tokio::sync::{watch, Semaphore};
 
 use super::guard::authorize_request;
-use super::handlers::{dispatch_authorized, HandlerContext};
+use super::handlers::{dispatch_authorized, write_audit_log, HandlerContext};
 
 const READ_LINE_TIMEOUT: Duration = Duration::from_secs(5);
 const WRITE_RESPONSE_TIMEOUT: Duration = Duration::from_secs(10);
@@ -18,9 +18,12 @@ pub struct ServerRuntime {
     pub ctx: Arc<HandlerContext>,
 }
 
-/// 读取单行 JSON 请求帧并执行鉴权、超时保护、业务分发与单行 JSON 写回。
-pub async fn handle_stream<S>(stream: S, runtime: Arc<ServerRuntime>)
-where
+/// 读取单行 JSON 请求帧并执行鉴权、超时保护、停机取消、业务分发与单行 JSON 写回。
+pub async fn handle_stream<S>(
+    stream: S,
+    runtime: Arc<ServerRuntime>,
+    mut shutdown_rx: watch::Receiver<bool>,
+) where
     S: AsyncRead + AsyncWrite + Unpin,
 {
     let (reader, mut writer) = tokio::io::split(stream);
@@ -28,7 +31,15 @@ where
     let mut limited = BufReader::new(reader.take((MAX_FRAME_BYTES + 3) as u64));
     let mut line = String::new();
 
-    let read_res = tokio::time::timeout(READ_LINE_TIMEOUT, limited.read_line(&mut line)).await;
+    let read_res = tokio::select! {
+        res = tokio::time::timeout(READ_LINE_TIMEOUT, limited.read_line(&mut line)) => res,
+        changed = shutdown_rx.changed() => {
+            if changed.is_err() || *shutdown_rx.borrow() {
+                return;
+            }
+            tokio::time::timeout(READ_LINE_TIMEOUT, limited.read_line(&mut line)).await
+        }
+    };
     let resp = match read_res {
         Err(_) => RpcResponse::err(None, error_codes::TIMEOUT, "Request read timeout", true),
         Ok(Err(e)) => RpcResponse::err(
@@ -44,7 +55,15 @@ where
             format!("Request exceeds {MAX_FRAME_BYTES} bytes limit"),
             false,
         ),
-        Ok(Ok(_)) => process_raw_line(line.trim(), runtime).await,
+        Ok(Ok(_)) => {
+            if *shutdown_rx.borrow() {
+                return;
+            }
+            match process_raw_line(line.trim(), runtime, shutdown_rx).await {
+                Some(resp) => resp,
+                None => return,
+            }
+        }
     };
 
     let serialized = match serde_json::to_string(&resp) {
@@ -70,19 +89,32 @@ where
     }
 }
 
-async fn process_raw_line(raw: &str, runtime: Arc<ServerRuntime>) -> RpcResponse {
+fn is_retryable_on_timeout(method: &str) -> bool {
+    !matches!(method, "automation.create" | "sources.add")
+}
+
+async fn process_raw_line(
+    raw: &str,
+    runtime: Arc<ServerRuntime>,
+    mut shutdown_rx: watch::Receiver<bool>,
+) -> Option<RpcResponse> {
     if raw.is_empty() {
-        return RpcResponse::err(None, error_codes::BAD_REQUEST, "Empty request", false);
+        return Some(RpcResponse::err(
+            None,
+            error_codes::BAD_REQUEST,
+            "Empty request",
+            false,
+        ));
     }
     let req: RpcRequest = match serde_json::from_str(raw) {
         Ok(r) => r,
         Err(e) => {
-            return RpcResponse::err(
+            return Some(RpcResponse::err(
                 None,
                 error_codes::BAD_REQUEST,
                 format!("Invalid JSON request: {e}"),
                 false,
-            );
+            ));
         }
     };
 
@@ -93,19 +125,21 @@ async fn process_raw_line(raw: &str, runtime: Arc<ServerRuntime>) -> RpcResponse
         .unwrap_or(LocalApiMode::Off);
     let cap = match authorize_request(&req, &runtime.token, mode) {
         Ok(c) => c,
-        Err(resp) => return *resp,
+        Err(resp) => return Some(*resp),
     };
 
     let req_id = req.id.clone();
+    let client_name = req.client.name.clone();
     let timeout = Duration::from_secs(cap.timeout_class.timeout_secs());
     let method_name = cap.method.clone();
+    let is_write = cap.scope == relwatch_ipc::CapabilityScope::Write;
 
     // poll.run 涉及全局轮询锁与 PollCompleted 广播：将其隔离在独立任务中执行，
     // 外层超时仅放弃等待响应而不 drop 业务 future，避免提前释放锁或漏发前端刷新事件。
     if cap.method == "poll.run" {
         let rt = Arc::clone(&runtime);
         let handle = tokio::spawn(async move { dispatch_authorized(&rt.ctx, req, &cap, mode).await });
-        match tokio::time::timeout(timeout, handle).await {
+        let resp = match tokio::time::timeout(timeout, handle).await {
             Ok(Ok(resp)) => resp,
             Ok(Err(e)) => RpcResponse::err(
                 Some(req_id),
@@ -113,33 +147,63 @@ async fn process_raw_line(raw: &str, runtime: Arc<ServerRuntime>) -> RpcResponse
                 format!("Method '{method_name}' panicked: {e}"),
                 false,
             ),
-            Err(_) => RpcResponse::err(
-                Some(req_id),
-                error_codes::TIMEOUT,
-                format!(
-                    "Method '{method_name}' timed out after {}s (poll continues in background)",
-                    timeout.as_secs()
-                ),
-                true,
-            ),
-        }
+            Err(_) => {
+                write_audit_log(
+                    &runtime.ctx,
+                    &client_name,
+                    &method_name,
+                    false,
+                    Some(error_codes::TIMEOUT),
+                )
+                .await;
+                RpcResponse::err(
+                    Some(req_id),
+                    error_codes::TIMEOUT,
+                    format!(
+                        "Method '{method_name}' timed out after {}s (poll continues in background)",
+                        timeout.as_secs()
+                    ),
+                    true,
+                )
+            }
+        };
+        Some(resp)
     } else {
-        match tokio::time::timeout(
-            timeout,
-            dispatch_authorized(&runtime.ctx, req, &cap, mode),
-        )
-        .await
-        {
-            Ok(resp) => resp,
-            Err(_) => RpcResponse::err(
-                Some(req_id),
-                error_codes::TIMEOUT,
-                format!(
-                    "Method '{method_name}' timed out after {}s",
-                    timeout.as_secs()
-                ),
-                true,
-            ),
+        // 停机或切换为 Off（如导入备份重置控制面）时立即取消在途任务，防止旧译文等长写入落到新状态。
+        let fut = dispatch_authorized(&runtime.ctx, req, &cap, mode);
+        tokio::select! {
+            changed = shutdown_rx.changed() => {
+                if changed.is_err() || *shutdown_rx.borrow() {
+                    return None;
+                }
+                None
+            }
+            res = tokio::time::timeout(timeout, fut) => {
+                match res {
+                    Ok(resp) => Some(resp),
+                    Err(_) => {
+                        if is_write {
+                            write_audit_log(
+                                &runtime.ctx,
+                                &client_name,
+                                &method_name,
+                                false,
+                                Some(error_codes::TIMEOUT),
+                            )
+                            .await;
+                        }
+                        Some(RpcResponse::err(
+                            Some(req_id),
+                            error_codes::TIMEOUT,
+                            format!(
+                                "Method '{method_name}' timed out after {}s",
+                                timeout.as_secs()
+                            ),
+                            is_retryable_on_timeout(&method_name),
+                        ))
+                    }
+                }
+            }
         }
     }
 }
@@ -196,9 +260,10 @@ pub async fn serve_endpoint(
                         match conn_limit.clone().try_acquire_owned() {
                             Ok(permit) => {
                                 let rt = Arc::clone(&runtime);
+                                let conn_shutdown = shutdown_rx.clone();
                                 tokio::spawn(async move {
                                     let _permit = permit;
-                                    handle_stream(connected, rt).await;
+                                    handle_stream(connected, rt, conn_shutdown).await;
                                 });
                             }
                             Err(_) => {
@@ -274,9 +339,10 @@ pub async fn serve_endpoint(
                         match conn_limit.clone().try_acquire_owned() {
                             Ok(permit) => {
                                 let rt = Arc::clone(&runtime);
+                                let conn_shutdown = shutdown_rx.clone();
                                 tokio::spawn(async move {
                                     let _permit = permit;
-                                    handle_stream(stream, rt).await;
+                                    handle_stream(stream, rt, conn_shutdown).await;
                                 });
                             }
                             Err(_) => {

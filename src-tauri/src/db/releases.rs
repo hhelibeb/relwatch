@@ -766,22 +766,32 @@ pub struct ReleaseQueryFilter {
     pub offset: u32,
 }
 
-/// 面向外部 Agent 的 SQL 过滤与分页查询：默认不拉取大字段 `body` / `body_translated`，
-/// 返回 `(当前页摘要列表, 命中总数)`。
-pub fn query_releases_filtered(
-    conn: &Connection,
+/// 与前端 isUnreadStatus / domain::release_policy::is_release_due 口径一致的未读 SQL 表达式。
+pub(crate) const UNREAD_SQL_EXPR: &str = "(COALESCE(ns.status, 'pending') = 'pending' OR (ns.status = 'snoozed' AND (ns.snooze_until IS NULL OR julianday(ns.snooze_until) IS NULL OR julianday(ns.snooze_until) <= julianday('now'))))";
+
+/// 统计当前全局未读版本总数（不含未来才到期的 snoozed）。
+pub fn count_unread_releases(conn: &Connection) -> DbResult<u64> {
+    let sql = format!(
+        "SELECT COUNT(*)
+         FROM releases r
+         LEFT JOIN notification_state ns ON r.id = ns.release_id
+         WHERE {UNREAD_SQL_EXPR}"
+    );
+    let total: i64 = conn.query_row(&sql, [], |row| row.get(0))?;
+    Ok(total.max(0) as u64)
+}
+
+fn build_release_filter_where(
     filter: &ReleaseQueryFilter,
-) -> DbResult<(Vec<ReleaseInfo>, u64)> {
+) -> (String, Vec<Box<dyn rusqlite::ToSql>>) {
     let mut clauses: Vec<String> = Vec::new();
     let mut params_vec: Vec<Box<dyn rusqlite::ToSql>> = Vec::new();
 
     if let Some(unread) = filter.unread {
-        // `julianday(ns.snooze_until) IS NULL` 兜底空串/非法格式，与前端 isUnreadStatus / is_release_due 口径一致
-        let unread_expr = "(COALESCE(ns.status, 'pending') = 'pending' OR (ns.status = 'snoozed' AND (ns.snooze_until IS NULL OR julianday(ns.snooze_until) IS NULL OR julianday(ns.snooze_until) <= julianday('now'))))";
         if unread {
-            clauses.push(unread_expr.to_string());
+            clauses.push(UNREAD_SQL_EXPR.to_string());
         } else {
-            clauses.push(format!("NOT {unread_expr}"));
+            clauses.push(format!("NOT {UNREAD_SQL_EXPR}"));
         }
     }
 
@@ -846,6 +856,105 @@ pub fn query_releases_filtered(
     } else {
         format!(" WHERE {}", clauses.join(" AND "))
     };
+    (where_sql, params_vec)
+}
+
+/// 窗口全量聚合统计结果（不被 `max_items` 分页截断，且与 `UNREAD_SQL_EXPR` 口径完全一致）。
+pub struct DigestWindowStats {
+    pub total_matched: u64,
+    pub window_unread_count: u64,
+    pub by_source_type: Vec<(String, u64)>,
+    pub by_importance: Vec<(String, u64)>,
+    pub source_counts: std::collections::HashMap<i64, (u64, u64)>,
+}
+
+/// 在全窗口范围内执行 SQL 聚合统计，供 `releases.digest` 使用。
+pub fn query_digest_window_stats(
+    conn: &Connection,
+    filter: &ReleaseQueryFilter,
+) -> DbResult<DigestWindowStats> {
+    let (where_sql, params_vec) = build_release_filter_where(filter);
+    let param_refs: Vec<&dyn rusqlite::ToSql> = params_vec.iter().map(|b| b.as_ref()).collect();
+
+    let summary_sql = format!(
+        "SELECT COUNT(*), COALESCE(SUM(CASE WHEN {UNREAD_SQL_EXPR} THEN 1 ELSE 0 END), 0)
+         FROM releases r
+         JOIN sources s ON r.source_id = s.id
+         LEFT JOIN notification_state ns ON r.id = ns.release_id{where_sql}"
+    );
+    let (total_matched, window_unread_count): (i64, i64) = conn.query_row(
+        &summary_sql,
+        param_refs.as_slice(),
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?;
+
+    let by_type_sql = format!(
+        "SELECT s.source_type, COUNT(*)
+         FROM releases r
+         JOIN sources s ON r.source_id = s.id
+         LEFT JOIN notification_state ns ON r.id = ns.release_id{where_sql}
+         GROUP BY s.source_type"
+    );
+    let mut type_stmt = conn.prepare(&by_type_sql)?;
+    let by_source_type = type_stmt
+        .query_map(param_refs.as_slice(), |row| {
+            let k: String = row.get(0)?;
+            let c: i64 = row.get(1)?;
+            Ok((k, c.max(0) as u64))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+
+    let by_imp_sql = format!(
+        "SELECT COALESCE(NULLIF(TRIM(r.ai_importance), ''), 'none') AS imp, COUNT(*)
+         FROM releases r
+         JOIN sources s ON r.source_id = s.id
+         LEFT JOIN notification_state ns ON r.id = ns.release_id{where_sql}
+         GROUP BY imp"
+    );
+    let mut imp_stmt = conn.prepare(&by_imp_sql)?;
+    let by_importance = imp_stmt
+        .query_map(param_refs.as_slice(), |row| {
+            let k: String = row.get(0)?;
+            let c: i64 = row.get(1)?;
+            Ok((k, c.max(0) as u64))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+
+    let by_source_sql = format!(
+        "SELECT r.source_id, COUNT(*), COALESCE(SUM(CASE WHEN {UNREAD_SQL_EXPR} THEN 1 ELSE 0 END), 0)
+         FROM releases r
+         JOIN sources s ON r.source_id = s.id
+         LEFT JOIN notification_state ns ON r.id = ns.release_id{where_sql}
+         GROUP BY r.source_id"
+    );
+    let mut src_stmt = conn.prepare(&by_source_sql)?;
+    let mut source_counts = std::collections::HashMap::new();
+    for row in src_stmt.query_map(param_refs.as_slice(), |row| {
+        let sid: i64 = row.get(0)?;
+        let total: i64 = row.get(1)?;
+        let unread: i64 = row.get(2)?;
+        Ok((sid, total.max(0) as u64, unread.max(0) as u64))
+    })? {
+        let (sid, total, unread) = row?;
+        source_counts.insert(sid, (total, unread));
+    }
+
+    Ok(DigestWindowStats {
+        total_matched: total_matched.max(0) as u64,
+        window_unread_count: window_unread_count.max(0) as u64,
+        by_source_type,
+        by_importance,
+        source_counts,
+    })
+}
+
+/// 面向外部 Agent 的 SQL 过滤与分页查询：默认不拉取大字段 `body` / `body_translated`，
+/// 返回 `(当前页摘要列表, 命中总数)`。
+pub fn query_releases_filtered(
+    conn: &Connection,
+    filter: &ReleaseQueryFilter,
+) -> DbResult<(Vec<ReleaseInfo>, u64)> {
+    let (where_sql, mut params_vec) = build_release_filter_where(filter);
 
     let count_sql = format!(
         "SELECT COUNT(*)

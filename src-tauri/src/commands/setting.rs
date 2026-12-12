@@ -27,6 +27,7 @@ pub async fn update_settings(
         app.clone(),
         state.db.clone(),
         state.next_poll_at.clone(),
+        state.deepseek_semaphore.clone(),
         next_local_api_mode,
     );
     Ok(())

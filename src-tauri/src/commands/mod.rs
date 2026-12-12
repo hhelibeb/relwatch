@@ -12,6 +12,7 @@ pub mod usage;
 pub mod agent;
 pub mod automation;
 pub mod updater;
+pub mod local_api;
 
 pub use bilibili_login::*;
 
@@ -28,3 +29,4 @@ pub use usage::*;
 pub use agent::*;
 pub use automation::*;
 pub use updater::*;
+pub use local_api::*;

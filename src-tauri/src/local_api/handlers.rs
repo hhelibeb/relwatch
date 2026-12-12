@@ -1,13 +1,20 @@
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::Arc;
 
 use async_trait::async_trait;
 use relwatch_ipc::dto::{
-    BatchUpdateResult, CapabilitiesResult, LogSummary, LogsSearchParams, PingResult,
-    PollRunParams, PollRunResult, PollStatusResult, ReleaseDetail, ReleaseSummary,
+    AutomationActionConfigDto, AutomationActionConfigPatchDto, AutomationConditionsDto,
+    AutomationConditionsPatchDto, AutomationCreateParams, AutomationDeleteParams,
+    AutomationDeleteResult, AutomationGuardsDto, AutomationGuardsPatchDto, AutomationListParams,
+    AutomationListResult, AutomationModelRefDto, AutomationRuleDto, AutomationRuleResult,
+    AutomationRunDto, AutomationRunSummaryDto, AutomationRunsParams, AutomationSettingsDto,
+    AutomationUpdateParams, BatchUpdateResult, CapabilitiesResult, DigestCountBucket,
+    DigestSourceGroup, LogSummary, LogsSearchParams, PingResult, PollRunParams, PollRunResult,
+    PollStatusResult, ReleaseDetail, ReleaseSummary, ReleasesDigestParams, ReleasesDigestResult,
     ReleasesFlagParams, ReleasesGetParams, ReleasesListParams, ReleasesMarkParams,
-    ReleasesSearchParams, SourceSummary, SourcesAddParams, SourcesAddResult, SourcesListParams,
-    SourcesUpdateParams,
+    ReleasesSearchParams, ReleasesTranslateParams, ReleasesTranslateResult, SourceSummary,
+    SourcesAddParams, SourcesAddResult, SourcesListParams, SourcesUpdateParams,
 };
 use relwatch_ipc::{
     error_codes, CapabilityScope, CapabilitySpec, LocalApiMode, RpcMeta, RpcRequest, RpcResponse,
@@ -16,15 +23,25 @@ use relwatch_ipc::{
 use serde::de::DeserializeOwned;
 use serde_json::{json, Value};
 
+use crate::db::agent::AgentModelRef;
+use crate::db::automation::{
+    AutomationConditions, AutomationGuards, AutomationRule, AutomationRuleInput, AutomationRun,
+    AutomationRunFilter, AutomationRunSummary, AutomationSettings, RunAgentActionConfig,
+};
 use crate::db::{self, DbPool};
-use crate::services::{release_service, source_service};
+use crate::services::{automation_service, release_service, source_service};
 use crate::types::{Emitter, PollResult};
 
-use super::guard::SourceCheckLocks;
+use super::guard::{ReleaseTranslateLocks, SourceCheckLocks};
 use super::registry::all_capabilities;
 
 const DEFAULT_LIST_LIMIT: u32 = 30;
 const MAX_LIST_LIMIT: u32 = 200;
+const DEFAULT_DIGEST_HOURS: u32 = 24;
+const MAX_DIGEST_HOURS: u32 = 8760;
+const DEFAULT_DIGEST_MAX_ITEMS: u32 = 50;
+const DEFAULT_DIGEST_PER_SOURCE: u32 = 5;
+const MAX_DIGEST_PER_SOURCE: u32 = 50;
 const DEFAULT_BODY_MAX_CHARS: usize = 8000;
 const MAX_BODY_MAX_CHARS: usize = 60_000;
 const MAX_BATCH_IDS: usize = 500;
@@ -68,9 +85,11 @@ impl PollRunner for TauriPollRunner {
 pub struct HandlerContext {
     pub db: DbPool,
     pub next_poll_at: Arc<AtomicI64>,
+    pub deepseek_semaphore: Arc<tokio::sync::Semaphore>,
     pub emitter: Arc<dyn Emitter>,
     pub poll_runner: Arc<dyn PollRunner>,
     pub source_locks: Arc<SourceCheckLocks>,
+    pub translate_locks: Arc<ReleaseTranslateLocks>,
     pub app_version: String,
 }
 
@@ -166,10 +185,16 @@ fn validate_since(raw: &str) -> Result<String, &'static str> {
     if trimmed.is_empty() {
         return Err("since must not be empty");
     }
-    if chrono::DateTime::parse_from_rfc3339(trimmed).is_ok()
-        || chrono::NaiveDate::parse_from_str(trimmed, "%Y-%m-%d").is_ok()
-    {
-        Ok(trimmed.to_string())
+    if let Ok(dt) = chrono::DateTime::parse_from_rfc3339(trimmed) {
+        Ok(dt.with_timezone(&chrono::Utc).to_rfc3339())
+    } else if let Ok(date) = chrono::NaiveDate::parse_from_str(trimmed, "%Y-%m-%d") {
+        let dt = date
+            .and_hms_opt(0, 0, 0)
+            .map(|naive| chrono::DateTime::<chrono::Utc>::from_naive_utc_and_offset(naive, chrono::Utc));
+        match dt {
+            Some(ts) => Ok(ts.to_rfc3339()),
+            None => Err("since must be RFC3339 (e.g. 2026-04-01T00:00:00Z) or YYYY-MM-DD"),
+        }
     } else {
         Err("since must be RFC3339 (e.g. 2026-04-01T00:00:00Z) or YYYY-MM-DD")
     }
@@ -178,32 +203,48 @@ fn validate_since(raw: &str) -> Result<String, &'static str> {
 fn map_app_error(id: &str, err: crate::error::AppError) -> RpcResponse {
     use crate::error::{AppError, DbError, SourceErrorKind};
 
-    let code = match &err {
+    let (code, retryable) = match &err {
         AppError::Db(DbError::Validation { key, .. })
         | AppError::Validation { key, .. } => {
-            if matches!(*key, "err.release_not_found" | "err.source_not_found") {
-                error_codes::NOT_FOUND
+            if matches!(
+                *key,
+                "err.release_not_found"
+                    | "err.source_not_found"
+                    | "err.automation.rule_not_found"
+            ) {
+                (error_codes::NOT_FOUND, false)
+            } else if matches!(
+                *key,
+                "err.ai_disabled" | "err.ai_key_missing" | "err.source_no_ai"
+            ) {
+                (error_codes::AI_UNAVAILABLE, false)
+            } else if *key == "err.translate_failed" {
+                (error_codes::INTERNAL_ERROR, true)
             } else {
-                error_codes::INVALID_PARAMS
+                (error_codes::INVALID_PARAMS, false)
             }
+        }
+        AppError::Db(db_err) => {
+            let msg = db_err.to_string().to_lowercase();
+            let busy = msg.contains("locked") || msg.contains("busy");
+            (error_codes::INTERNAL_ERROR, busy)
         }
         AppError::Source(se) => match &se.kind {
             SourceErrorKind::UnsupportedSource { .. } | SourceErrorKind::InvalidUrl => {
-                error_codes::INVALID_PARAMS
+                (error_codes::INVALID_PARAMS, false)
             }
             SourceErrorKind::SourceTimeout { .. } | SourceErrorKind::SaveTimeout { .. } => {
-                error_codes::TIMEOUT
+                (error_codes::TIMEOUT, true)
             }
-            _ => error_codes::INTERNAL_ERROR,
+            _ => (error_codes::INTERNAL_ERROR, false),
         },
-        _ => error_codes::INTERNAL_ERROR,
+        _ => (error_codes::INTERNAL_ERROR, false),
     };
     let redacted = crate::redact::redact(&err.to_ipc_string());
-    let retryable = code == error_codes::TIMEOUT;
     RpcResponse::err(Some(id.to_string()), code, redacted, retryable)
 }
 
-async fn write_audit_log(
+pub(crate) async fn write_audit_log(
     ctx: &HandlerContext,
     client_name: &str,
     method: &str,
@@ -263,11 +304,18 @@ pub async fn dispatch_authorized(
         "releases.list" => handle_releases_list(ctx, &id, req.params).await,
         "releases.search" => handle_releases_search(ctx, &id, req.params).await,
         "releases.get" => handle_releases_get(ctx, &id, req.params).await,
+        "releases.digest" => handle_releases_digest(ctx, &id, req.params).await,
+        "releases.translate" => handle_releases_translate(ctx, &id, req.params).await,
         "releases.mark" => handle_releases_mark(ctx, &id, req.params).await,
         "releases.flag" => handle_releases_flag(ctx, &id, req.params).await,
         "poll.status" => handle_poll_status(ctx, &id),
         "poll.run" => handle_poll_run(ctx, &id, req.params).await,
         "logs.search" => handle_logs_search(ctx, &id, req.params).await,
+        "automation.list" => handle_automation_list(ctx, &id, req.params).await,
+        "automation.runs" => handle_automation_runs(ctx, &id, req.params).await,
+        "automation.create" => handle_automation_create(ctx, &id, req.params).await,
+        "automation.update" => handle_automation_update(ctx, &id, req.params).await,
+        "automation.delete" => handle_automation_delete(ctx, &id, req.params).await,
         _ => RpcResponse::err(
             Some(id),
             error_codes::METHOD_NOT_FOUND,
@@ -820,6 +868,688 @@ async fn handle_logs_search(ctx: &HandlerContext, id: &str, params: Value) -> Rp
                 }),
             )
         }
+        Err(e) => map_app_error(id, e),
+    }
+}
+
+fn sorted_buckets(counts: Vec<(String, u64)>) -> Vec<DigestCountBucket> {
+    let mut out: Vec<DigestCountBucket> = counts
+        .into_iter()
+        .map(|(key, count)| DigestCountBucket { key, count })
+        .collect();
+    out.sort_by(|a, b| b.count.cmp(&a.count).then_with(|| a.key.cmp(&b.key)));
+    out
+}
+
+async fn handle_releases_digest(ctx: &HandlerContext, id: &str, params: Value) -> RpcResponse {
+    let params: ReleasesDigestParams = match parse_params(id, params) {
+        Ok(p) => p,
+        Err(resp) => return *resp,
+    };
+    let now = chrono::Utc::now();
+    let window_since = match params.since.as_deref() {
+        Some(raw) => match validate_since(raw) {
+            Ok(valid) => valid,
+            Err(msg) => {
+                return RpcResponse::err(Some(id.into()), error_codes::INVALID_PARAMS, msg, false)
+            }
+        },
+        None => {
+            let hours = params
+                .hours
+                .unwrap_or(DEFAULT_DIGEST_HOURS)
+                .clamp(1, MAX_DIGEST_HOURS);
+            (now - chrono::Duration::hours(i64::from(hours))).to_rfc3339()
+        }
+    };
+
+    let max_items = params
+        .max_items
+        .unwrap_or(DEFAULT_DIGEST_MAX_ITEMS)
+        .clamp(1, MAX_LIST_LIMIT);
+    let limit_per_source = params
+        .limit_per_source
+        .unwrap_or(DEFAULT_DIGEST_PER_SOURCE)
+        .clamp(1, MAX_DIGEST_PER_SOURCE) as usize;
+
+    let filter = db::releases::ReleaseQueryFilter {
+        unread: params.unread,
+        source_id: None,
+        source_type: params.source_type,
+        flag: None,
+        since: Some(window_since.clone()),
+        query: None,
+        include_body: false,
+        limit: max_items,
+        offset: 0,
+    };
+
+    match db::run_blocking(&ctx.db, move |conn| {
+        let (rows, _) = db::releases::query_releases_filtered(conn, &filter)?;
+        let stats = db::releases::query_digest_window_stats(conn, &filter)?;
+        let global_unread = db::releases::count_unread_releases(conn)?;
+        Ok((rows, stats, global_unread))
+    })
+    .await
+    {
+        Ok((rows, stats, global_unread_count)) => {
+            let mut source_order: Vec<i64> = Vec::new();
+            let mut source_map: HashMap<i64, DigestSourceGroup> = HashMap::new();
+            let mut returned_count = 0u64;
+
+            for rel in rows {
+                let summary = to_release_summary(rel);
+                let sid = summary.source_id;
+                let (total_in_window, unread_in_window) = stats
+                    .source_counts
+                    .get(&sid)
+                    .copied()
+                    .unwrap_or((0, 0));
+                let group = source_map.entry(sid).or_insert_with(|| {
+                    source_order.push(sid);
+                    DigestSourceGroup {
+                        source_id: sid,
+                        source_type: summary.source_type.clone(),
+                        owner: summary.owner.clone(),
+                        repo: summary.repo.clone(),
+                        description: summary.source_description.clone(),
+                        total_in_window,
+                        unread_in_window,
+                        releases: Vec::new(),
+                    }
+                });
+                if group.releases.len() < limit_per_source {
+                    group.releases.push(summary);
+                    returned_count += 1;
+                }
+            }
+
+            let sources: Vec<DigestSourceGroup> = source_order
+                .into_iter()
+                .filter_map(|sid| source_map.remove(&sid))
+                .collect();
+            let total_matched = stats.total_matched;
+            let truncated = total_matched > returned_count;
+
+            let data = ReleasesDigestResult {
+                window_since,
+                generated_at: now.to_rfc3339(),
+                total_matched,
+                window_unread_count: stats.window_unread_count,
+                global_unread_count,
+                by_source_type: sorted_buckets(stats.by_source_type),
+                by_importance: sorted_buckets(stats.by_importance),
+                sources,
+                truncated,
+            };
+
+            RpcResponse::ok(
+                id,
+                serde_json::to_value(data).unwrap_or_default(),
+                Some(RpcMeta {
+                    total: Some(total_matched),
+                    limit: Some(u64::from(max_items)),
+                    offset: Some(0),
+                    truncated: Some(truncated),
+                }),
+            )
+        }
+        Err(e) => map_app_error(id, e),
+    }
+}
+
+async fn handle_releases_translate(ctx: &HandlerContext, id: &str, params: Value) -> RpcResponse {
+    let params: ReleasesTranslateParams = match parse_params(id, params) {
+        Ok(p) => p,
+        Err(resp) => return *resp,
+    };
+    let max_chars = params
+        .max_chars
+        .unwrap_or(DEFAULT_BODY_MAX_CHARS)
+        .clamp(1, MAX_BODY_MAX_CHARS);
+
+    let Some(_translate_guard) = ctx.translate_locks.try_acquire(params.id) else {
+        return RpcResponse::err(
+            Some(id.into()),
+            error_codes::ALREADY_RUNNING,
+            format!("Translation for release #{} is already in progress", params.id),
+            true,
+        );
+    };
+
+    let before = match release_service::get_release_detail(&ctx.db, params.id).await {
+        Ok(rel) => rel,
+        Err(e) => return map_app_error(id, e),
+    };
+    let already_translated = before.body_translated.is_some();
+
+    if !already_translated {
+        if let Err(e) = release_service::translate_release(
+            &ctx.db,
+            &ctx.deepseek_semaphore,
+            params.id,
+            None,
+            &*ctx.emitter,
+        )
+        .await
+        {
+            return map_app_error(id, e);
+        }
+    }
+
+    match release_service::get_release_detail(&ctx.db, params.id).await {
+        Ok(after) => {
+            let (body_translated, body_translated_truncated) =
+                truncate_text(after.body_translated, max_chars);
+            let data = ReleasesTranslateResult {
+                id: params.id,
+                already_translated,
+                body_translated,
+                body_translated_truncated,
+            };
+            RpcResponse::ok(
+                id,
+                serde_json::to_value(data).unwrap_or_default(),
+                Some(RpcMeta {
+                    truncated: Some(body_translated_truncated),
+                    ..Default::default()
+                }),
+            )
+        }
+        Err(e) => map_app_error(id, e),
+    }
+}
+
+fn to_automation_settings_dto(s: AutomationSettings) -> AutomationSettingsDto {
+    AutomationSettingsDto {
+        enabled: s.enabled,
+        paused: s.paused,
+        default_skip_initial_sync: s.default_skip_initial_sync,
+        default_only_latest_per_poll: s.default_only_latest_per_poll,
+        default_max_age_hours: s.default_max_age_hours,
+        default_cooldown_minutes: s.default_cooldown_minutes,
+        default_max_runs_per_day: s.default_max_runs_per_day,
+    }
+}
+
+fn to_automation_conditions_dto(c: AutomationConditions) -> AutomationConditionsDto {
+    AutomationConditionsDto {
+        source_types: c.source_types,
+        source_ids: c.source_ids,
+        title_keywords: c.title_keywords,
+        exclude_keywords: c.exclude_keywords,
+        exclude_prerelease: c.exclude_prerelease,
+        version_bumps: c.version_bumps,
+        video_kinds: c.video_kinds,
+        min_importance: c.min_importance,
+        hf_pipeline_tags: c.hf_pipeline_tags,
+    }
+}
+
+fn from_automation_conditions_dto(c: AutomationConditionsDto) -> AutomationConditions {
+    AutomationConditions {
+        source_types: c.source_types,
+        source_ids: c.source_ids,
+        title_keywords: c.title_keywords,
+        exclude_keywords: c.exclude_keywords,
+        exclude_prerelease: c.exclude_prerelease,
+        version_bumps: c.version_bumps,
+        video_kinds: c.video_kinds,
+        min_importance: c.min_importance,
+        hf_pipeline_tags: c.hf_pipeline_tags,
+    }
+}
+
+fn to_automation_action_dto(a: RunAgentActionConfig) -> AutomationActionConfigDto {
+    AutomationActionConfigDto {
+        skill_path: a.skill_path,
+        instruction: a.instruction,
+        model: a.model.map(|m| AutomationModelRefDto {
+            provider: m.provider,
+            model_id: m.model_id,
+        }),
+        session_strategy: a.session_strategy,
+        notify_on_finish: a.notify_on_finish,
+        notify_only_on_failure: a.notify_only_on_failure,
+    }
+}
+
+fn from_automation_action_dto(a: AutomationActionConfigDto) -> RunAgentActionConfig {
+    RunAgentActionConfig {
+        skill_path: a.skill_path,
+        instruction: a.instruction,
+        model: a.model.map(|m| AgentModelRef {
+            provider: m.provider,
+            model_id: m.model_id,
+        }),
+        session_strategy: a.session_strategy,
+        notify_on_finish: a.notify_on_finish,
+        notify_only_on_failure: a.notify_only_on_failure,
+    }
+}
+
+fn to_automation_guards_dto(g: AutomationGuards) -> AutomationGuardsDto {
+    AutomationGuardsDto {
+        skip_initial_sync: g.skip_initial_sync,
+        only_latest_per_poll: g.only_latest_per_poll,
+        max_age_hours: g.max_age_hours,
+        cooldown_minutes: g.cooldown_minutes,
+        max_runs_per_day: g.max_runs_per_day,
+    }
+}
+
+fn apply_conditions_patch(
+    mut base: AutomationConditions,
+    patch: AutomationConditionsPatchDto,
+) -> AutomationConditions {
+    if let Some(v) = patch.source_types {
+        base.source_types = v;
+    }
+    if let Some(v) = patch.source_ids {
+        base.source_ids = v;
+    }
+    if let Some(v) = patch.title_keywords {
+        base.title_keywords = v;
+    }
+    if let Some(v) = patch.exclude_keywords {
+        base.exclude_keywords = v;
+    }
+    if let Some(v) = patch.exclude_prerelease {
+        base.exclude_prerelease = v;
+    }
+    if let Some(v) = patch.version_bumps {
+        base.version_bumps = v;
+    }
+    if let Some(v) = patch.video_kinds {
+        base.video_kinds = v;
+    }
+    if let Some(v) = patch.min_importance {
+        base.min_importance = v;
+    }
+    if let Some(v) = patch.hf_pipeline_tags {
+        base.hf_pipeline_tags = v;
+    }
+    base
+}
+
+fn apply_action_config_patch(
+    mut base: RunAgentActionConfig,
+    patch: AutomationActionConfigPatchDto,
+) -> RunAgentActionConfig {
+    if let Some(v) = patch.skill_path {
+        base.skill_path = v;
+    }
+    if let Some(v) = patch.instruction {
+        base.instruction = v;
+    }
+    if let Some(v) = patch.model {
+        base.model = v.map(|m| AgentModelRef {
+            provider: m.provider,
+            model_id: m.model_id,
+        });
+    }
+    if let Some(v) = patch.session_strategy {
+        base.session_strategy = v;
+    }
+    if let Some(v) = patch.notify_on_finish {
+        base.notify_on_finish = v;
+    }
+    if let Some(v) = patch.notify_only_on_failure {
+        base.notify_only_on_failure = v;
+    }
+    base
+}
+
+fn apply_guards_patch(
+    mut base: AutomationGuards,
+    patch: AutomationGuardsPatchDto,
+) -> AutomationGuards {
+    if let Some(v) = patch.skip_initial_sync {
+        base.skip_initial_sync = v;
+    }
+    if let Some(v) = patch.only_latest_per_poll {
+        base.only_latest_per_poll = v;
+    }
+    if let Some(v) = patch.max_age_hours {
+        base.max_age_hours = v;
+    }
+    if let Some(v) = patch.cooldown_minutes {
+        base.cooldown_minutes = v;
+    }
+    if let Some(v) = patch.max_runs_per_day {
+        base.max_runs_per_day = v;
+    }
+    base
+}
+
+fn has_valid_automation_scope(conditions: &AutomationConditions) -> bool {
+    let has_type = conditions.source_types.iter().any(|s| !s.trim().is_empty());
+    has_type || !conditions.source_ids.is_empty()
+}
+
+fn to_automation_run_summary_dto(r: AutomationRunSummary) -> AutomationRunSummaryDto {
+    AutomationRunSummaryDto {
+        id: r.id,
+        status: r.status,
+        skip_reason: r.skip_reason,
+        session_key: r.session_key,
+        agent_run_id: r.agent_run_id,
+        created_at: r.created_at,
+        finished_at: r.finished_at,
+    }
+}
+
+fn to_automation_rule_dto(r: AutomationRule) -> AutomationRuleDto {
+    AutomationRuleDto {
+        id: r.id,
+        name: r.name,
+        enabled: r.enabled,
+        trigger_type: r.trigger_type,
+        conditions: to_automation_conditions_dto(r.conditions),
+        action_type: r.action_type,
+        action_config: to_automation_action_dto(r.action_config),
+        guards: to_automation_guards_dto(r.guards),
+        last_triggered_at: r.last_triggered_at,
+        created_at: r.created_at,
+        updated_at: r.updated_at,
+        today_run_count: r.today_run_count,
+        last_run: r.last_run.map(to_automation_run_summary_dto),
+    }
+}
+
+fn to_automation_run_dto(r: AutomationRun) -> AutomationRunDto {
+    AutomationRunDto {
+        id: r.id,
+        rule_id: r.rule_id,
+        rule_name_snapshot: r.rule_name_snapshot,
+        event_type: r.event_type,
+        trigger_source: r.trigger_source,
+        dedupe_key: r.dedupe_key,
+        source_id: r.source_id,
+        release_id: r.release_id,
+        release_title: r.release_title,
+        source_name: r.source_name,
+        status: r.status,
+        skip_reason: r.skip_reason,
+        agent_run_id: r.agent_run_id,
+        session_key: r.session_key,
+        error: r.error.map(|e| crate::redact::redact(&e)),
+        created_at: r.created_at,
+        finished_at: r.finished_at,
+    }
+}
+
+async fn handle_automation_list(ctx: &HandlerContext, id: &str, params: Value) -> RpcResponse {
+    let params: AutomationListParams = match parse_params(id, params) {
+        Ok(p) => p,
+        Err(resp) => return *resp,
+    };
+    let settings = match automation_service::get_automation_settings(&ctx.db).await {
+        Ok(s) => s,
+        Err(e) => return map_app_error(id, e),
+    };
+    let rules = match automation_service::list_rules(&ctx.db).await {
+        Ok(r) => r,
+        Err(e) => return map_app_error(id, e),
+    };
+    let filtered: Vec<AutomationRuleDto> = rules
+        .into_iter()
+        .filter(|r| params.enabled.is_none_or(|en| r.enabled == en))
+        .map(to_automation_rule_dto)
+        .collect();
+    let total = filtered.len() as u64;
+    let data = AutomationListResult {
+        settings: to_automation_settings_dto(settings),
+        rules: filtered,
+    };
+    RpcResponse::ok(
+        id,
+        serde_json::to_value(data).unwrap_or_default(),
+        Some(RpcMeta {
+            total: Some(total),
+            ..Default::default()
+        }),
+    )
+}
+
+async fn handle_automation_runs(ctx: &HandlerContext, id: &str, params: Value) -> RpcResponse {
+    let params: AutomationRunsParams = match parse_params(id, params) {
+        Ok(p) => p,
+        Err(resp) => return *resp,
+    };
+    let limit = i64::from(params.limit.unwrap_or(DEFAULT_LIST_LIMIT).clamp(1, MAX_LIST_LIMIT));
+    let offset = i64::from(params.offset.unwrap_or(0));
+    let filter = AutomationRunFilter {
+        rule_id: params.rule_id,
+        status: params.status.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()),
+        limit: Some(limit),
+        offset: Some(offset),
+    };
+
+    match automation_service::list_runs(&ctx.db, filter).await {
+        Ok(page) => {
+            let total = page.total.max(0) as u64;
+            let items: Vec<AutomationRunDto> =
+                page.items.into_iter().map(to_automation_run_dto).collect();
+            let truncated = total > offset as u64 + items.len() as u64;
+            RpcResponse::ok(
+                id,
+                json!({ "items": items }),
+                Some(RpcMeta {
+                    total: Some(total),
+                    limit: Some(limit as u64),
+                    offset: Some(offset as u64),
+                    truncated: Some(truncated),
+                }),
+            )
+        }
+        Err(e) => map_app_error(id, e),
+    }
+}
+
+async fn handle_automation_create(ctx: &HandlerContext, id: &str, params: Value) -> RpcResponse {
+    let params: AutomationCreateParams = match parse_params(id, params) {
+        Ok(p) => p,
+        Err(resp) => return *resp,
+    };
+    let conditions = from_automation_conditions_dto(params.conditions);
+    if !has_valid_automation_scope(&conditions) {
+        return RpcResponse::err(
+            Some(id.into()),
+            error_codes::INVALID_PARAMS,
+            "At least one source_type or source_id must be specified in conditions",
+            false,
+        );
+    }
+
+    let default_guards = match db::run_blocking(&ctx.db, |conn| {
+        Ok(db::automation::load_automation_settings(conn)?.default_guards())
+    })
+    .await
+    {
+        Ok(g) => g,
+        Err(e) => return map_app_error(id, e),
+    };
+    let guards = match params.guards {
+        Some(patch) => apply_guards_patch(default_guards, patch),
+        None => default_guards,
+    };
+
+    let input = AutomationRuleInput {
+        name: params.name,
+        enabled: params.enabled,
+        trigger_type: params.trigger_type,
+        conditions,
+        action_type: params.action_type,
+        action_config: from_automation_action_dto(params.action_config),
+        guards,
+    };
+    match automation_service::create_rule(&ctx.db, input, &*ctx.emitter).await {
+        Ok(rule) => RpcResponse::ok(
+            id,
+            serde_json::to_value(AutomationRuleResult {
+                rule: to_automation_rule_dto(rule),
+            })
+            .unwrap_or_default(),
+            None,
+        ),
+        Err(e) => map_app_error(id, e),
+    }
+}
+
+async fn handle_automation_update(ctx: &HandlerContext, id: &str, params: Value) -> RpcResponse {
+    let params: AutomationUpdateParams = match parse_params(id, params) {
+        Ok(p) => p,
+        Err(resp) => return *resp,
+    };
+    if params.name.is_none()
+        && params.enabled.is_none()
+        && params.trigger_type.is_none()
+        && params.conditions.is_none()
+        && params.action_type.is_none()
+        && params.action_config.is_none()
+        && params.guards.is_none()
+    {
+        return RpcResponse::err(
+            Some(id.into()),
+            error_codes::INVALID_PARAMS,
+            "At least one field to update must be specified",
+            false,
+        );
+    }
+
+    let rule_id = params.id;
+    let existing = match db::run_blocking(&ctx.db, move |conn| {
+        Ok(db::automation::get_rule(conn, rule_id)?)
+    })
+    .await
+    {
+        Ok(Some(r)) => r,
+        Ok(None) => {
+            return RpcResponse::err(
+                Some(id.into()),
+                error_codes::NOT_FOUND,
+                format!("Automation rule #{rule_id} not found"),
+                false,
+            );
+        }
+        Err(e) => return map_app_error(id, e),
+    };
+
+    let only_enabled = params.enabled.is_some()
+        && params.name.is_none()
+        && params.trigger_type.is_none()
+        && params.conditions.is_none()
+        && params.action_type.is_none()
+        && params.action_config.is_none()
+        && params.guards.is_none();
+
+    if let (true, Some(next_enabled)) = (only_enabled, params.enabled) {
+        if let Err(e) =
+            automation_service::set_rule_enabled(&ctx.db, rule_id, next_enabled, &*ctx.emitter)
+                .await
+        {
+            return map_app_error(id, e);
+        }
+        return match db::run_blocking(&ctx.db, move |conn| {
+            Ok(db::automation::get_rule(conn, rule_id)?)
+        })
+        .await
+        {
+            Ok(Some(rule)) => RpcResponse::ok(
+                id,
+                serde_json::to_value(AutomationRuleResult {
+                    rule: to_automation_rule_dto(rule),
+                })
+                .unwrap_or_default(),
+                None,
+            ),
+            Ok(None) => RpcResponse::err(
+                Some(id.into()),
+                error_codes::NOT_FOUND,
+                format!("Automation rule #{rule_id} not found"),
+                false,
+            ),
+            Err(e) => map_app_error(id, e),
+        };
+    }
+
+    let merged_conditions = match params.conditions {
+        Some(patch) => apply_conditions_patch(existing.conditions, patch),
+        None => existing.conditions,
+    };
+    if !has_valid_automation_scope(&merged_conditions) {
+        return RpcResponse::err(
+            Some(id.into()),
+            error_codes::INVALID_PARAMS,
+            "At least one source_type or source_id must be specified in conditions",
+            false,
+        );
+    }
+
+    let merged = AutomationRuleInput {
+        name: params.name.unwrap_or(existing.name),
+        enabled: params.enabled.unwrap_or(existing.enabled),
+        trigger_type: params.trigger_type.unwrap_or(existing.trigger_type),
+        conditions: merged_conditions,
+        action_type: params.action_type.unwrap_or(existing.action_type),
+        action_config: match params.action_config {
+            Some(patch) => apply_action_config_patch(existing.action_config, patch),
+            None => existing.action_config,
+        },
+        guards: match params.guards {
+            Some(patch) => apply_guards_patch(existing.guards, patch),
+            None => existing.guards,
+        },
+    };
+
+    match automation_service::update_rule(&ctx.db, rule_id, merged, &*ctx.emitter).await {
+        Ok(rule) => RpcResponse::ok(
+            id,
+            serde_json::to_value(AutomationRuleResult {
+                rule: to_automation_rule_dto(rule),
+            })
+            .unwrap_or_default(),
+            None,
+        ),
+        Err(e) => map_app_error(id, e),
+    }
+}
+
+async fn handle_automation_delete(ctx: &HandlerContext, id: &str, params: Value) -> RpcResponse {
+    let params: AutomationDeleteParams = match parse_params(id, params) {
+        Ok(p) => p,
+        Err(resp) => return *resp,
+    };
+    let rule_id = params.id;
+    let existing = match db::run_blocking(&ctx.db, move |conn| {
+        Ok(db::automation::get_rule(conn, rule_id)?)
+    })
+    .await
+    {
+        Ok(Some(r)) => r,
+        Ok(None) => {
+            return RpcResponse::err(
+                Some(id.into()),
+                error_codes::NOT_FOUND,
+                format!("Automation rule #{rule_id} not found"),
+                false,
+            );
+        }
+        Err(e) => return map_app_error(id, e),
+    };
+    let _ = existing;
+
+    match automation_service::delete_rule(&ctx.db, rule_id, &*ctx.emitter).await {
+        Ok(()) => RpcResponse::ok(
+            id,
+            serde_json::to_value(AutomationDeleteResult {
+                id: rule_id,
+                deleted: true,
+            })
+            .unwrap_or_default(),
+            None,
+        ),
         Err(e) => map_app_error(id, e),
     }
 }

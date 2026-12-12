@@ -1,5 +1,6 @@
 mod cli;
 mod client;
+mod mcp;
 
 use std::process::ExitCode;
 
@@ -7,6 +8,7 @@ use relwatch_ipc::{default_discovery_path, error_codes, RpcResponse};
 
 use crate::cli::{parse_args, usage_text, CliAction};
 use crate::client::{call_rpc, exit_code_for_response};
+use crate::mcp::run_mcp_stdio;
 
 fn print_response(resp: &RpcResponse, pretty: bool) {
     let out = if pretty {
@@ -56,6 +58,17 @@ fn main() -> ExitCode {
             let code = exit_code_for_response(&resp);
             print_response(&resp, inv.pretty);
             ExitCode::from(code as u8)
+        }
+        Ok(CliAction::Mcp(opts)) => {
+            let Some(discovery_path) = opts.discovery.or_else(default_discovery_path) else {
+                eprintln!("relwatch-cli mcp: unable to determine RelWatch app data directory; pass --discovery <path>");
+                return ExitCode::from(1);
+            };
+            if let Err(e) = run_mcp_stdio(&discovery_path, &opts.client_name) {
+                eprintln!("relwatch-cli mcp: I/O error: {e}");
+                return ExitCode::from(1);
+            }
+            ExitCode::SUCCESS
         }
         Err(msg) => {
             let err = RpcResponse::err(None, error_codes::INVALID_PARAMS, msg, false);

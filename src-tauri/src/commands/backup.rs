@@ -78,6 +78,7 @@ pub async fn import_backup(app: tauri::AppHandle) -> Result<(), String> {
         app.clone(),
         state.db.clone(),
         state.next_poll_at.clone(),
+        state.deepseek_semaphore.clone(),
         relwatch_ipc::LocalApiMode::Off,
     );
     Ok(())

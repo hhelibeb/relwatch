@@ -7,6 +7,13 @@ pub enum CliAction {
     Help,
     Version,
     Rpc(RpcInvocation),
+    Mcp(McpOptions),
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct McpOptions {
+    pub discovery: Option<PathBuf>,
+    pub client_name: String,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -22,34 +29,43 @@ pub fn usage_text() -> &'static str {
     concat!(
         "relwatch-cli ",
         env!("CARGO_PKG_VERSION"),
-        " - Lightweight JSON CLI for RelWatch local control API\n\n",
+        " - Lightweight JSON CLI & Stdio MCP server for RelWatch local control API\n\n",
         "GLOBAL OPTIONS:\n",
         "  --pretty                  Pretty-print JSON output\n",
         "  --discovery <path>        Override path to ipc.json\n",
-        "  --client <name>           Client name for audit logs (default: relwatch-cli)\n",
+        "  --client <name>           Client name for audit logs (default: relwatch-cli / relwatch-mcp)\n",
         "  -h, --help                Show this help\n",
         "  -V, --version             Show CLI version\n\n",
         "COMMANDS:\n",
         "  ping\n",
         "  capabilities\n",
+        "  mcp\n",
+        "  digest [--since <iso8601>] [--hours <n>] [--unread|--read] [--type <type>] [--limit <n>] [--per-source <n>]\n",
         "  sources list [--type <type>] [--enabled <true|false>]\n",
         "  sources add <type> <owner> [repo] [--config <json>]\n",
         "  sources update <id> [--enabled <true|false>] [--muted <true|false>]\n",
         "  releases list [--unread|--read] [--source <id>] [--type <type>] [--flag <0..6>] [--since <iso8601>] [--limit <n>] [--offset <n>]\n",
         "  releases search [--include-body] [--unread] [--source <id>] [--type <type>] [--limit <n>] [--offset <n>] [--] <query>\n",
         "  releases get <id> [--max-chars <n>] [--include-translated]\n",
+        "  releases digest [--since <iso8601>] [--hours <n>] [--unread|--read] [--type <type>] [--limit <n>] [--per-source <n>]\n",
+        "  releases translate <id> [--max-chars <n>]\n",
         "  releases mark <id...|id1,id2|--ids id1,id2> --status <pending|clicked|ignored>\n",
         "  releases flag <id...|id1,id2|--ids id1,id2> --flag <0..6>\n",
         "  poll status\n",
         "  poll run [--source <id>]\n",
-        "  logs search [--level <INFO|WARN|ERROR|DEBUG|ALL>] [--query <text>] [--limit <n>] [--offset <n>]\n"
+        "  logs search [--level <INFO|WARN|ERROR|DEBUG|ALL>] [--query <text>] [--limit <n>] [--offset <n>]\n",
+        "  automation list [--enabled <true|false>]\n",
+        "  automation runs [--rule <id>] [--status <status>] [--limit <n>] [--offset <n>]\n",
+        "  automation create (--json <json> | --name <name> --instruction <text> [--enabled <bool>] [--skill <path>] [--source-type <type>] [--source-id <id>] [--keyword <kw>] [--exclude-keyword <kw>] [--exclude-prerelease])\n",
+        "  automation update <id> [--enabled <true|false>] [--name <name>] [--instruction <text>] [--json <patch_json>]\n",
+        "  automation delete <id>\n"
     )
 }
 
 pub fn parse_args(args: &[String]) -> Result<CliAction, String> {
     let mut discovery: Option<PathBuf> = None;
     let mut pretty = false;
-    let mut client_name = "relwatch-cli".to_string();
+    let mut client_name: Option<String> = None;
     let mut rest: Vec<String> = Vec::new();
 
     let mut i = 0;
@@ -79,7 +95,7 @@ pub fn parse_args(args: &[String]) -> Result<CliAction, String> {
                 let val = args
                     .get(i + 1)
                     .ok_or_else(|| "Missing value for --client".to_string())?;
-                client_name = val.clone();
+                client_name = Some(val.clone());
                 i += 2;
             }
             other => {
@@ -91,6 +107,16 @@ pub fn parse_args(args: &[String]) -> Result<CliAction, String> {
 
     if rest.is_empty() {
         return Ok(CliAction::Help);
+    }
+
+    if rest[0] == "mcp" {
+        if rest.len() > 1 {
+            return Err(format!("Unexpected argument '{}' for mcp", rest[1]));
+        }
+        return Ok(CliAction::Mcp(McpOptions {
+            discovery,
+            client_name: client_name.unwrap_or_else(|| "relwatch-mcp".to_string()),
+        }));
     }
 
     let (method, params) = match rest[0].as_str() {
@@ -106,17 +132,19 @@ pub fn parse_args(args: &[String]) -> Result<CliAction, String> {
             }
             ("system.capabilities".to_string(), json!({}))
         }
+        "digest" => parse_digest(&rest[1..])?,
         "sources" => parse_sources(&rest[1..])?,
         "releases" => parse_releases(&rest[1..])?,
         "poll" => parse_poll(&rest[1..])?,
         "logs" => parse_logs(&rest[1..])?,
+        "automation" => parse_automation(&rest[1..])?,
         other => return Err(format!("Unknown command '{other}'. Use --help for usage.")),
     };
 
     Ok(CliAction::Rpc(RpcInvocation {
         discovery,
         pretty,
-        client_name,
+        client_name: client_name.unwrap_or_else(|| "relwatch-cli".to_string()),
         method,
         params,
     }))
@@ -284,7 +312,9 @@ fn parse_releases(args: &[String]) -> Result<(String, Value), String> {
     let sub = args
         .first()
         .map(String::as_str)
-        .ok_or_else(|| "Missing releases subcommand (list|search|get|mark|flag)".to_string())?;
+        .ok_or_else(|| {
+            "Missing releases subcommand (list|search|get|digest|translate|mark|flag)".to_string()
+        })?;
     let tail = &args[1..];
     match sub {
         "list" => {
@@ -460,6 +490,31 @@ fn parse_releases(args: &[String]) -> Result<(String, Value), String> {
                 }),
             ))
         }
+        "digest" => parse_digest(tail),
+        "translate" => {
+            let id_raw = tail
+                .first()
+                .ok_or_else(|| "Usage: releases translate <id> [--max-chars <n>]".to_string())?;
+            let id = parse_i64(id_raw, "release id")?;
+            let mut max_chars: Option<usize> = None;
+            let mut i = 1;
+            while i < tail.len() {
+                match tail[i].as_str() {
+                    "--max-chars" => {
+                        let n = parse_u32(next_val(tail, i, "--max-chars")?, "--max-chars")?;
+                        max_chars = Some(n as usize);
+                        i += 2;
+                    }
+                    other => {
+                        return Err(format!("Unknown option '{other}' for releases translate"))
+                    }
+                }
+            }
+            Ok((
+                "releases.translate".into(),
+                json!({ "id": id, "max_chars": max_chars }),
+            ))
+        }
         "mark" => {
             let mut id_tokens: Vec<String> = Vec::new();
             let mut status: Option<String> = None;
@@ -590,6 +645,325 @@ fn parse_logs(args: &[String]) -> Result<(String, Value), String> {
     ))
 }
 
+fn parse_digest(tail: &[String]) -> Result<(String, Value), String> {
+    let mut since: Option<String> = None;
+    let mut hours: Option<u32> = None;
+    let mut unread: Option<bool> = None;
+    let mut source_type: Option<String> = None;
+    let mut max_items: Option<u32> = None;
+    let mut limit_per_source: Option<u32> = None;
+
+    let mut i = 0;
+    while i < tail.len() {
+        match tail[i].as_str() {
+            "--since" => {
+                since = Some(next_val(tail, i, "--since")?.to_string());
+                i += 2;
+            }
+            "--hours" => {
+                hours = Some(parse_u32(next_val(tail, i, "--hours")?, "--hours")?);
+                i += 2;
+            }
+            "--unread" => {
+                if unread == Some(false) {
+                    return Err("Cannot combine --unread and --read".to_string());
+                }
+                unread = Some(true);
+                i += 1;
+            }
+            "--read" => {
+                if unread == Some(true) {
+                    return Err("Cannot combine --unread and --read".to_string());
+                }
+                unread = Some(false);
+                i += 1;
+            }
+            "--type" => {
+                source_type = Some(next_val(tail, i, "--type")?.to_string());
+                i += 2;
+            }
+            "--limit" => {
+                max_items = Some(parse_u32(next_val(tail, i, "--limit")?, "--limit")?);
+                i += 2;
+            }
+            "--per-source" => {
+                limit_per_source = Some(parse_u32(
+                    next_val(tail, i, "--per-source")?,
+                    "--per-source",
+                )?);
+                i += 2;
+            }
+            other => return Err(format!("Unknown option '{other}' for digest")),
+        }
+    }
+
+    Ok((
+        "releases.digest".into(),
+        json!({
+            "since": since,
+            "hours": hours,
+            "unread": unread,
+            "source_type": source_type,
+            "max_items": max_items,
+            "limit_per_source": limit_per_source,
+        }),
+    ))
+}
+
+fn parse_automation(args: &[String]) -> Result<(String, Value), String> {
+    let sub = args
+        .first()
+        .map(String::as_str)
+        .ok_or_else(|| {
+            "Missing automation subcommand (list|runs|create|update|delete)".to_string()
+        })?;
+    let tail = &args[1..];
+    match sub {
+        "list" => {
+            let mut enabled: Option<bool> = None;
+            let mut i = 0;
+            while i < tail.len() {
+                match tail[i].as_str() {
+                    "--enabled" => {
+                        enabled = Some(parse_bool(next_val(tail, i, "--enabled")?, "--enabled")?);
+                        i += 2;
+                    }
+                    other => return Err(format!("Unknown option '{other}' for automation list")),
+                }
+            }
+            Ok(("automation.list".into(), json!({ "enabled": enabled })))
+        }
+        "runs" => {
+            let mut rule_id: Option<i64> = None;
+            let mut status: Option<String> = None;
+            let mut limit: Option<u32> = None;
+            let mut offset: Option<u32> = None;
+            let mut i = 0;
+            while i < tail.len() {
+                match tail[i].as_str() {
+                    "--rule" => {
+                        rule_id = Some(parse_i64(next_val(tail, i, "--rule")?, "--rule")?);
+                        i += 2;
+                    }
+                    "--status" => {
+                        status = Some(next_val(tail, i, "--status")?.to_string());
+                        i += 2;
+                    }
+                    "--limit" => {
+                        limit = Some(parse_u32(next_val(tail, i, "--limit")?, "--limit")?);
+                        i += 2;
+                    }
+                    "--offset" => {
+                        offset = Some(parse_u32(next_val(tail, i, "--offset")?, "--offset")?);
+                        i += 2;
+                    }
+                    other => return Err(format!("Unknown option '{other}' for automation runs")),
+                }
+            }
+            Ok((
+                "automation.runs".into(),
+                json!({
+                    "rule_id": rule_id,
+                    "status": status,
+                    "limit": limit,
+                    "offset": offset,
+                }),
+            ))
+        }
+        "create" => {
+            let mut raw_json: Option<String> = None;
+            let mut name: Option<String> = None;
+            let mut instruction: Option<String> = None;
+            let mut enabled = true;
+            let mut skill_path: Option<String> = None;
+            let mut source_types: Vec<String> = Vec::new();
+            let mut source_ids: Vec<i64> = Vec::new();
+            let mut title_keywords: Vec<String> = Vec::new();
+            let mut exclude_keywords: Vec<String> = Vec::new();
+            let mut exclude_prerelease = false;
+
+            let mut i = 0;
+            while i < tail.len() {
+                match tail[i].as_str() {
+                    "--json" => {
+                        raw_json = Some(next_val(tail, i, "--json")?.to_string());
+                        i += 2;
+                    }
+                    "--name" => {
+                        name = Some(next_val(tail, i, "--name")?.to_string());
+                        i += 2;
+                    }
+                    "--instruction" => {
+                        instruction = Some(next_val(tail, i, "--instruction")?.to_string());
+                        i += 2;
+                    }
+                    "--enabled" => {
+                        enabled = parse_bool(next_val(tail, i, "--enabled")?, "--enabled")?;
+                        i += 2;
+                    }
+                    "--skill" => {
+                        skill_path = Some(next_val(tail, i, "--skill")?.to_string());
+                        i += 2;
+                    }
+                    "--source-type" => {
+                        source_types.push(next_val(tail, i, "--source-type")?.to_string());
+                        i += 2;
+                    }
+                    "--source-id" => {
+                        source_ids.push(parse_i64(
+                            next_val(tail, i, "--source-id")?,
+                            "--source-id",
+                        )?);
+                        i += 2;
+                    }
+                    "--keyword" => {
+                        title_keywords.push(next_val(tail, i, "--keyword")?.to_string());
+                        i += 2;
+                    }
+                    "--exclude-keyword" => {
+                        exclude_keywords.push(next_val(tail, i, "--exclude-keyword")?.to_string());
+                        i += 2;
+                    }
+                    "--exclude-prerelease" => {
+                        exclude_prerelease = true;
+                        i += 1;
+                    }
+                    other => return Err(format!("Unknown option '{other}' for automation create")),
+                }
+            }
+
+            if let Some(json_str) = raw_json {
+                let has_flag_override = name.is_some()
+                    || instruction.is_some()
+                    || skill_path.is_some()
+                    || !enabled
+                    || !source_types.is_empty()
+                    || !source_ids.is_empty()
+                    || !title_keywords.is_empty()
+                    || !exclude_keywords.is_empty()
+                    || exclude_prerelease;
+                if has_flag_override {
+                    return Err(
+                        "Cannot combine --json with individual field flags for automation create"
+                            .to_string(),
+                    );
+                }
+                let parsed: Value = serde_json::from_str(&json_str)
+                    .map_err(|e| format!("Invalid JSON for --json: {e}"))?;
+                if !parsed.is_object() {
+                    return Err("--json must be a JSON object".to_string());
+                }
+                return Ok(("automation.create".into(), parsed));
+            }
+
+            let name =
+                name.ok_or_else(|| "automation create requires --name or --json".to_string())?;
+            let instruction = instruction
+                .ok_or_else(|| "automation create requires --instruction or --json".to_string())?;
+            Ok((
+                "automation.create".into(),
+                json!({
+                    "name": name,
+                    "enabled": enabled,
+                    "conditions": {
+                        "source_types": source_types,
+                        "source_ids": source_ids,
+                        "title_keywords": title_keywords,
+                        "exclude_keywords": exclude_keywords,
+                        "exclude_prerelease": exclude_prerelease,
+                    },
+                    "action_config": {
+                        "skill_path": skill_path,
+                        "instruction": instruction,
+                    }
+                }),
+            ))
+        }
+        "update" => {
+            let id_raw = tail.first().ok_or_else(|| {
+                "Usage: automation update <id> [--enabled bool] [--name text] [--instruction text] [--json patch]"
+                    .to_string()
+            })?;
+            let id = parse_i64(id_raw, "rule id")?;
+            let mut raw_json: Option<String> = None;
+            let mut enabled: Option<bool> = None;
+            let mut name: Option<String> = None;
+            let mut instruction: Option<String> = None;
+
+            let mut i = 1;
+            while i < tail.len() {
+                match tail[i].as_str() {
+                    "--json" => {
+                        raw_json = Some(next_val(tail, i, "--json")?.to_string());
+                        i += 2;
+                    }
+                    "--enabled" => {
+                        enabled = Some(parse_bool(next_val(tail, i, "--enabled")?, "--enabled")?);
+                        i += 2;
+                    }
+                    "--name" => {
+                        name = Some(next_val(tail, i, "--name")?.to_string());
+                        i += 2;
+                    }
+                    "--instruction" => {
+                        instruction = Some(next_val(tail, i, "--instruction")?.to_string());
+                        i += 2;
+                    }
+                    other => return Err(format!("Unknown option '{other}' for automation update")),
+                }
+            }
+
+            let mut payload = if let Some(json_str) = raw_json {
+                if enabled.is_some() || name.is_some() || instruction.is_some() {
+                    return Err(
+                        "Cannot combine --json with --enabled/--name/--instruction for automation update"
+                            .to_string(),
+                    );
+                }
+                let parsed: Value = serde_json::from_str(&json_str)
+                    .map_err(|e| format!("Invalid JSON for --json: {e}"))?;
+                let Some(obj) = parsed.as_object() else {
+                    return Err("--json must be a JSON object".to_string());
+                };
+                obj.clone()
+            } else {
+                serde_json::Map::new()
+            };
+            payload.insert("id".to_string(), json!(id));
+            if let Some(en) = enabled {
+                payload.insert("enabled".to_string(), json!(en));
+            }
+            if let Some(n) = name {
+                payload.insert("name".to_string(), json!(n));
+            }
+            if let Some(instr) = instruction {
+                payload.insert(
+                    "action_config".to_string(),
+                    json!({ "instruction": instr }),
+                );
+            }
+            if payload.len() <= 1 {
+                return Err(
+                    "automation update requires at least one of --enabled, --name, --instruction, or --json"
+                        .to_string(),
+                );
+            }
+            Ok(("automation.update".into(), Value::Object(payload)))
+        }
+        "delete" => {
+            let id_raw = tail
+                .first()
+                .ok_or_else(|| "Usage: automation delete <id>".to_string())?;
+            if tail.len() > 1 {
+                return Err(format!("Unexpected argument '{}'", tail[1]));
+            }
+            let id = parse_i64(id_raw, "rule id")?;
+            Ok(("automation.delete".into(), json!({ "id": id })))
+        }
+        other => Err(format!("Unknown automation subcommand '{other}'")),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -680,5 +1054,72 @@ mod tests {
         };
         assert_eq!(logs_inv.method, "logs.search");
         assert_eq!(logs_inv.params["offset"], 20);
+    }
+
+    #[test]
+    fn parses_phase2_mcp_digest_translate_and_automation_commands() {
+        let CliAction::Mcp(mcp) = parse_args(&s(&["mcp"])).unwrap() else {
+            panic!("expected Mcp");
+        };
+        assert_eq!(mcp.client_name, "relwatch-mcp");
+        assert!(mcp.discovery.is_none());
+
+        let CliAction::Mcp(mcp2) = parse_args(&s(&["--client", "cursor", "mcp"])).unwrap() else {
+            panic!("expected Mcp");
+        };
+        assert_eq!(mcp2.client_name, "cursor");
+
+        let CliAction::Rpc(digest) =
+            parse_args(&s(&["digest", "--hours", "48", "--unread", "--per-source", "3"])).unwrap()
+        else {
+            panic!("expected Rpc");
+        };
+        assert_eq!(digest.method, "releases.digest");
+        assert_eq!(digest.params["hours"], 48);
+        assert_eq!(digest.params["unread"], true);
+        assert_eq!(digest.params["limit_per_source"], 3);
+
+        let CliAction::Rpc(tr) =
+            parse_args(&s(&["releases", "translate", "99", "--max-chars", "4000"])).unwrap()
+        else {
+            panic!("expected Rpc");
+        };
+        assert_eq!(tr.method, "releases.translate");
+        assert_eq!(tr.params["id"], 99);
+        assert_eq!(tr.params["max_chars"], 4000);
+
+        let CliAction::Rpc(auto_create) = parse_args(&s(&[
+            "automation",
+            "create",
+            "--name",
+            "Security Watch",
+            "--instruction",
+            "Inspect CVE",
+            "--source-type",
+            "github",
+            "--exclude-prerelease",
+        ]))
+        .unwrap() else {
+            panic!("expected Rpc");
+        };
+        assert_eq!(auto_create.method, "automation.create");
+        assert_eq!(auto_create.params["name"], "Security Watch");
+        assert_eq!(auto_create.params["conditions"]["exclude_prerelease"], true);
+
+        let CliAction::Rpc(auto_upd) =
+            parse_args(&s(&["automation", "update", "5", "--enabled", "false"])).unwrap()
+        else {
+            panic!("expected Rpc");
+        };
+        assert_eq!(auto_upd.method, "automation.update");
+        assert_eq!(auto_upd.params["id"], 5);
+        assert_eq!(auto_upd.params["enabled"], false);
+
+        let CliAction::Rpc(auto_del) = parse_args(&s(&["automation", "delete", "5"])).unwrap()
+        else {
+            panic!("expected Rpc");
+        };
+        assert_eq!(auto_del.method, "automation.delete");
+        assert_eq!(auto_del.params["id"], 5);
     }
 }

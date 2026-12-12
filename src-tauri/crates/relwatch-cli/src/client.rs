@@ -1,5 +1,6 @@
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use relwatch_ipc::{
@@ -9,12 +10,13 @@ use relwatch_ipc::{
 use serde_json::Value;
 
 const CLIENT_TIMEOUT_MARGIN_SECS: u64 = 10;
+static REQ_SEQ: AtomicU64 = AtomicU64::new(1);
 
 /// 按命令耗时类别设置客户端读超时（比服务端超时多留 10s 余量），
 /// 避免短命令在服务端无响应时干等 6 分钟。
 fn read_timeout_for_method(method: &str) -> Duration {
     let class = match method {
-        "sources.add" | "poll.run" => TimeoutClass::Long,
+        "sources.add" | "poll.run" | "releases.translate" => TimeoutClass::Long,
         _ => TimeoutClass::Short,
     };
     Duration::from_secs(class.timeout_secs() + CLIENT_TIMEOUT_MARGIN_SECS)
@@ -86,9 +88,10 @@ pub fn call_rpc(
         .and_then(|v| v.trim().parse::<u32>().ok())
         .unwrap_or(0);
 
+    let seq = REQ_SEQ.fetch_add(1, Ordering::Relaxed);
     let req = RpcRequest {
         protocol_version: PROTOCOL_VERSION,
-        id: format!("cli-{}", std::process::id()),
+        id: format!("cli-{}-{seq}", std::process::id()),
         token: info.token.clone(),
         method: method.to_string(),
         params,
@@ -146,24 +149,54 @@ fn send_request(info: &DiscoveryInfo, req: &RpcRequest) -> RpcResponse {
 }
 
 #[cfg(windows)]
+#[link(name = "kernel32")]
+extern "system" {
+    fn CancelIoEx(h_file: *mut std::ffi::c_void, lp_overlapped: *mut std::ffi::c_void) -> i32;
+}
+
+#[cfg(windows)]
+struct SharedFileReader(std::sync::Arc<std::fs::File>);
+
+#[cfg(windows)]
+impl Read for SharedFileReader {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        (&*self.0).read(buf)
+    }
+}
+
+#[cfg(windows)]
 fn send_via_named_pipe(
     info: &DiscoveryInfo,
     req_id: &str,
     payload: &[u8],
     timeout: Duration,
 ) -> RpcResponse {
+    use std::os::windows::io::AsRawHandle;
+    use std::sync::Arc;
+
     const ERROR_PIPE_BUSY: i32 = 231;
     let mut attempts = 0u8;
-    let mut file = loop {
+    let file = loop {
         match std::fs::OpenOptions::new()
             .read(true)
             .write(true)
             .open(&info.endpoint)
         {
             Ok(f) => break f,
-            Err(e) if e.raw_os_error() == Some(ERROR_PIPE_BUSY) && attempts < 10 => {
+            Err(e) if e.raw_os_error() == Some(ERROR_PIPE_BUSY) && attempts < 20 => {
                 attempts += 1;
-                std::thread::sleep(Duration::from_millis(25));
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            Err(e) if e.raw_os_error() == Some(ERROR_PIPE_BUSY) => {
+                return RpcResponse::err(
+                    Some(req_id.to_string()),
+                    error_codes::TIMEOUT,
+                    format!(
+                        "RelWatch local API pipe '{}' is busy (concurrent connection limit reached)",
+                        info.endpoint
+                    ),
+                    true,
+                );
             }
             Err(e) => {
                 return RpcResponse::err(
@@ -179,7 +212,8 @@ fn send_via_named_pipe(
         }
     };
 
-    if let Err(e) = file.write_all(payload).and_then(|_| file.flush()) {
+    let file = Arc::new(file);
+    if let Err(e) = (&*file).write_all(payload).and_then(|_| (&*file).flush()) {
         return RpcResponse::err(
             Some(req_id.to_string()),
             error_codes::INTERNAL_ERROR,
@@ -188,26 +222,35 @@ fn send_via_named_pipe(
         );
     }
 
-    // Windows 同步 File 读取 Named Pipe 无原生超时设置，借助守护线程 + recv_timeout 防止服务端卡死导致 CLI 挂死。
-    // 注：该方案适用于一次性短命 CLI（退出时由 OS 回收线程与句柄）；若未来常驻进程（如 MCP server）复用本模块，
-    // 需改用异步/重叠 I/O 或在超时时调用 CancelIoEx，避免泄漏阻塞读线程。
+    // 通过 Arc<File> 保证主线程调用 CancelIoEx 时句柄仍有效；
+    // 超时后仅在 CancelIoEx 生效且读线程短时退出时才 join，绝不无界阻塞常驻 MCP 进程。
     let req_id_owned = req_id.to_string();
+    let reader_file = Arc::clone(&file);
     let (tx, rx) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        let resp = read_response_line(file, &req_id_owned);
+    let join_handle = std::thread::spawn(move || {
+        let resp = read_response_line(SharedFileReader(reader_file), &req_id_owned);
         let _ = tx.send(resp);
     });
     match rx.recv_timeout(timeout) {
-        Ok(resp) => resp,
-        Err(_) => RpcResponse::err(
-            Some(req_id.to_string()),
-            error_codes::TIMEOUT,
-            format!(
-                "Timed out waiting for RelWatch response after {}s",
-                timeout.as_secs()
-            ),
-            true,
-        ),
+        Ok(resp) => {
+            let _ = join_handle.join();
+            resp
+        }
+        Err(_) => {
+            let cancelled = unsafe { CancelIoEx(file.as_raw_handle(), std::ptr::null_mut()) != 0 };
+            if cancelled && rx.recv_timeout(Duration::from_millis(200)).is_ok() {
+                let _ = join_handle.join();
+            }
+            RpcResponse::err(
+                Some(req_id.to_string()),
+                error_codes::TIMEOUT,
+                format!(
+                    "Timed out waiting for RelWatch response after {}s",
+                    timeout.as_secs()
+                ),
+                true,
+            )
+        }
     }
 }
 
@@ -265,14 +308,29 @@ fn read_response_line<R: Read>(reader: R, req_id: &str) -> RpcResponse {
             "Response exceeded frame size limit",
             false,
         ),
-        Ok(_) => serde_json::from_str(line.trim()).unwrap_or_else(|e| {
-            RpcResponse::err(
+        Ok(_) => match serde_json::from_str::<RpcResponse>(line.trim()) {
+            Ok(resp) => {
+                if let Some(ref resp_id) = resp.id {
+                    if resp_id != req_id {
+                        return RpcResponse::err(
+                            Some(req_id.to_string()),
+                            error_codes::INTERNAL_ERROR,
+                            format!(
+                                "Mismatched response id from RelWatch (expected '{req_id}', got '{resp_id}')"
+                            ),
+                            false,
+                        );
+                    }
+                }
+                resp
+            }
+            Err(e) => RpcResponse::err(
                 Some(req_id.to_string()),
                 error_codes::INTERNAL_ERROR,
                 format!("Invalid JSON response from RelWatch: {e}"),
                 false,
-            )
-        }),
+            ),
+        },
         Err(e) => {
             let code = match e.kind() {
                 std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock => {
@@ -363,6 +421,10 @@ mod tests {
         assert_eq!(read_timeout_for_method("poll.run"), Duration::from_secs(370));
         assert_eq!(
             read_timeout_for_method("sources.add"),
+            Duration::from_secs(370)
+        );
+        assert_eq!(
+            read_timeout_for_method("releases.translate"),
             Duration::from_secs(370)
         );
     }

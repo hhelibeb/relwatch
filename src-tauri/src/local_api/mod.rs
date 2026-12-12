@@ -1,3 +1,4 @@
+pub mod cli_setup;
 pub mod guard;
 pub mod handlers;
 pub mod registry;
@@ -17,7 +18,7 @@ use tokio::sync::watch;
 use crate::db::DbPool;
 use crate::types::Emitter;
 
-use self::guard::SourceCheckLocks;
+use self::guard::{ReleaseTranslateLocks, SourceCheckLocks};
 use self::handlers::{HandlerContext, TauriPollRunner};
 use self::transport::{serve_endpoint, ServerRuntime};
 
@@ -41,6 +42,7 @@ pub struct LocalApiManager {
     mode: Arc<RwLock<LocalApiMode>>,
     active: Mutex<Option<ActiveServer>>,
     source_locks: Arc<SourceCheckLocks>,
+    translate_locks: Arc<ReleaseTranslateLocks>,
 }
 
 impl Default for LocalApiManager {
@@ -55,6 +57,7 @@ impl LocalApiManager {
             mode: Arc::new(RwLock::new(LocalApiMode::Off)),
             active: Mutex::new(None),
             source_locks: Arc::new(SourceCheckLocks::default()),
+            translate_locks: Arc::new(ReleaseTranslateLocks::default()),
         }
     }
 
@@ -68,15 +71,18 @@ impl LocalApiManager {
         app: tauri::AppHandle,
         db: DbPool,
         next_poll_at: Arc<AtomicI64>,
+        deepseek_semaphore: Arc<tokio::sync::Semaphore>,
         mode: LocalApiMode,
     ) {
         let discovery_path = crate::db::init::app_data_dir().join(DEFAULT_DISCOVERY_FILENAME);
         let ctx = Arc::new(HandlerContext {
             db,
             next_poll_at,
+            deepseek_semaphore,
             emitter: Arc::new(app.clone()) as Arc<dyn Emitter>,
             poll_runner: Arc::new(TauriPollRunner::new(app)),
             source_locks: Arc::clone(&self.source_locks),
+            translate_locks: Arc::clone(&self.translate_locks),
             app_version: env!("CARGO_PKG_VERSION").to_string(),
         });
         if let Err(e) = self.apply_mode_with_context(ctx, discovery_path, mode) {
@@ -423,9 +429,11 @@ mod tests {
         let ctx = Arc::new(HandlerContext {
             db: pool.clone(),
             next_poll_at: next_poll,
+            deepseek_semaphore: Arc::new(tokio::sync::Semaphore::new(2)),
             emitter: emitter.clone(),
             poll_runner: poll_runner.clone(),
             source_locks: Arc::clone(&manager.source_locks),
+            translate_locks: Arc::clone(&manager.translate_locks),
             app_version: "1.24.0".into(),
         });
 
@@ -678,12 +686,14 @@ mod tests {
         let ctx = Arc::new(HandlerContext {
             db: pool,
             next_poll_at: Arc::new(AtomicI64::new(0)),
+            deepseek_semaphore: Arc::new(tokio::sync::Semaphore::new(2)),
             emitter: Arc::new(NoopEmitter::new()),
             poll_runner: Arc::new(MockPollRunner {
                 in_progress: AtomicBool::new(false),
                 fail_in_progress: AtomicBool::new(false),
             }),
             source_locks: Arc::clone(&manager.source_locks),
+            translate_locks: Arc::clone(&manager.translate_locks),
             app_version: "1.24.0".into(),
         });
         let test_dir = std::env::temp_dir().join(format!(
@@ -705,6 +715,296 @@ mod tests {
             .expect("stop without tokio context");
         assert!(off.is_none());
         assert!(!discovery_path.exists());
+        let _ = std::fs::remove_dir_all(&test_dir);
+    }
+
+    #[tokio::test]
+    async fn end_to_end_digest_translate_and_automation_crud() {
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let mock = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/v1/chat/completions"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "choices": [{ "message": { "content": "修复了重大内存泄漏问题" } }]
+            })))
+            .mount(&mock)
+            .await;
+
+        crate::crypto::set_test_master_key();
+        let pool = init_memory_pool().unwrap();
+        let now_rfc3339 = chrono::Utc::now().to_rfc3339();
+        let (src_id, rel_id, rel_read_id) = {
+            let mut conn = pool.get().unwrap();
+            crate::db::settings::set_setting(
+                &conn,
+                crate::db::settings::KEY_DEEPSEEK_ENABLED,
+                "true",
+            )
+            .unwrap();
+            crate::db::settings::set_setting(
+                &conn,
+                crate::db::settings::KEY_DEEPSEEK_BASE_URL,
+                &mock.uri(),
+            )
+            .unwrap();
+            crate::db::settings::set_setting(
+                &conn,
+                crate::db::settings::KEY_DEEPSEEK_API_KEY,
+                &crate::crypto::encrypt("sk-local-api-test"),
+            )
+            .unwrap();
+            let sid =
+                crate::db::sources::add_source(&conn, "github", "org", "core", "Core repo")
+                    .unwrap();
+            let rid = crate::db::releases::insert_release(
+                &conn,
+                sid,
+                "v3.0.0",
+                "Major v3 release",
+                "https://github.com/org/core/releases/tag/v3.0.0",
+                &now_rfc3339,
+                false,
+                Some("Fixed a critical memory leak in worker pool"),
+            )
+            .unwrap();
+            crate::db::releases::set_ai_summary(&conn, rid, "重大修复", "大").unwrap();
+            // 额外插入一条已读记录，验证 digest 未读计数不会误把 clicked 算成未读，
+            // 且 max_items=1 分页截断时统计字段仍反映全窗口真值
+            let rid_read = crate::db::releases::insert_release(
+                &conn,
+                sid,
+                "v2.9.0",
+                "Older read release",
+                "https://github.com/org/core/releases/tag/v2.9.0",
+                &now_rfc3339,
+                false,
+                Some("Minor bug fix"),
+            )
+            .unwrap();
+            crate::db::releases::set_ai_summary(&conn, rid_read, "小修", "小").unwrap();
+            // 调整自动化默认 guards，验证 automation.create 会继承设置默认值
+            let mut auto_settings = crate::db::automation::load_automation_settings(&conn).unwrap();
+            auto_settings.default_max_age_hours = 48;
+            auto_settings.default_max_runs_per_day = 5;
+            crate::db::automation::save_automation_settings(&mut conn, &auto_settings).unwrap();
+            (sid, rid, rid_read)
+        };
+
+        let emitter = Arc::new(NoopEmitter::new());
+        let poll_runner = Arc::new(MockPollRunner {
+            in_progress: AtomicBool::new(false),
+            fail_in_progress: AtomicBool::new(false),
+        });
+        let manager = LocalApiManager::new();
+        let ctx = Arc::new(HandlerContext {
+            db: pool.clone(),
+            next_poll_at: Arc::new(AtomicI64::new(chrono::Utc::now().timestamp() + 60)),
+            deepseek_semaphore: Arc::new(tokio::sync::Semaphore::new(2)),
+            emitter: emitter.clone(),
+            poll_runner,
+            source_locks: Arc::clone(&manager.source_locks),
+            translate_locks: Arc::clone(&manager.translate_locks),
+            app_version: "1.24.0".into(),
+        });
+
+        let test_dir = std::env::temp_dir().join(format!(
+            "relwatch-local-api-p2-{}-{}",
+            std::process::id(),
+            generate_hex_bytes(4)
+        ));
+        let discovery_path = test_dir.join("ipc.json");
+        let info = manager
+            .apply_mode_with_context(ctx, discovery_path.clone(), LocalApiMode::ReadWrite)
+            .unwrap()
+            .unwrap();
+
+        let mk_req = |method: &str, params: serde_json::Value| RpcRequest {
+            protocol_version: PROTOCOL_VERSION,
+            id: "p2-1".into(),
+            token: info.token.clone(),
+            method: method.into(),
+            params,
+            client: ClientInfo {
+                name: "phase2-test".into(),
+                version: "1.24.0".into(),
+                agent_depth: 0,
+            },
+        };
+
+        // 1. releases.digest（含已读过滤口径验证 + max_items=1 截断下的全窗口真值验证）
+        let mark_read = call_local_api(
+            &info,
+            &mk_req("releases.mark", json!({"ids": [rel_read_id], "status": "clicked"})),
+        )
+        .await;
+        assert!(mark_read.ok);
+        let digest = call_local_api(
+            &info,
+            &mk_req("releases.digest", json!({"hours": 24, "max_items": 1})),
+        )
+        .await;
+        assert!(digest.ok);
+        let ddata = digest.data.unwrap();
+        assert_eq!(ddata["total_matched"], 2);
+        assert_eq!(ddata["window_unread_count"], 1);
+        assert_eq!(ddata["global_unread_count"], 1);
+        assert_eq!(ddata["truncated"], true);
+        assert_eq!(ddata["sources"][0]["source_id"], src_id);
+        assert_eq!(ddata["sources"][0]["total_in_window"], 2);
+        assert_eq!(ddata["sources"][0]["unread_in_window"], 1);
+        assert_eq!(ddata["sources"][0]["releases"].as_array().unwrap().len(), 1);
+
+        let read_only_digest = call_local_api(
+            &info,
+            &mk_req("releases.digest", json!({"hours": 24, "unread": false})),
+        )
+        .await;
+        assert!(read_only_digest.ok);
+        let rd = read_only_digest.data.unwrap();
+        assert_eq!(rd["total_matched"], 1);
+        assert_eq!(rd["window_unread_count"], 0);
+        assert_eq!(rd["sources"][0]["unread_in_window"], 0);
+
+        // 2. releases.translate（首次翻译 + 二次幂等返回 already_translated=true）
+        let tr1 = call_local_api(
+            &info,
+            &mk_req("releases.translate", json!({"id": rel_id, "max_chars": 100})),
+        )
+        .await;
+        assert!(tr1.ok, "translate failed: {:?}", tr1.error);
+        let tr1_data = tr1.data.unwrap();
+        assert_eq!(tr1_data["already_translated"], false);
+        assert_eq!(tr1_data["body_translated"], "修复了重大内存泄漏问题");
+        assert_eq!(emitter.state_changed_ids(), vec![0, rel_id]);
+
+        let tr2 = call_local_api(
+            &info,
+            &mk_req("releases.translate", json!({"id": rel_id, "max_chars": 4})),
+        )
+        .await;
+        assert!(tr2.ok);
+        let tr2_data = tr2.data.unwrap();
+        assert_eq!(tr2_data["already_translated"], true);
+        assert_eq!(tr2_data["body_translated_truncated"], true);
+
+        // 3. automation CRUD + scope 校验 + 默认 guards + 局部 patch 合并 + 实时事件同步
+        let empty_scope = call_local_api(
+            &info,
+            &mk_req(
+                "automation.create",
+                json!({
+                    "name": "Overbroad rule",
+                    "action_config": { "instruction": "Should be rejected" }
+                }),
+            ),
+        )
+        .await;
+        assert!(!empty_scope.ok);
+        assert_eq!(empty_scope.error.unwrap().code, error_codes::INVALID_PARAMS);
+
+        let created = call_local_api(
+            &info,
+            &mk_req(
+                "automation.create",
+                json!({
+                    "name": "Watch major releases",
+                    "conditions": { "source_types": ["github"], "exclude_prerelease": true },
+                    "action_config": {
+                        "instruction": "Summarize breaking changes",
+                        "model": { "provider": "deepseek", "model_id": "deepseek-chat" },
+                        "notify_on_finish": false,
+                        "notify_only_on_failure": true
+                    }
+                }),
+            ),
+        )
+        .await;
+        assert!(created.ok, "create failed: {:?}", created.error);
+        let created_rule = created.data.unwrap()["rule"].clone();
+        let rule_id = created_rule["id"].as_i64().unwrap();
+        // 继承设置页中的默认 guards (48h / 5 runs/day)
+        assert_eq!(created_rule["guards"]["max_age_hours"], 48);
+        assert_eq!(created_rule["guards"]["max_runs_per_day"], 5);
+        assert_eq!(emitter.automation_rules_changed_count(), 1);
+
+        let listed = call_local_api(&info, &mk_req("automation.list", json!({"enabled": true}))).await;
+        assert!(listed.ok);
+        assert_eq!(listed.data.unwrap()["rules"].as_array().unwrap().len(), 1);
+
+        // 仅切换 enabled
+        let toggled = call_local_api(
+            &info,
+            &mk_req("automation.update", json!({"id": rule_id, "enabled": false})),
+        )
+        .await;
+        assert!(toggled.ok);
+        assert_eq!(toggled.data.unwrap()["rule"]["enabled"], false);
+        assert_eq!(emitter.automation_rules_changed_count(), 2);
+
+        // 局部更新名称、指令与 conditions：不得清空已有 model / notify_* / source_types
+        let updated = call_local_api(
+            &info,
+            &mk_req(
+                "automation.update",
+                json!({
+                    "id": rule_id,
+                    "name": "Watch major v2",
+                    "conditions": { "title_keywords": ["security"] },
+                    "action_config": { "instruction": "Check security impact" }
+                }),
+            ),
+        )
+        .await;
+        assert!(updated.ok, "update failed: {:?}", updated.error);
+        let updated_rule = updated.data.unwrap()["rule"].clone();
+        assert_eq!(updated_rule["name"], "Watch major v2");
+        assert_eq!(updated_rule["action_config"]["instruction"], "Check security impact");
+        assert_eq!(updated_rule["action_config"]["model"]["model_id"], "deepseek-chat");
+        assert_eq!(updated_rule["action_config"]["notify_on_finish"], false);
+        assert_eq!(updated_rule["action_config"]["notify_only_on_failure"], true);
+        assert_eq!(updated_rule["conditions"]["source_types"], json!(["github"]));
+        assert_eq!(updated_rule["conditions"]["exclude_prerelease"], true);
+        assert_eq!(updated_rule["conditions"]["title_keywords"], json!(["security"]));
+
+        // 显式传 null 可清空可选字段 model
+        let cleared_model = call_local_api(
+            &info,
+            &mk_req(
+                "automation.update",
+                json!({
+                    "id": rule_id,
+                    "action_config": { "model": null }
+                }),
+            ),
+        )
+        .await;
+        assert!(cleared_model.ok);
+        assert!(cleared_model.data.unwrap()["rule"]["action_config"]["model"].is_null());
+
+        // runs 列表查询
+        let runs = call_local_api(&info, &mk_req("automation.runs", json!({"rule_id": rule_id}))).await;
+        assert!(runs.ok);
+        assert_eq!(runs.meta.unwrap().total, Some(0));
+
+        // 内置 Agent (depth > 0) 不允许删改自动化规则
+        let mut nested_del = mk_req("automation.delete", json!({"id": rule_id}));
+        nested_del.client.agent_depth = 1;
+        let blocked = call_local_api(&info, &nested_del).await;
+        assert!(!blocked.ok);
+        assert_eq!(blocked.error.unwrap().code, error_codes::RECURSION_BLOCKED);
+
+        // 删除规则 + 删除不存在的规则返回 NOT_FOUND
+        let deleted = call_local_api(&info, &mk_req("automation.delete", json!({"id": rule_id}))).await;
+        assert!(deleted.ok);
+        assert_eq!(deleted.data.unwrap()["deleted"], true);
+
+        let missing_del = call_local_api(&info, &mk_req("automation.delete", json!({"id": rule_id}))).await;
+        assert!(!missing_del.ok);
+        assert_eq!(missing_del.error.unwrap().code, error_codes::NOT_FOUND);
+
+        manager.shutdown().await;
         let _ = std::fs::remove_dir_all(&test_dir);
     }
 }

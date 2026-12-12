@@ -18,6 +18,7 @@ pub mod error_codes {
     pub const FRAME_TOO_LARGE: &str = "frame_too_large";
     pub const BAD_REQUEST: &str = "bad_request";
     pub const RECURSION_BLOCKED: &str = "recursion_blocked";
+    pub const AI_UNAVAILABLE: &str = "ai_unavailable";
     pub const INTERNAL_ERROR: &str = "internal_error";
 }
 
@@ -93,6 +94,8 @@ pub struct CapabilitySpec {
     pub timeout_class: TimeoutClass,
     pub allow_internal_agent: bool,
     pub summary: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_schema: Option<Value>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]

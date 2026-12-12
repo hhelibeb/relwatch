@@ -141,6 +141,9 @@ fn specta_builder() -> Builder<tauri::Wry> {
         commands::list_automation_runs,
         commands::preview_automation_rule,
         commands::test_run_automation_rule,
+        commands::get_local_api_cli_info,
+        commands::install_local_api_cli,
+        commands::export_local_api_skill,
     ])
 }
 
@@ -490,6 +493,7 @@ pub fn run() {
                     app.handle().clone(),
                     state.db.clone(),
                     next_poll,
+                    state.deepseek_semaphore.clone(),
                     mode,
                 );
             }

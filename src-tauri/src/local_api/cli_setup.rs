@@ -1,0 +1,526 @@
+use std::fs;
+use std::io::{self, Read};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+use specta::Type;
+
+use crate::error::{AppError, AppResult};
+
+pub const SKILL_MD_CONTENT: &str = include_str!("../../crates/relwatch-cli/SKILL.md");
+
+static COPY_SEQ: AtomicU64 = AtomicU64::new(0);
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type, PartialEq, Eq)]
+pub struct LocalApiCliInfo {
+    pub platform: String,
+    pub is_appimage: bool,
+    pub bundled_cli_path: Option<String>,
+    pub installed_cli_path: Option<String>,
+    pub preferred_cli_path: String,
+    pub preferred_cli_exists: bool,
+    pub can_install_unix_cli: bool,
+    pub installed_cli_outdated: bool,
+    pub mcp_config_json: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type, PartialEq, Eq)]
+pub struct InstallCliResult {
+    pub installed_path: String,
+    pub mode: String,
+    pub in_path: bool,
+}
+
+pub fn build_mcp_config_json(cli_command: &str) -> String {
+    serde_json::to_string_pretty(&json!({
+        "mcpServers": {
+            "relwatch": {
+                "command": cli_command,
+                "args": ["mcp"]
+            }
+        }
+    }))
+    .unwrap_or_default()
+}
+
+pub fn cli_binary_name_for_platform(platform: &str) -> &'static str {
+    if platform == "windows" {
+        "relwatch-cli.exe"
+    } else {
+        "relwatch-cli"
+    }
+}
+
+pub fn current_platform() -> &'static str {
+    if cfg!(windows) {
+        "windows"
+    } else if cfg!(target_os = "macos") {
+        "macos"
+    } else {
+        "linux"
+    }
+}
+
+pub fn is_appimage_env() -> bool {
+    std::env::var_os("APPIMAGE")
+        .map(|v| !v.is_empty())
+        .unwrap_or(false)
+}
+
+fn is_transient_appimage_path(path: &Path, is_appimage: bool) -> bool {
+    if is_appimage {
+        return true;
+    }
+    path.to_string_lossy().starts_with("/tmp/.mount_")
+}
+
+pub fn unix_default_install_path(home_dir: Option<&Path>) -> Option<PathBuf> {
+    home_dir.map(|h| h.join(".local").join("bin").join("relwatch-cli"))
+}
+
+pub fn detect_bundled_cli(exe_path: Option<&Path>, platform: &str) -> Option<PathBuf> {
+    let dir = exe_path?.parent()?;
+    let candidate = dir.join(cli_binary_name_for_platform(platform));
+    // 使用 fs::metadata 而非 exists 以便对悬空符号链接返回 false
+    fs::metadata(&candidate)
+        .ok()
+        .filter(|m| m.is_file())
+        .map(|_| candidate)
+}
+
+fn files_differ(a: &Path, b: &Path) -> bool {
+    if let (Ok(ca), Ok(cb)) = (fs::canonicalize(a), fs::canonicalize(b)) {
+        if ca == cb {
+            return false;
+        }
+    }
+    let (Ok(ma), Ok(mb)) = (fs::metadata(a), fs::metadata(b)) else {
+        return false;
+    };
+    if ma.len() != mb.len() {
+        return true;
+    }
+    let (Ok(mut fa), Ok(mut fb)) = (fs::File::open(a), fs::File::open(b)) else {
+        return false;
+    };
+    let mut buf_a = [0u8; 64 * 1024];
+    let mut buf_b = [0u8; 64 * 1024];
+    loop {
+        let Ok(na) = fa.read(&mut buf_a) else {
+            return false;
+        };
+        let Ok(nb) = fb.read(&mut buf_b) else {
+            return false;
+        };
+        if na != nb || buf_a[..na] != buf_b[..nb] {
+            return true;
+        }
+        if na == 0 {
+            return false;
+        }
+    }
+}
+
+pub fn resolve_cli_info_from(
+    platform: &str,
+    is_appimage: bool,
+    exe_path: Option<&Path>,
+    home_dir: Option<&Path>,
+    path_env: Option<&std::ffi::OsStr>,
+) -> LocalApiCliInfo {
+    let bundled = detect_bundled_cli(exe_path, platform);
+    let unix_target = if platform == "windows" {
+        None
+    } else {
+        unix_default_install_path(home_dir)
+    };
+    let installed = unix_target.as_ref().and_then(|target| {
+        fs::metadata(target)
+            .ok()
+            .filter(|m| m.is_file())
+            .map(|_| target.clone())
+    });
+
+    let bundled_is_transient = bundled
+        .as_deref()
+        .map(|p| is_transient_appimage_path(p, is_appimage))
+        .unwrap_or(false);
+    let bundled_in_path = bundled
+        .as_deref()
+        .and_then(Path::parent)
+        .map(|dir| dir_in_path(dir, path_env))
+        .unwrap_or(false);
+
+    let (preferred_cli_path, preferred_cli_exists) = if platform == "windows" {
+        match &bundled {
+            Some(p) => (p.to_string_lossy().to_string(), true),
+            None => ("relwatch-cli".to_string(), false),
+        }
+    } else if let Some(ref p) = installed {
+        (p.to_string_lossy().to_string(), true)
+    } else if let Some(ref p) = bundled {
+        if bundled_is_transient {
+            // AppImage 挂载点 /tmp/.mount_* 随进程退出即失效，绝不将其写入用户 MCP 配置
+            match &unix_target {
+                Some(target) => (target.to_string_lossy().to_string(), false),
+                None => ("relwatch-cli".to_string(), false),
+            }
+        } else {
+            (p.to_string_lossy().to_string(), true)
+        }
+    } else {
+        ("relwatch-cli".to_string(), false)
+    };
+
+    let installed_cli_outdated = match (&bundled, &installed) {
+        (Some(b), Some(inst)) if platform != "windows" => files_differ(b, inst),
+        _ => false,
+    };
+
+    // deb/rpm 已将 relwatch-cli 装在 PATH 内（如 /usr/bin）时，不再诱导创建多余的 ~/.local/bin 副本/软链；
+    // 若用户已有旧副本且已过期，则继续允许点击更新。
+    let can_install_unix_cli = platform != "windows"
+        && bundled.is_some()
+        && (bundled_is_transient || !bundled_in_path || installed_cli_outdated);
+    let mcp_config_json = build_mcp_config_json(&preferred_cli_path);
+
+    LocalApiCliInfo {
+        platform: platform.to_string(),
+        is_appimage,
+        bundled_cli_path: bundled.map(|p| p.to_string_lossy().to_string()),
+        installed_cli_path: installed.map(|p| p.to_string_lossy().to_string()),
+        preferred_cli_path,
+        preferred_cli_exists,
+        can_install_unix_cli,
+        installed_cli_outdated,
+        mcp_config_json,
+    }
+}
+
+pub fn get_cli_info() -> LocalApiCliInfo {
+    let exe = std::env::current_exe().ok();
+    let home = dirs::home_dir();
+    let path_env = std::env::var_os("PATH");
+    resolve_cli_info_from(
+        current_platform(),
+        is_appimage_env(),
+        exe.as_deref(),
+        home.as_deref(),
+        path_env.as_deref(),
+    )
+}
+
+pub fn dir_in_path(dir: &Path, path_env: Option<&std::ffi::OsStr>) -> bool {
+    let Some(raw) = path_env else {
+        return false;
+    };
+    let target_canon = fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+    std::env::split_paths(raw).any(|entry| {
+        if entry == dir {
+            return true;
+        }
+        fs::canonicalize(&entry)
+            .map(|c| c == target_canon)
+            .unwrap_or(false)
+    })
+}
+
+fn validate_install_target(target: &Path) -> std::io::Result<()> {
+    let Ok(meta) = target.symlink_metadata() else {
+        return Ok(());
+    };
+    if meta.is_dir() {
+        return Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            format!("Refusing to overwrite directory at {}", target.display()),
+        ));
+    }
+    if meta.file_type().is_symlink() {
+        if let Ok(link_dest) = fs::read_link(target) {
+            let file_name = link_dest.file_name().and_then(|n| n.to_str()).unwrap_or("");
+            if !file_name.starts_with("relwatch-cli") {
+                return Err(io::Error::new(
+                    io::ErrorKind::AlreadyExists,
+                    format!(
+                        "Refusing to overwrite unrelated symlink '{}' -> '{}'",
+                        target.display(),
+                        link_dest.display()
+                    ),
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn atomic_copy_executable(src: &Path, dst: &Path) -> std::io::Result<()> {
+    if let Some(parent) = dst.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let seq = COPY_SEQ.fetch_add(1, Ordering::Relaxed);
+    let base_name = dst
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("relwatch-cli");
+    let tmp_name = format!(".{base_name}.tmp.{}.{seq}", std::process::id());
+    let tmp_path = dst.with_file_name(tmp_name);
+
+    let copy_result = (|| -> io::Result<()> {
+        let mut reader = fs::File::open(src)?;
+        let mut writer = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp_path)?;
+        io::copy(&mut reader, &mut writer)?;
+        writer.sync_all()?;
+        drop(writer);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&tmp_path, fs::Permissions::from_mode(0o755))?;
+        }
+        Ok(())
+    })();
+
+    if let Err(err) = copy_result {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(err);
+    }
+
+    if let Err(err) = fs::rename(&tmp_path, dst) {
+        if dst.exists() || dst.symlink_metadata().is_ok() {
+            let bak_path =
+                dst.with_file_name(format!(".{base_name}.bak.{}.{seq}", std::process::id()));
+            if let Err(bak_err) = fs::rename(dst, &bak_path) {
+                let _ = fs::remove_file(&tmp_path);
+                return Err(bak_err);
+            }
+            if let Err(retry_err) = fs::rename(&tmp_path, dst) {
+                let _ = fs::rename(&bak_path, dst);
+                let _ = fs::remove_file(&tmp_path);
+                return Err(retry_err);
+            }
+            let _ = fs::remove_file(&bak_path);
+        } else {
+            let _ = fs::remove_file(&tmp_path);
+            return Err(err);
+        }
+    }
+    Ok(())
+}
+
+/// 将内置 `relwatch-cli` 安装（AppImage 走原子复制）或链接到目标路径（如 `~/.local/bin/relwatch-cli`）。
+pub fn install_cli_to(
+    bundled: &Path,
+    target: &Path,
+    force_copy: bool,
+    path_env: Option<&std::ffi::OsStr>,
+) -> AppResult<InstallCliResult> {
+    if !fs::metadata(bundled).map(|m| m.is_file()).unwrap_or(false) {
+        return Err(AppError::validation("err.local_api_cli_not_found"));
+    }
+    validate_install_target(target).map_err(|e| {
+        AppError::validation_args("err.local_api_cli_install_failed", [e.to_string()])
+    })?;
+    if let Some(parent) = target.parent() {
+        fs::create_dir_all(parent).map_err(|e| {
+            AppError::validation_args("err.local_api_cli_install_failed", [e.to_string()])
+        })?;
+    }
+
+    let mode = if force_copy {
+        atomic_copy_executable(bundled, target).map_err(|e| {
+            AppError::validation_args("err.local_api_cli_install_failed", [e.to_string()])
+        })?;
+        "copied"
+    } else {
+        #[cfg(unix)]
+        {
+            if target.symlink_metadata().is_ok() {
+                let _ = fs::remove_file(target);
+            }
+            match std::os::unix::fs::symlink(bundled, target) {
+                Ok(()) => "symlinked",
+                Err(_) => {
+                    atomic_copy_executable(bundled, target).map_err(|e| {
+                        AppError::validation_args(
+                            "err.local_api_cli_install_failed",
+                            [e.to_string()],
+                        )
+                    })?;
+                    "copied"
+                }
+            }
+        }
+        #[cfg(not(unix))]
+        {
+            atomic_copy_executable(bundled, target).map_err(|e| {
+                AppError::validation_args("err.local_api_cli_install_failed", [e.to_string()])
+            })?;
+            "copied"
+        }
+    };
+
+    let in_path = target
+        .parent()
+        .map(|dir| dir_in_path(dir, path_env))
+        .unwrap_or(false);
+
+    Ok(InstallCliResult {
+        installed_path: target.to_string_lossy().to_string(),
+        mode: mode.to_string(),
+        in_path,
+    })
+}
+
+pub fn install_unix_cli() -> AppResult<InstallCliResult> {
+    if cfg!(windows) {
+        return Err(AppError::validation("err.local_api_cli_unix_only"));
+    }
+    let platform = current_platform();
+    let is_appimage = is_appimage_env();
+    let exe = std::env::current_exe().ok();
+    let bundled = detect_bundled_cli(exe.as_deref(), platform)
+        .ok_or_else(|| AppError::validation("err.local_api_cli_not_found"))?;
+    let target = unix_default_install_path(dirs::home_dir().as_deref())
+        .ok_or_else(|| AppError::validation("err.local_api_cli_install_failed"))?;
+    let force_copy = is_transient_appimage_path(&bundled, is_appimage);
+    let path_env = std::env::var_os("PATH");
+    install_cli_to(&bundled, &target, force_copy, path_env.as_deref())
+}
+
+pub fn write_skill_markdown(dest: &Path) -> AppResult<String> {
+    if let Some(parent) = dest.parent() {
+        fs::create_dir_all(parent).map_err(|e| {
+            AppError::validation_args("err.local_api_skill_export_failed", [e.to_string()])
+        })?;
+    }
+    fs::write(dest, SKILL_MD_CONTENT).map_err(|e| {
+        AppError::validation_args("err.local_api_skill_export_failed", [e.to_string()])
+    })?;
+    Ok(dest.to_string_lossy().to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::ffi::OsString;
+
+    fn make_temp_dir(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "relwatch-cli-setup-{}-{}-{}",
+            tag,
+            std::process::id(),
+            COPY_SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn mcp_config_json_escapes_paths_and_sets_mcp_arg() {
+        let json_str = build_mcp_config_json(r"C:\Users\Alice\RelWatch\relwatch-cli.exe");
+        let parsed: serde_json::Value = serde_json::from_str(&json_str).unwrap();
+        assert_eq!(
+            parsed["mcpServers"]["relwatch"]["command"],
+            r"C:\Users\Alice\RelWatch\relwatch-cli.exe"
+        );
+        assert_eq!(parsed["mcpServers"]["relwatch"]["args"], json!(["mcp"]));
+    }
+
+    #[test]
+    fn resolve_cli_info_handles_windows_and_linux_appimage_safely() {
+        let tmp = make_temp_dir("resolve");
+        let win_dir = tmp.join("win");
+        fs::create_dir_all(&win_dir).unwrap();
+        let win_exe = win_dir.join("relwatch.exe");
+        let win_cli = win_dir.join("relwatch-cli.exe");
+        fs::write(&win_exe, b"exe").unwrap();
+        fs::write(&win_cli, b"cli").unwrap();
+
+        let win_info = resolve_cli_info_from("windows", false, Some(&win_exe), Some(&tmp), None);
+        assert_eq!(win_info.platform, "windows");
+        assert!(win_info.preferred_cli_exists);
+        assert!(!win_info.can_install_unix_cli);
+        assert!(!win_info.installed_cli_outdated);
+        assert_eq!(
+            win_info.preferred_cli_path,
+            win_cli.to_string_lossy().to_string()
+        );
+
+        // Linux AppImage：未安装到 ~/.local/bin 前不应暴露临时挂载路径
+        let appdir = tmp.join("appdir");
+        let home = tmp.join("home");
+        fs::create_dir_all(&appdir).unwrap();
+        fs::create_dir_all(&home).unwrap();
+        let linux_exe = appdir.join("relwatch");
+        let linux_cli = appdir.join("relwatch-cli");
+        fs::write(&linux_exe, b"exe").unwrap();
+        fs::write(&linux_cli, b"cli-v1").unwrap();
+
+        let before = resolve_cli_info_from("linux", true, Some(&linux_exe), Some(&home), None);
+        assert!(before.is_appimage);
+        assert!(before.can_install_unix_cli);
+        assert!(!before.preferred_cli_exists);
+        assert!(!before.installed_cli_outdated);
+        assert!(before.preferred_cli_path.ends_with("relwatch-cli"));
+        assert!(!before.preferred_cli_path.contains("appdir"));
+
+        // 安装后，preferred_cli_path 指向持久化路径且 preferred_cli_exists = true
+        let target = unix_default_install_path(Some(&home)).unwrap();
+        let path_env = OsString::from(target.parent().unwrap().as_os_str());
+        let res = install_cli_to(&linux_cli, &target, true, Some(&path_env)).unwrap();
+        assert_eq!(res.mode, "copied");
+        assert!(res.in_path);
+        assert!(target.exists());
+
+        let after = resolve_cli_info_from("linux", true, Some(&linux_exe), Some(&home), None);
+        assert!(after.preferred_cli_exists);
+        assert!(!after.installed_cli_outdated);
+        assert_eq!(
+            after.installed_cli_path.as_deref(),
+            Some(target.to_string_lossy().as_ref())
+        );
+
+        // AppImage 升级导致内置二进制变化时，installed_cli_outdated 应为 true
+        fs::write(&linux_cli, b"cli-v2-upgraded").unwrap();
+        let upgraded = resolve_cli_info_from("linux", true, Some(&linux_exe), Some(&home), None);
+        assert!(upgraded.installed_cli_outdated);
+
+        // 非 AppImage（如 deb 安装到已在 PATH 中的目录）不显示多余的安装按钮
+        let deb_home = tmp.join("deb-home");
+        fs::create_dir_all(&deb_home).unwrap();
+        let deb_path_env = OsString::from(appdir.as_os_str());
+        let deb_info = resolve_cli_info_from(
+            "linux",
+            false,
+            Some(&linux_exe),
+            Some(&deb_home),
+            Some(&deb_path_env),
+        );
+        assert!(deb_info.preferred_cli_exists);
+        assert!(!deb_info.can_install_unix_cli);
+
+        // 拒绝覆盖目录
+        let dir_target = tmp.join("existing-dir");
+        fs::create_dir_all(&dir_target).unwrap();
+        assert!(install_cli_to(&linux_cli, &dir_target, true, None).is_err());
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn write_skill_markdown_persists_embedded_skill_document() {
+        let tmp = make_temp_dir("skill");
+        let dest = tmp.join("nested").join("SKILL.md");
+        let saved = write_skill_markdown(&dest).unwrap();
+        assert_eq!(saved, dest.to_string_lossy().to_string());
+        let content = fs::read_to_string(&dest).unwrap();
+        assert!(content.contains("name: relwatch"));
+        assert!(content.contains("relwatch-cli"));
+        let _ = fs::remove_dir_all(&tmp);
+    }
+}

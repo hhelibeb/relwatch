@@ -122,6 +122,38 @@ impl SourceCheckLocks {
     }
 }
 
+/// 单条版本 AI 翻译去重锁：防止并发请求对同一 `release_id` 重复发起模型调用与计费。
+#[derive(Default)]
+pub struct ReleaseTranslateLocks {
+    in_flight: Mutex<HashSet<i64>>,
+}
+
+pub struct ReleaseTranslateGuard {
+    locks: Arc<ReleaseTranslateLocks>,
+    release_id: i64,
+}
+
+impl Drop for ReleaseTranslateGuard {
+    fn drop(&mut self) {
+        if let Ok(mut guard) = self.locks.in_flight.lock() {
+            guard.remove(&self.release_id);
+        }
+    }
+}
+
+impl ReleaseTranslateLocks {
+    pub fn try_acquire(self: &Arc<Self>, release_id: i64) -> Option<ReleaseTranslateGuard> {
+        let mut guard = self.in_flight.lock().ok()?;
+        if !guard.insert(release_id) {
+            return None;
+        }
+        Some(ReleaseTranslateGuard {
+            locks: Arc::clone(self),
+            release_id,
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
