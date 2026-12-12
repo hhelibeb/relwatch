@@ -15,7 +15,7 @@ pub(crate) fn configure_spawn_command(
     // 独立进程组首领，使 kill_process_tree 的负 pid 能整树击杀且不误伤主进程组。
     cmd.process_group(0);
     cmd.kill_on_drop(true);
-    // 标记为 RelWatch 内置 Agent 进程，使本地控制面可阻断间接递归写/轮询调用
+    // 标记为 RelWatch 内置 Agent 进程，供本地控制面作为防意外递归护栏（非强安全隔离边界）
     cmd.env("RELWATCH_AGENT_DEPTH", "1");
     Ok(cmd)
 }

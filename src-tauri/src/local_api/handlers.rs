@@ -203,21 +203,40 @@ fn map_app_error(id: &str, err: crate::error::AppError) -> RpcResponse {
     RpcResponse::err(Some(id.to_string()), code, redacted, retryable)
 }
 
-async fn write_audit_log(ctx: &HandlerContext, client_name: &str, method: &str) {
+async fn write_audit_log(
+    ctx: &HandlerContext,
+    client_name: &str,
+    method: &str,
+    ok: bool,
+    error_code: Option<&str>,
+) {
     let client = sanitize_client_name(client_name);
     let method = method.to_string();
+    let level = if ok { "INFO" } else { "WARN" };
+    let key = if ok {
+        "local_api.audit"
+    } else {
+        "local_api.audit_failed"
+    };
+    let args = if ok {
+        json!({
+            "actor": "local_api",
+            "client": client,
+            "method": method,
+            "ok": true,
+        })
+    } else {
+        json!({
+            "actor": "local_api",
+            "client": client,
+            "method": method,
+            "ok": false,
+            "error_code": error_code.unwrap_or("unknown"),
+        })
+    };
+    let args_str = args.to_string();
     let _ = db::run_blocking(&ctx.db, move |conn| {
-        db::logs::write_log_key(
-            conn,
-            "INFO",
-            "local_api.audit",
-            &json!({
-                "actor": "local_api",
-                "client": client,
-                "method": method,
-            })
-            .to_string(),
-        );
+        db::logs::write_log_key(conn, level, key, &args_str);
         Ok(())
     })
     .await;
@@ -230,14 +249,14 @@ pub async fn dispatch_authorized(
     cap: &CapabilitySpec,
     mode: LocalApiMode,
 ) -> RpcResponse {
-    if cap.scope == CapabilityScope::Write {
-        write_audit_log(ctx, &req.client.name, &req.method).await;
-    }
-
     let id = req.id.clone();
-    match req.method.as_str() {
+    let client_name = req.client.name.clone();
+    let agent_depth = req.client.agent_depth;
+    let method = req.method.clone();
+
+    let resp = match method.as_str() {
         "system.ping" => handle_ping(ctx, &id, mode),
-        "system.capabilities" => handle_capabilities(&id, mode),
+        "system.capabilities" => handle_capabilities(&id, mode, agent_depth),
         "sources.list" => handle_sources_list(ctx, &id, req.params).await,
         "sources.add" => handle_sources_add(ctx, &id, req.params).await,
         "sources.update" => handle_sources_update(ctx, &id, req.params).await,
@@ -252,10 +271,23 @@ pub async fn dispatch_authorized(
         _ => RpcResponse::err(
             Some(id),
             error_codes::METHOD_NOT_FOUND,
-            format!("Unsupported method '{}'", req.method),
+            format!("Unsupported method '{method}'"),
             false,
         ),
+    };
+
+    if cap.scope == CapabilityScope::Write {
+        write_audit_log(
+            ctx,
+            &client_name,
+            &method,
+            resp.ok,
+            resp.error.as_ref().map(|e| e.code.as_str()),
+        )
+        .await;
     }
+
+    resp
 }
 
 fn handle_ping(ctx: &HandlerContext, id: &str, mode: LocalApiMode) -> RpcResponse {
@@ -270,10 +302,11 @@ fn handle_ping(ctx: &HandlerContext, id: &str, mode: LocalApiMode) -> RpcRespons
     RpcResponse::ok(id, serde_json::to_value(data).unwrap_or_default(), None)
 }
 
-fn handle_capabilities(id: &str, mode: LocalApiMode) -> RpcResponse {
+fn handle_capabilities(id: &str, mode: LocalApiMode, agent_depth: u32) -> RpcResponse {
     let caps: Vec<CapabilitySpec> = all_capabilities()
         .into_iter()
         .filter(|c| mode.allows_scope(c.scope))
+        .filter(|c| agent_depth == 0 || c.allow_internal_agent)
         .collect();
     let data = CapabilitiesResult {
         mode,

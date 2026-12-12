@@ -70,7 +70,7 @@ const REGISTRY: &[CapabilityDef] = &[
         scope: CapabilityScope::Write,
         timeout_class: TimeoutClass::Short,
         allow_internal_agent: true,
-        summary: "Batch mark releases as pending, clicked (read), or dismissed",
+        summary: "Batch mark releases as pending, clicked (read), or ignored",
     },
     CapabilityDef {
         method: "releases.flag",
@@ -133,5 +133,8 @@ mod tests {
         assert_eq!(unique.len(), caps.len());
         assert!(find_capability("releases.list").is_some());
         assert!(find_capability("unknown.method").is_none());
+        let mark = find_capability("releases.mark").unwrap();
+        assert!(mark.summary.contains("ignored"));
+        assert!(!mark.summary.contains("dismissed"));
     }
 }

@@ -500,6 +500,7 @@ export default {
   'setting.auto_read_detail': '详情自动已读',
   'setting.local_api_mode': '本地控制接口权限',
   'local_api.audit': '外部 Agent ({client}) 调用了 {method}',
+  'local_api.audit_failed': '外部 Agent ({client}) 调用 {method} 失败 ({error_code})',
 
   'log.cleared': '已清空所有操作日志',
 

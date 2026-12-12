@@ -56,7 +56,10 @@ pub fn write_discovery_atomic(path: &Path, info: &DiscoveryInfo) -> io::Result<(
     if let Err(err) = fs::rename(&tmp_path, path) {
         if path.exists() {
             let _ = fs::remove_file(path);
-            fs::rename(&tmp_path, path)?;
+            if let Err(retry_err) = fs::rename(&tmp_path, path) {
+                let _ = fs::remove_file(&tmp_path);
+                return Err(retry_err);
+            }
         } else {
             let _ = fs::remove_file(&tmp_path);
             return Err(err);

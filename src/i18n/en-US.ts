@@ -500,6 +500,7 @@ export default {
   'setting.auto_read_detail': 'Auto Read on Detail',
   'setting.local_api_mode': 'Local Control API Access',
   'local_api.audit': 'External Agent ({client}) invoked {method}',
+  'local_api.audit_failed': 'External Agent ({client}) failed to invoke {method} ({error_code})',
 
   'log.cleared': 'All operation logs cleared',
 

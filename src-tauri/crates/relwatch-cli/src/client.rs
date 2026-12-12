@@ -8,7 +8,17 @@ use relwatch_ipc::{
 };
 use serde_json::Value;
 
-const CLIENT_READ_TIMEOUT: Duration = Duration::from_secs(370);
+const CLIENT_TIMEOUT_MARGIN_SECS: u64 = 10;
+
+/// 按命令耗时类别设置客户端读超时（比服务端超时多留 10s 余量），
+/// 避免短命令在服务端无响应时干等 6 分钟。
+fn read_timeout_for_method(method: &str) -> Duration {
+    let class = match method {
+        "sources.add" | "poll.run" => TimeoutClass::Long,
+        _ => TimeoutClass::Short,
+    };
+    Duration::from_secs(class.timeout_secs() + CLIENT_TIMEOUT_MARGIN_SECS)
+}
 
 pub fn exit_code_for_response(resp: &RpcResponse) -> i32 {
     if resp.ok {
@@ -106,6 +116,8 @@ fn send_request(info: &DiscoveryInfo, req: &RpcRequest) -> RpcResponse {
     };
     payload.push('\n');
 
+    let timeout = read_timeout_for_method(&req.method);
+
     #[cfg(windows)]
     {
         if info.transport != TransportKind::NamedPipe {
@@ -116,7 +128,7 @@ fn send_request(info: &DiscoveryInfo, req: &RpcRequest) -> RpcResponse {
                 false,
             );
         }
-        send_via_named_pipe(info, &req.id, payload.as_bytes())
+        send_via_named_pipe(info, &req.id, payload.as_bytes(), timeout)
     }
 
     #[cfg(unix)]
@@ -129,12 +141,17 @@ fn send_request(info: &DiscoveryInfo, req: &RpcRequest) -> RpcResponse {
                 false,
             );
         }
-        send_via_unix_socket(info, &req.id, payload.as_bytes())
+        send_via_unix_socket(info, &req.id, payload.as_bytes(), timeout)
     }
 }
 
 #[cfg(windows)]
-fn send_via_named_pipe(info: &DiscoveryInfo, req_id: &str, payload: &[u8]) -> RpcResponse {
+fn send_via_named_pipe(
+    info: &DiscoveryInfo,
+    req_id: &str,
+    payload: &[u8],
+    timeout: Duration,
+) -> RpcResponse {
     const ERROR_PIPE_BUSY: i32 = 231;
     let mut attempts = 0u8;
     let mut file = loop {
@@ -171,21 +188,23 @@ fn send_via_named_pipe(info: &DiscoveryInfo, req_id: &str, payload: &[u8]) -> Rp
         );
     }
 
-    // Windows 同步 File 读取 Named Pipe 无原生超时设置，借助守护线程 + recv_timeout 防止服务端卡死导致 CLI 挂死
+    // Windows 同步 File 读取 Named Pipe 无原生超时设置，借助守护线程 + recv_timeout 防止服务端卡死导致 CLI 挂死。
+    // 注：该方案适用于一次性短命 CLI（退出时由 OS 回收线程与句柄）；若未来常驻进程（如 MCP server）复用本模块，
+    // 需改用异步/重叠 I/O 或在超时时调用 CancelIoEx，避免泄漏阻塞读线程。
     let req_id_owned = req_id.to_string();
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         let resp = read_response_line(file, &req_id_owned);
         let _ = tx.send(resp);
     });
-    match rx.recv_timeout(CLIENT_READ_TIMEOUT) {
+    match rx.recv_timeout(timeout) {
         Ok(resp) => resp,
         Err(_) => RpcResponse::err(
             Some(req_id.to_string()),
             error_codes::TIMEOUT,
             format!(
                 "Timed out waiting for RelWatch response after {}s",
-                CLIENT_READ_TIMEOUT.as_secs().max(TimeoutClass::Long.timeout_secs())
+                timeout.as_secs()
             ),
             true,
         ),
@@ -193,7 +212,12 @@ fn send_via_named_pipe(info: &DiscoveryInfo, req_id: &str, payload: &[u8]) -> Rp
 }
 
 #[cfg(unix)]
-fn send_via_unix_socket(info: &DiscoveryInfo, req_id: &str, payload: &[u8]) -> RpcResponse {
+fn send_via_unix_socket(
+    info: &DiscoveryInfo,
+    req_id: &str,
+    payload: &[u8],
+    timeout: Duration,
+) -> RpcResponse {
     use std::os::unix::net::UnixStream;
 
     let mut stream = match UnixStream::connect(&info.endpoint) {
@@ -210,7 +234,7 @@ fn send_via_unix_socket(info: &DiscoveryInfo, req_id: &str, payload: &[u8]) -> R
             );
         }
     };
-    let _ = stream.set_read_timeout(Some(CLIENT_READ_TIMEOUT));
+    let _ = stream.set_read_timeout(Some(timeout));
     let _ = stream.set_write_timeout(Some(Duration::from_secs(15)));
 
     if let Err(e) = stream.write_all(payload).and_then(|_| stream.flush()) {
@@ -249,12 +273,20 @@ fn read_response_line<R: Read>(reader: R, req_id: &str) -> RpcResponse {
                 false,
             )
         }),
-        Err(e) => RpcResponse::err(
-            Some(req_id.to_string()),
-            error_codes::TIMEOUT,
-            format!("Failed to read response from RelWatch: {e}"),
-            true,
-        ),
+        Err(e) => {
+            let code = match e.kind() {
+                std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock => {
+                    error_codes::TIMEOUT
+                }
+                _ => error_codes::INTERNAL_ERROR,
+            };
+            RpcResponse::err(
+                Some(req_id.to_string()),
+                code,
+                format!("Failed to read response from RelWatch: {e}"),
+                true,
+            )
+        }
     }
 }
 
@@ -306,6 +338,33 @@ mod tests {
         let oversized = vec![b'a'; MAX_FRAME_BYTES + 1];
         let too_large = read_response_line(oversized.as_slice(), "r4");
         assert_eq!(too_large.error.unwrap().code, error_codes::FRAME_TOO_LARGE);
+
+        struct ErrReader(std::io::ErrorKind);
+        impl Read for ErrReader {
+            fn read(&mut self, _buf: &mut [u8]) -> std::io::Result<usize> {
+                Err(std::io::Error::new(self.0, "simulated io error"))
+            }
+        }
+
+        let timed_out = read_response_line(ErrReader(std::io::ErrorKind::TimedOut), "r5");
+        assert_eq!(timed_out.error.unwrap().code, error_codes::TIMEOUT);
+
+        let broken = read_response_line(ErrReader(std::io::ErrorKind::BrokenPipe), "r6");
+        assert_eq!(broken.error.unwrap().code, error_codes::INTERNAL_ERROR);
+    }
+
+    #[test]
+    fn differentiates_short_and_long_method_timeouts() {
+        assert_eq!(read_timeout_for_method("system.ping"), Duration::from_secs(25));
+        assert_eq!(
+            read_timeout_for_method("releases.list"),
+            Duration::from_secs(25)
+        );
+        assert_eq!(read_timeout_for_method("poll.run"), Duration::from_secs(370));
+        assert_eq!(
+            read_timeout_for_method("sources.add"),
+            Duration::from_secs(370)
+        );
     }
 
     #[test]

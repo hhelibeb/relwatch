@@ -149,15 +149,26 @@ pub async fn serve_endpoint(
     endpoint: String,
     runtime: Arc<ServerRuntime>,
     mut shutdown_rx: watch::Receiver<bool>,
+    ready_tx: std::sync::mpsc::SyncSender<std::io::Result<()>>,
 ) -> std::io::Result<()> {
     use tokio::net::windows::named_pipe::ServerOptions;
 
     let conn_limit = Arc::new(Semaphore::new(MAX_CONCURRENT_CONNECTIONS));
-    let mut server = ServerOptions::new()
+    let mut server = match ServerOptions::new()
         .first_pipe_instance(true)
         .reject_remote_clients(true)
         .max_instances(MAX_CONCURRENT_CONNECTIONS)
-        .create(&endpoint)?;
+        .create(&endpoint)
+    {
+        Ok(s) => {
+            let _ = ready_tx.send(Ok(()));
+            s
+        }
+        Err(e) => {
+            let _ = ready_tx.send(Err(std::io::Error::new(e.kind(), e.to_string())));
+            return Err(e);
+        }
+    };
 
     loop {
         tokio::select! {
@@ -211,19 +222,44 @@ pub async fn serve_endpoint(
     endpoint: String,
     runtime: Arc<ServerRuntime>,
     mut shutdown_rx: watch::Receiver<bool>,
+    ready_tx: std::sync::mpsc::SyncSender<std::io::Result<()>>,
+    exclusive_socket_dir: bool,
 ) -> std::io::Result<()> {
-    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
     use tokio::net::UnixListener;
 
     let path = std::path::PathBuf::from(&endpoint);
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    let _ = std::fs::remove_file(&path);
+    let bind_res = (|| -> std::io::Result<UnixListener> {
+        if let Some(parent) = path.parent() {
+            if exclusive_socket_dir {
+                // 回落到临时目录时原子创建 0700 独享子目录，既防多用户抢占又消除 bind 前后权限窗口
+                std::fs::DirBuilder::new().mode(0o700).create(parent)?;
+            } else {
+                std::fs::DirBuilder::new()
+                    .recursive(true)
+                    .mode(0o700)
+                    .create(parent)?;
+                let _ = std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700));
+            }
+        }
+        let _ = std::fs::remove_file(&path);
+        let listener = UnixListener::bind(&path)?;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
+        Ok(listener)
+    })();
+
+    let listener = match bind_res {
+        Ok(l) => {
+            let _ = ready_tx.send(Ok(()));
+            l
+        }
+        Err(e) => {
+            let _ = ready_tx.send(Err(std::io::Error::new(e.kind(), e.to_string())));
+            return Err(e);
+        }
+    };
 
     let conn_limit = Arc::new(Semaphore::new(MAX_CONCURRENT_CONNECTIONS));
-    let listener = UnixListener::bind(&path)?;
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
 
     loop {
         tokio::select! {
@@ -258,5 +294,10 @@ pub async fn serve_endpoint(
     }
 
     let _ = std::fs::remove_file(&path);
+    if exclusive_socket_dir {
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::remove_dir(parent);
+        }
+    }
     Ok(())
 }

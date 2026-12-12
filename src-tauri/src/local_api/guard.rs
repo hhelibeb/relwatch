@@ -73,6 +73,8 @@ pub fn authorize_request(
         )));
     }
 
+    // 防误触发护栏：阻止内置 Agent 间接递归触发写源或轮询。
+    // 注意：该字段依赖客户端透传 RELWATCH_AGENT_DEPTH，不作为对抗同用户 shell 权限的强安全隔离边界。
     if req.client.agent_depth > 0 && !cap.allow_internal_agent {
         return Err(Box::new(RpcResponse::err(
             req_id,

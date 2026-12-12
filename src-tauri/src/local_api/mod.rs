@@ -29,7 +29,11 @@ struct ActiveServer {
     info: DiscoveryInfo,
     #[cfg(unix)]
     socket_path: PathBuf,
+    #[cfg(unix)]
+    owned_socket_dir: Option<PathBuf>,
 }
+
+const STARTUP_READY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// 主进程本地控制面生命周期管理器：支持设置热切换（off / read_only / read_write）
 /// 与应用退出时的优雅停机和发现文件清理。
@@ -124,16 +128,13 @@ impl LocalApiManager {
         );
 
         #[cfg(unix)]
-        let (transport, endpoint, socket_path) = {
-            let dir = discovery_path
-                .parent()
-                .map(PathBuf::from)
-                .unwrap_or_else(std::env::temp_dir);
-            let sock = dir.join(format!("relwatch-ipc-{pid}-{endpoint_suffix}.sock"));
+        let (transport, endpoint, socket_path, owned_socket_dir) = {
+            let (sock, owned_dir) = resolve_unix_socket_path(pid, &endpoint_suffix);
             (
                 TransportKind::UnixSocket,
                 sock.to_string_lossy().to_string(),
                 sock,
+                owned_dir,
             )
         };
 
@@ -157,11 +158,25 @@ impl LocalApiManager {
         let running_for_task = Arc::clone(&running);
         let endpoint_for_task = endpoint;
         let discovery_for_task = discovery_path.clone();
+        let (ready_tx, ready_rx) = std::sync::mpsc::sync_channel::<std::io::Result<()>>(1);
+        #[cfg(unix)]
+        let exclusive_dir_for_task = owned_socket_dir.is_some();
 
         // 必须走 tauri::async_runtime::spawn 而非裸 tokio::spawn：
         // Tauri v2 的 setup 钩子在主线程事件循环中同步执行，不存在线程局部 Tokio context。
         let task = tauri::async_runtime::spawn(async move {
-            let res = serve_endpoint(endpoint_for_task.clone(), runtime, shutdown_rx).await;
+            #[cfg(windows)]
+            let res =
+                serve_endpoint(endpoint_for_task.clone(), runtime, shutdown_rx, ready_tx).await;
+            #[cfg(unix)]
+            let res = serve_endpoint(
+                endpoint_for_task.clone(),
+                runtime,
+                shutdown_rx,
+                ready_tx,
+                exclusive_dir_for_task,
+            )
+            .await;
             running_for_task.store(false, Ordering::Release);
             if let Err(e) = res {
                 log::error!("local_api: 监听循环异常退出: {}", e);
@@ -173,12 +188,30 @@ impl LocalApiManager {
             }
         });
 
+        // 等待首个 Named Pipe 实例创建 / UnixListener::bind 完成后再发布 ipc.json，
+        // 消除启动瞬间读到未就绪端点的竞态，并让绑定失败能同步向上暴露。
+        let ready_result = match ready_rx.recv_timeout(STARTUP_READY_TIMEOUT) {
+            Ok(res) => res,
+            Err(_) => Err(std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                "Timed out waiting for local API listener to bind",
+            )),
+        };
+        if let Err(e) = ready_result {
+            let _ = shutdown_tx.send(true);
+            task.abort();
+            running.store(false, Ordering::Release);
+            #[cfg(unix)]
+            cleanup_unix_socket(&socket_path, owned_socket_dir.as_deref());
+            return Err(e);
+        }
+
         if let Err(e) = write_discovery_atomic(&discovery_path, &info) {
             let _ = shutdown_tx.send(true);
             task.abort();
             running.store(false, Ordering::Release);
             #[cfg(unix)]
-            let _ = std::fs::remove_file(&socket_path);
+            cleanup_unix_socket(&socket_path, owned_socket_dir.as_deref());
             return Err(e);
         }
 
@@ -190,6 +223,8 @@ impl LocalApiManager {
             info: info.clone(),
             #[cfg(unix)]
             socket_path,
+            #[cfg(unix)]
+            owned_socket_dir,
         });
 
         Ok(Some(info))
@@ -212,7 +247,7 @@ impl LocalApiManager {
                 Some(&active.info.endpoint),
             );
             #[cfg(unix)]
-            let _ = std::fs::remove_file(&active.socket_path);
+            cleanup_unix_socket(&active.socket_path, active.owned_socket_dir.as_deref());
         }
     }
 }
@@ -228,7 +263,44 @@ fn stop_active_locked(active_guard: &mut Option<ActiveServer>) {
             Some(&active.info.endpoint),
         );
         #[cfg(unix)]
-        let _ = std::fs::remove_file(&active.socket_path);
+        cleanup_unix_socket(&active.socket_path, active.owned_socket_dir.as_deref());
+    }
+}
+
+#[cfg(unix)]
+const MAX_UNIX_SOCKET_PATH_BYTES: usize = 96;
+
+/// 为 Unix Domain Socket 选择远低于 SUN_LEN（macOS 104B / Linux 108B）上限的短路径：
+/// 优先使用 `$XDG_RUNTIME_DIR/relwatch/`，否则在临时目录创建本会话独享的 0700 子目录。
+#[cfg(unix)]
+fn resolve_unix_socket_path(pid: u32, endpoint_suffix: &str) -> (PathBuf, Option<PathBuf>) {
+    use std::os::unix::ffi::OsStrExt;
+
+    if let Some(runtime_dir) = dirs::runtime_dir() {
+        let sock = runtime_dir
+            .join("relwatch")
+            .join(format!("rw-{pid}-{endpoint_suffix}.sock"));
+        if sock.as_os_str().as_bytes().len() <= MAX_UNIX_SOCKET_PATH_BYTES {
+            return (sock, None);
+        }
+    }
+
+    let tmp_dir = std::env::temp_dir().join(format!("rw-{pid}-{endpoint_suffix}"));
+    let tmp_sock = tmp_dir.join("s.sock");
+    if tmp_sock.as_os_str().as_bytes().len() <= MAX_UNIX_SOCKET_PATH_BYTES {
+        return (tmp_sock, Some(tmp_dir));
+    }
+
+    // 极端情况下用户把 TMPDIR 设为超长路径时，兜底回落 /tmp 保证 bind 不触发 InvalidInput
+    let fallback_dir = PathBuf::from("/tmp").join(format!("rw-{pid}-{endpoint_suffix}"));
+    (fallback_dir.join("s.sock"), Some(fallback_dir))
+}
+
+#[cfg(unix)]
+fn cleanup_unix_socket(socket_path: &std::path::Path, owned_dir: Option<&std::path::Path>) {
+    let _ = std::fs::remove_file(socket_path);
+    if let Some(dir) = owned_dir {
+        let _ = std::fs::remove_dir(dir);
     }
 }
 
@@ -288,33 +360,16 @@ mod tests {
         #[cfg(windows)]
         let stream = {
             use tokio::net::windows::named_pipe::ClientOptions;
-            let mut tries = 0;
-            loop {
-                match ClientOptions::new().open(&info.endpoint) {
-                    Ok(c) => break c,
-                    Err(_) if tries < 20 => {
-                        tries += 1;
-                        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
-                    }
-                    Err(e) => panic!("failed to connect named pipe: {e}"),
-                }
-            }
+            // apply_mode_with_context 已保证返回前完成首个管道实例创建，无需重试等待就绪
+            ClientOptions::new()
+                .open(&info.endpoint)
+                .expect("named pipe should be ready immediately after apply_mode")
         };
 
         #[cfg(unix)]
-        let stream = {
-            let mut tries = 0;
-            loop {
-                match tokio::net::UnixStream::connect(&info.endpoint).await {
-                    Ok(c) => break c,
-                    Err(_) if tries < 20 => {
-                        tries += 1;
-                        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
-                    }
-                    Err(e) => panic!("failed to connect unix socket: {e}"),
-                }
-            }
-        };
+        let stream = tokio::net::UnixStream::connect(&info.endpoint)
+            .await
+            .expect("unix socket should be ready immediately after apply_mode");
 
         let (reader, mut writer) = tokio::io::split(stream);
         writer.write_all(line.as_bytes()).await.unwrap();
@@ -491,6 +546,30 @@ mod tests {
         assert_eq!(info2.token, info.token);
         assert!(discovery_path.exists());
 
+        // ReadWrite 下内置 Agent (agent_depth > 0) 查询 capabilities 应自动隐藏不可调用方法
+        let mut nested_caps_req = mk_req("system.capabilities", json!({}));
+        nested_caps_req.client.agent_depth = 1;
+        let nested_caps = call_local_api(&info, &nested_caps_req).await;
+        assert!(nested_caps.ok);
+        let nested_list = nested_caps.data.unwrap()["capabilities"]
+            .as_array()
+            .unwrap()
+            .clone();
+        assert!(nested_list
+            .iter()
+            .all(|c| c["allow_internal_agent"] == true));
+        assert!(!nested_list.iter().any(|c| c["method"] == "poll.run"));
+        assert!(!nested_list.iter().any(|c| c["method"] == "sources.add"));
+
+        // 外部 Agent (agent_depth = 0) 应可见 poll.run
+        let ext_caps = call_local_api(&info, &mk_req("system.capabilities", json!({}))).await;
+        assert!(ext_caps.ok);
+        assert!(ext_caps.data.unwrap()["capabilities"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|c| c["method"] == "poll.run"));
+
         // 含换行符的 client.name 应被清洗，且 ignored 状态必须与 DB 枚举对齐
         let mut mark_ignored_req =
             mk_req("releases.mark", json!({"ids": [rel1_id], "status": "ignored"}));
@@ -537,7 +616,7 @@ mod tests {
         assert!(!busy.ok);
         assert_eq!(busy.error.unwrap().code, error_codes::ALREADY_RUNNING);
 
-        // logs.search 应包含 local_api.audit（client 已去除控制字符）、支持小写 level 与通配符转义
+        // logs.search 应包含成功的 local_api.audit（INFO，client 已去除控制字符，ok=true）
         let logs = call_local_api(
             &info,
             &mk_req("logs.search", json!({"level": "info", "limit": 20, "offset": 0})),
@@ -549,7 +628,32 @@ mod tests {
             .iter()
             .find(|l| l["message_key"] == "local_api.audit")
             .expect("audit log recorded");
-        assert!(!audit["message_args"].as_str().unwrap_or("").contains("\\n"));
+        let audit_args = audit["message_args"].as_str().unwrap_or("");
+        assert!(!audit_args.contains("\\n"));
+        assert!(audit_args.contains("\"ok\":true"));
+
+        // 失败的写调用（如 INVALID_PARAMS / ALREADY_RUNNING）应记为 WARN 的 local_api.audit_failed
+        let warn_logs = call_local_api(
+            &info,
+            &mk_req("logs.search", json!({"level": "warn", "limit": 20, "offset": 0})),
+        )
+        .await;
+        assert!(warn_logs.ok);
+        let warn_items = warn_logs.data.unwrap()["items"].as_array().unwrap().clone();
+        let failed_audit = warn_items
+            .iter()
+            .find(|l| {
+                l["message_key"] == "local_api.audit_failed"
+                    && l["message_args"]
+                        .as_str()
+                        .unwrap_or("")
+                        .contains("already_running")
+            })
+            .expect("failed audit log recorded with error_code");
+        assert!(failed_audit["message_args"]
+            .as_str()
+            .unwrap_or("")
+            .contains("\"ok\":false"));
 
         let wild_logs = call_local_api(
             &info,
