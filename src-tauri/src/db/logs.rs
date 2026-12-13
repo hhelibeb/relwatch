@@ -171,15 +171,13 @@ pub fn search_logs_with_offset(
     let has_keyword = !keyword.is_empty();
     let has_level = level.is_some_and(|l| !l.is_empty() && !l.eq_ignore_ascii_case("all"));
 
-    let mut sql = format!(
-        "SELECT {LOG_ENTRY_COLUMNS}, COUNT(*) OVER() as total FROM logs WHERE 1=1"
-    );
+    let mut where_sql = String::from(" WHERE 1=1");
     let mut params_vec: Vec<Box<dyn rusqlite::types::ToSql>> = Vec::new();
 
     if has_keyword {
         let escaped = crate::db::releases::escape_like_pattern(keyword);
         let pattern = format!("%{}%", escaped);
-        sql.push_str(
+        where_sql.push_str(
             " AND (message LIKE ? ESCAPE '\\' OR level LIKE ? ESCAPE '\\' OR message_key LIKE ? ESCAPE '\\' OR rendered_message LIKE ? ESCAPE '\\')",
         );
         params_vec.push(Box::new(pattern.clone()));
@@ -189,24 +187,41 @@ pub fn search_logs_with_offset(
     }
 
     if has_level {
-        sql.push_str(" AND UPPER(level) = UPPER(?)");
+        where_sql.push_str(" AND UPPER(level) = UPPER(?)");
         params_vec.push(Box::new(level.unwrap().to_string()));
     }
 
-    sql.push_str(" ORDER BY id DESC LIMIT ? OFFSET ?");
-    params_vec.push(Box::new(limit.max(1)));
-    params_vec.push(Box::new(offset.max(0)));
+    let safe_limit = limit.max(1);
+    let safe_offset = offset.max(0);
+    let filter_param_count = params_vec.len();
 
-    let mut stmt = conn.prepare(&sql)?;
-    let params_refs: Vec<&dyn rusqlite::types::ToSql> = params_vec.iter().map(|p| p.as_ref()).collect();
+    let data_sql = format!(
+        "SELECT {LOG_ENTRY_COLUMNS}, COUNT(*) OVER() AS total FROM logs{where_sql} ORDER BY id DESC LIMIT ? OFFSET ?"
+    );
+    params_vec.push(Box::new(safe_limit));
+    params_vec.push(Box::new(safe_offset));
+    let data_refs: Vec<&dyn rusqlite::types::ToSql> =
+        params_vec.iter().map(|p| p.as_ref()).collect();
 
     let mut total: i64 = 0;
+    let mut stmt = conn.prepare(&data_sql)?;
     let logs = stmt
-        .query_map(params_refs.as_slice(), |row| {
+        .query_map(data_refs.as_slice(), |row| {
             total = row.get(7)?;
             row_to_log_entry(row)
         })?
         .collect::<Result<Vec<_>, _>>()?;
+
+    // 仅当 offset 越界导致结果集为空时补跑一次 COUNT(*)：
+    // 常规翻页保持单次扫描，同时保证越界页仍返回真实总数而非 0。
+    if logs.is_empty() && safe_offset > 0 {
+        let count_sql = format!("SELECT COUNT(*) FROM logs{where_sql}");
+        let count_refs: Vec<&dyn rusqlite::types::ToSql> = params_vec[..filter_param_count]
+            .iter()
+            .map(|p| p.as_ref())
+            .collect();
+        total = conn.query_row(&count_sql, count_refs.as_slice(), |row| row.get(0))?;
+    }
 
     Ok((logs, total))
 }
@@ -632,5 +647,17 @@ mod tests {
         assert_eq!(warns.len(), 2, "503 和 429 应各产生 1 条 WARN，共 2 条");
         let (errors, _) = search_logs(&conn, "", Some("ERROR"), 1, 10).unwrap();
         assert_eq!(errors.len(), 1, "404 应产生 1 条 ERROR");
+    }
+
+    #[test]
+    fn test_search_logs_with_offset_out_of_bounds_preserves_total() {
+        let conn = init_memory_db().unwrap();
+        write_log(&conn, "INFO", "entry-1");
+        write_log(&conn, "INFO", "entry-2");
+        write_log(&conn, "INFO", "entry-3");
+
+        let (entries, total) = search_logs_with_offset(&conn, "", Some("INFO"), 10, 10).unwrap();
+        assert!(entries.is_empty());
+        assert_eq!(total, 3, "offset 越界时仍应返回真实匹配总数");
     }
 }

@@ -158,6 +158,10 @@ pub async fn translate_release(
     state: tauri::State<'_, AppState>,
     release_id: i64,
 ) -> Result<(), String> {
+    let translate_locks = state.local_api.translate_locks();
+    let Some(_translate_guard) = translate_locks.try_acquire(release_id) else {
+        return Err("err.translate_in_progress".to_string());
+    };
     let on_chunk: crate::deepseek::ChunkSink = {
         let app = app.clone();
         std::sync::Arc::new(move |release_id: i64, delta: &str| {

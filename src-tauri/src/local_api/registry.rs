@@ -188,7 +188,12 @@ fn schema_logs_search() -> Value {
     })
 }
 
-fn automation_conditions_schema() -> Value {
+fn automation_conditions_schema(allow_null_clear: bool) -> Value {
+    let min_importance = if allow_null_clear {
+        json!({ "type": ["string", "null"], "enum": ["大", "中", "小", null] })
+    } else {
+        json!({ "type": "string", "enum": ["大", "中", "小"] })
+    };
     json!({
         "type": "object",
         "properties": {
@@ -199,7 +204,7 @@ fn automation_conditions_schema() -> Value {
             "exclude_prerelease": { "type": "boolean" },
             "version_bumps": { "type": "array", "items": { "type": "string" } },
             "video_kinds": { "type": "array", "items": { "type": "string" } },
-            "min_importance": { "type": ["string", "null"], "enum": ["大", "中", "小", null] },
+            "min_importance": min_importance,
             "hf_pipeline_tags": { "type": "array", "items": { "type": "string" } }
         },
         "additionalProperties": false
@@ -207,20 +212,38 @@ fn automation_conditions_schema() -> Value {
 }
 
 fn automation_action_config_schema(require_instruction: bool) -> Value {
+    let skill_path = if require_instruction {
+        json!({ "type": "string", "description": "Configured whitelisted skill path (optional)" })
+    } else {
+        json!({ "type": ["string", "null"], "description": "Configured whitelisted skill path (optional; set null in update to clear)" })
+    };
+    let model = if require_instruction {
+        json!({
+            "type": "object",
+            "properties": {
+                "provider": { "type": "string" },
+                "model_id": { "type": "string" }
+            },
+            "required": ["provider", "model_id"],
+            "additionalProperties": false
+        })
+    } else {
+        json!({
+            "type": ["object", "null"],
+            "properties": {
+                "provider": { "type": "string" },
+                "model_id": { "type": "string" }
+            },
+            "required": ["provider", "model_id"],
+            "additionalProperties": false
+        })
+    };
     let mut obj = json!({
         "type": "object",
         "properties": {
-            "skill_path": { "type": ["string", "null"], "description": "Configured whitelisted skill path (optional; set null in update to clear)" },
+            "skill_path": skill_path,
             "instruction": { "type": "string", "minLength": 1, "description": "Prompt instruction for the agent" },
-            "model": {
-                "type": ["object", "null"],
-                "properties": {
-                    "provider": { "type": "string" },
-                    "model_id": { "type": "string" }
-                },
-                "required": ["provider", "model_id"],
-                "additionalProperties": false
-            },
+            "model": model,
             "session_strategy": { "type": "string", "enum": ["per_trigger"] },
             "notify_on_finish": { "type": "boolean" },
             "notify_only_on_failure": { "type": "boolean" }
@@ -283,12 +306,8 @@ fn schema_automation_create() -> Value {
             "trigger_type": { "type": "string", "enum": ["release.detected"] },
             "conditions": {
                 "type": "object",
-                "description": "At least one of source_types or source_ids must be non-empty",
-                "properties": automation_conditions_schema()["properties"],
-                "anyOf": [
-                    { "required": ["source_types"] },
-                    { "required": ["source_ids"] }
-                ],
+                "description": "Filter criteria for matching releases (specify source_types and/or source_ids to narrow scope; leaving both empty matches all sources)",
+                "properties": automation_conditions_schema(false)["properties"],
                 "additionalProperties": false
             },
             "action_type": { "type": "string", "enum": ["run_agent"] },
@@ -308,7 +327,7 @@ fn schema_automation_update() -> Value {
             "name": { "type": "string", "minLength": 1 },
             "enabled": { "type": "boolean" },
             "trigger_type": { "type": "string", "enum": ["release.detected"] },
-            "conditions": automation_conditions_schema(),
+            "conditions": automation_conditions_schema(true),
             "action_type": { "type": "string", "enum": ["run_agent"] },
             "action_config": automation_action_config_schema(false),
             "guards": automation_guards_schema()

@@ -456,45 +456,26 @@ async fn handle_sources_update(ctx: &HandlerContext, id: &str, params: Value) ->
     }
 
     let source_id = params.id;
-    let existing = match db::run_blocking(&ctx.db, move |conn| {
-        Ok(db::sources::get_source(conn, source_id)?)
-    })
-    .await
-    {
-        Ok(Some(s)) => s,
-        Ok(None) => {
-            return RpcResponse::err(
-                Some(id.into()),
-                error_codes::NOT_FOUND,
-                format!("Source #{source_id} not found"),
-                false,
-            )
-        }
-        Err(e) => return map_app_error(id, e),
-    };
-
-    let next_enabled = params.enabled.unwrap_or(existing.enabled);
-    match source_service::update_source(
+    match source_service::patch_source_flags(
         &ctx.db,
         source_id,
-        next_enabled,
-        existing.poll_interval_minutes,
+        params.enabled,
         params.muted,
-        None,
         &*ctx.emitter,
     )
     .await
     {
-        Ok(()) => {
-            let updated = db::run_blocking(&ctx.db, move |conn| {
-                Ok(db::sources::get_source(conn, source_id)?)
-            })
-            .await
-            .ok()
-            .flatten()
-            .map(to_source_summary);
-            RpcResponse::ok(id, json!({ "source": updated }), None)
-        }
+        Ok(Some(updated)) => RpcResponse::ok(
+            id,
+            json!({ "source": to_source_summary(updated) }),
+            None,
+        ),
+        Ok(None) => RpcResponse::err(
+            Some(id.into()),
+            error_codes::NOT_FOUND,
+            format!("Source #{source_id} not found"),
+            false,
+        ),
         Err(e) => map_app_error(id, e),
     }
 }
@@ -910,7 +891,7 @@ async fn handle_releases_digest(ctx: &HandlerContext, id: &str, params: Value) -
     let limit_per_source = params
         .limit_per_source
         .unwrap_or(DEFAULT_DIGEST_PER_SOURCE)
-        .clamp(1, MAX_DIGEST_PER_SOURCE) as usize;
+        .clamp(1, MAX_DIGEST_PER_SOURCE);
 
     let filter = db::releases::ReleaseQueryFilter {
         unread: params.unread,
@@ -925,7 +906,7 @@ async fn handle_releases_digest(ctx: &HandlerContext, id: &str, params: Value) -
     };
 
     match db::run_blocking(&ctx.db, move |conn| {
-        let (rows, _) = db::releases::query_releases_filtered(conn, &filter)?;
+        let rows = db::releases::query_digest_releases(conn, &filter, max_items, limit_per_source)?;
         let stats = db::releases::query_digest_window_stats(conn, &filter)?;
         let global_unread = db::releases::count_unread_releases(conn)?;
         Ok((rows, stats, global_unread))
@@ -958,10 +939,8 @@ async fn handle_releases_digest(ctx: &HandlerContext, id: &str, params: Value) -
                         releases: Vec::new(),
                     }
                 });
-                if group.releases.len() < limit_per_source {
-                    group.releases.push(summary);
-                    returned_count += 1;
-                }
+                group.releases.push(summary);
+                returned_count += 1;
             }
 
             let sources: Vec<DigestSourceGroup> = source_order

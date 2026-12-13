@@ -90,6 +90,34 @@ pub fn detect_bundled_cli(exe_path: Option<&Path>, platform: &str) -> Option<Pat
         .map(|_| candidate)
 }
 
+fn read_chunk_full(reader: &mut impl Read, buf: &mut [u8]) -> io::Result<usize> {
+    let mut filled = 0;
+    while filled < buf.len() {
+        match reader.read(&mut buf[filled..]) {
+            Ok(0) => break,
+            Ok(n) => filled += n,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(filled)
+}
+
+fn readers_differ(a: &mut impl Read, b: &mut impl Read) -> io::Result<bool> {
+    let mut buf_a = [0u8; 64 * 1024];
+    let mut buf_b = [0u8; 64 * 1024];
+    loop {
+        let na = read_chunk_full(a, &mut buf_a)?;
+        let nb = read_chunk_full(b, &mut buf_b)?;
+        if na != nb || buf_a[..na] != buf_b[..nb] {
+            return Ok(true);
+        }
+        if na == 0 {
+            return Ok(false);
+        }
+    }
+}
+
 fn files_differ(a: &Path, b: &Path) -> bool {
     if let (Ok(ca), Ok(cb)) = (fs::canonicalize(a), fs::canonicalize(b)) {
         if ca == cb {
@@ -105,22 +133,7 @@ fn files_differ(a: &Path, b: &Path) -> bool {
     let (Ok(mut fa), Ok(mut fb)) = (fs::File::open(a), fs::File::open(b)) else {
         return false;
     };
-    let mut buf_a = [0u8; 64 * 1024];
-    let mut buf_b = [0u8; 64 * 1024];
-    loop {
-        let Ok(na) = fa.read(&mut buf_a) else {
-            return false;
-        };
-        let Ok(nb) = fb.read(&mut buf_b) else {
-            return false;
-        };
-        if na != nb || buf_a[..na] != buf_b[..nb] {
-            return true;
-        }
-        if na == 0 {
-            return false;
-        }
-    }
+    readers_differ(&mut fa, &mut fb).unwrap_or(false)
 }
 
 pub fn resolve_cli_info_from(
@@ -311,6 +324,23 @@ fn atomic_copy_executable(src: &Path, dst: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
+#[cfg(unix)]
+fn atomic_symlink_executable(src: &Path, dst: &Path) -> io::Result<()> {
+    let seq = COPY_SEQ.fetch_add(1, Ordering::Relaxed);
+    let base_name = dst
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("relwatch-cli");
+    let tmp_link = dst.with_file_name(format!(".{base_name}.link.{}.{seq}", std::process::id()));
+    let _ = fs::remove_file(&tmp_link);
+    std::os::unix::fs::symlink(src, &tmp_link)?;
+    if let Err(e) = fs::rename(&tmp_link, dst) {
+        let _ = fs::remove_file(&tmp_link);
+        return Err(e);
+    }
+    Ok(())
+}
+
 /// 将内置 `relwatch-cli` 安装（AppImage 走原子复制）或链接到目标路径（如 `~/.local/bin/relwatch-cli`）。
 pub fn install_cli_to(
     bundled: &Path,
@@ -338,10 +368,7 @@ pub fn install_cli_to(
     } else {
         #[cfg(unix)]
         {
-            if target.symlink_metadata().is_ok() {
-                let _ = fs::remove_file(target);
-            }
-            match std::os::unix::fs::symlink(bundled, target) {
+            match atomic_symlink_executable(bundled, target) {
                 Ok(()) => "symlinked",
                 Err(_) => {
                     atomic_copy_executable(bundled, target).map_err(|e| {
@@ -510,6 +537,51 @@ mod tests {
         assert!(install_cli_to(&linux_cli, &dir_target, true, None).is_err());
 
         let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn readers_differ_handles_mismatched_short_reads() {
+        struct ShortReader<'a> {
+            data: &'a [u8],
+            pos: usize,
+            max_chunk: usize,
+        }
+        impl Read for ShortReader<'_> {
+            fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+                let rem = self.data.len().saturating_sub(self.pos);
+                let n = rem.min(buf.len()).min(self.max_chunk);
+                buf[..n].copy_from_slice(&self.data[self.pos..self.pos + n]);
+                self.pos += n;
+                Ok(n)
+            }
+        }
+
+        let payload: Vec<u8> = (0..100_000u32).map(|i| (i % 251) as u8).collect();
+        let mut r_a = ShortReader {
+            data: &payload,
+            pos: 0,
+            max_chunk: 4096,
+        };
+        let mut r_b = ShortReader {
+            data: &payload,
+            pos: 0,
+            max_chunk: 13_337,
+        };
+        assert!(!readers_differ(&mut r_a, &mut r_b).unwrap());
+
+        let mut modified = payload.clone();
+        modified[80_000] ^= 0xFF;
+        let mut r_a2 = ShortReader {
+            data: &payload,
+            pos: 0,
+            max_chunk: 4096,
+        };
+        let mut r_b2 = ShortReader {
+            data: &modified,
+            pos: 0,
+            max_chunk: 13_337,
+        };
+        assert!(readers_differ(&mut r_a2, &mut r_b2).unwrap());
     }
 
     #[test]

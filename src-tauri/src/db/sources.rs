@@ -187,26 +187,50 @@ pub fn get_source(conn: &Connection, id: i64) -> DbResult<Option<Source>> {
     }
 }
 
+fn update_source_enabled_inner(
+    conn: &Connection,
+    id: i64,
+    enabled: bool,
+    poll_interval_minutes: Option<i64>,
+) -> DbResult<()> {
+    let now = chrono::Utc::now().to_rfc3339();
+    match (enabled, poll_interval_minutes) {
+        // 重新启用时重置连续失败计数，避免单次失败立刻再次触发断路器
+        (true, Some(interval)) => {
+            conn.execute(
+                "UPDATE sources SET enabled = 1, poll_interval_minutes = ?1, consecutive_failures = 0, updated_at = ?2 WHERE id = ?3",
+                params![interval, now, id],
+            )?;
+        }
+        (false, Some(interval)) => {
+            conn.execute(
+                "UPDATE sources SET enabled = 0, poll_interval_minutes = ?1, updated_at = ?2 WHERE id = ?3",
+                params![interval, now, id],
+            )?;
+        }
+        (true, None) => {
+            conn.execute(
+                "UPDATE sources SET enabled = 1, consecutive_failures = 0, updated_at = ?1 WHERE id = ?2",
+                params![now, id],
+            )?;
+        }
+        (false, None) => {
+            conn.execute(
+                "UPDATE sources SET enabled = 0, updated_at = ?1 WHERE id = ?2",
+                params![now, id],
+            )?;
+        }
+    }
+    Ok(())
+}
+
 pub fn update_source(
     conn: &Connection,
     id: i64,
     enabled: bool,
     poll_interval_minutes: i64,
 ) -> DbResult<()> {
-    let now = chrono::Utc::now().to_rfc3339();
-    if enabled {
-        // 重新启用时重置连续失败计数，避免单次失败立刻再次触发断路器
-        conn.execute(
-            "UPDATE sources SET enabled = 1, poll_interval_minutes = ?1, consecutive_failures = 0, updated_at = ?2 WHERE id = ?3",
-            params![poll_interval_minutes, now, id],
-        )?;
-    } else {
-        conn.execute(
-            "UPDATE sources SET enabled = 0, poll_interval_minutes = ?1, updated_at = ?2 WHERE id = ?3",
-            params![poll_interval_minutes, now, id],
-        )?;
-    }
-    Ok(())
+    update_source_enabled_inner(conn, id, enabled, Some(poll_interval_minutes))
 }
 
 pub fn update_source_config(conn: &Connection, id: i64, config: &str) -> DbResult<()> {
@@ -215,6 +239,10 @@ pub fn update_source_config(conn: &Connection, id: i64, config: &str) -> DbResul
         params![config, chrono::Utc::now().to_rfc3339(), id],
     )?;
     Ok(())
+}
+
+pub fn set_source_enabled(conn: &Connection, id: i64, enabled: bool) -> DbResult<()> {
+    update_source_enabled_inner(conn, id, enabled, None)
 }
 
 pub fn set_source_muted(conn: &Connection, id: i64, muted: bool) -> DbResult<()> {

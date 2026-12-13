@@ -74,10 +74,20 @@ impl Drop for BatchGuard<'_> {
     }
 }
 
+#[cfg(test)]
 pub(super) fn schedule_translations_background(
     db_pool: &r2d2::Pool<crate::db::SqliteConnectionManager>,
     deepseek_semaphore: &std::sync::Arc<tokio::sync::Semaphore>,
     emitter: &std::sync::Arc<dyn crate::types::Emitter>,
+) {
+    schedule_translations_background_with_locks(db_pool, deepseek_semaphore, emitter, None);
+}
+
+pub(super) fn schedule_translations_background_with_locks(
+    db_pool: &r2d2::Pool<crate::db::SqliteConnectionManager>,
+    deepseek_semaphore: &std::sync::Arc<tokio::sync::Semaphore>,
+    emitter: &std::sync::Arc<dyn crate::types::Emitter>,
+    translate_locks: Option<std::sync::Arc<crate::local_api::guard::ReleaseTranslateLocks>>,
 ) {
     if !translation_enabled(db_pool) {
         return;
@@ -94,7 +104,7 @@ pub(super) fn schedule_translations_background(
     let emitter = emitter.clone();
     tauri::async_runtime::spawn(async move {
         let _guard = BatchGuard::new(&super::RUNTIME.translation_batch_running, "翻译");
-        run_single_translation_batch(&pool, &sem, &emitter).await;
+        run_single_translation_batch_with_locks(&pool, &sem, &emitter, translate_locks).await;
     });
 }
 
@@ -144,10 +154,20 @@ pub(super) fn translation_enabled(
 /// 单批执行：读一次 DB 待办 → 翻译一轮 → 成功落库的逐条 emit 刷新。
 /// 只跑一轮：失败条目留给下一轮轮询 retry（DB 队列自带 retry<5 封顶），
 /// 避免批内对持续失败的条目死循环。
+#[cfg(test)]
 pub(super) async fn run_single_translation_batch(
     db_pool: &r2d2::Pool<crate::db::SqliteConnectionManager>,
     deepseek_semaphore: &std::sync::Arc<tokio::sync::Semaphore>,
     emitter: &std::sync::Arc<dyn crate::types::Emitter>,
+) {
+    run_single_translation_batch_with_locks(db_pool, deepseek_semaphore, emitter, None).await;
+}
+
+pub(super) async fn run_single_translation_batch_with_locks(
+    db_pool: &r2d2::Pool<crate::db::SqliteConnectionManager>,
+    deepseek_semaphore: &std::sync::Arc<tokio::sync::Semaphore>,
+    emitter: &std::sync::Arc<dyn crate::types::Emitter>,
+    translate_locks: Option<std::sync::Arc<crate::local_api::guard::ReleaseTranslateLocks>>,
 ) {
     // 读待办放 spawn_blocking：避免在 tokio worker 同步 rusqlite 阻塞线程池
     let excluded = ai_excluded_types();
@@ -166,7 +186,14 @@ pub(super) async fn run_single_translation_batch(
     }
     log::info!("后台翻译批: {} 条待翻译（含历史失败重试）", saved.len());
 
-    deepseek::generate_translations_for_new(db_pool, deepseek_semaphore, &saved, false).await;
+    deepseek::generate_translations_for_new_with_locks(
+        db_pool,
+        deepseek_semaphore,
+        &saved,
+        false,
+        translate_locks,
+    )
+    .await;
 
     // 落库结果回查：DB 已带译文 = 成功，逐条 emit 刷新前端（50ms 合帧重拉）
     let pool = db_pool.clone();

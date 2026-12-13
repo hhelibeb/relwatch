@@ -452,14 +452,28 @@ pub fn has_newer_release(conn: &Connection, source_id: i64, published_at: &str) 
     Ok(count > 0)
 }
 
-fn release_select_from(body_expr: &str, tr_expr: &str) -> String {
+const RELEASE_INFO_OUTER_COLUMNS: &str = "id, source_id, source_type, owner, repo,
+                tag_name, release_name, html_url, published_at,
+                prerelease, body, detected_at,
+                notification_status, snooze_until,
+                ai_summary, ai_importance, body_translated, extra_metadata,
+                source_description, flag, version_bump";
+
+fn release_select_columns(body_expr: &str, tr_expr: &str) -> String {
     format!(
-        "SELECT r.id, r.source_id, s.source_type, s.owner, s.repo,
+        "r.id, r.source_id, s.source_type, s.owner, s.repo,
                 r.tag_name, r.release_name, r.html_url, r.published_at,
                 r.prerelease, {body_expr} AS body, r.detected_at,
-                COALESCE(ns.status, 'pending'), ns.snooze_until,
+                COALESCE(ns.status, 'pending') AS notification_status, ns.snooze_until,
                 r.ai_summary, r.ai_importance, {tr_expr} AS body_translated, r.extra_metadata,
-                s.description, r.flag, r.version_bump
+                s.description AS source_description, r.flag, r.version_bump"
+    )
+}
+
+fn release_select_from(body_expr: &str, tr_expr: &str) -> String {
+    let cols = release_select_columns(body_expr, tr_expr);
+    format!(
+        "SELECT {cols}
          FROM releases r
          JOIN sources s ON r.source_id = s.id
          LEFT JOIN notification_state ns ON r.id = ns.release_id"
@@ -946,6 +960,48 @@ pub fn query_digest_window_stats(
         by_importance,
         source_counts,
     })
+}
+
+/// 面向 `releases.digest` 的每源限流采样查询：
+/// 先按 `source_id` 分组取各源最新 `limit_per_source` 条，再在全局按时间倒序取前 `max_items` 条，
+/// 防止单个高频源占满全局窗口而饿死其他监控源。
+pub fn query_digest_releases(
+    conn: &Connection,
+    filter: &ReleaseQueryFilter,
+    max_items: u32,
+    limit_per_source: u32,
+) -> DbResult<Vec<ReleaseInfo>> {
+    let (where_sql, mut params_vec) = build_release_filter_where(filter);
+    let per_source = i64::from(limit_per_source.max(1));
+    let total_limit = i64::from(max_items.clamp(1, 200));
+
+    let inner_cols = release_select_columns("NULL", "NULL");
+    let sql = format!(
+        "WITH ranked AS (
+             SELECT {inner_cols},
+                    ROW_NUMBER() OVER (
+                        PARTITION BY r.source_id
+                        ORDER BY julianday(r.published_at) DESC, r.id DESC
+                    ) AS rn
+             FROM releases r
+             JOIN sources s ON r.source_id = s.id
+             LEFT JOIN notification_state ns ON r.id = ns.release_id{where_sql}
+         )
+         SELECT {RELEASE_INFO_OUTER_COLUMNS}
+         FROM ranked
+         WHERE rn <= ?
+         ORDER BY julianday(published_at) DESC, id DESC
+         LIMIT ?"
+    );
+    params_vec.push(Box::new(per_source));
+    params_vec.push(Box::new(total_limit));
+    let param_refs: Vec<&dyn rusqlite::ToSql> = params_vec.iter().map(|b| b.as_ref()).collect();
+
+    let mut stmt = conn.prepare(&sql)?;
+    let rows = stmt
+        .query_map(param_refs.as_slice(), row_to_release_info)?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(rows)
 }
 
 /// 面向外部 Agent 的 SQL 过滤与分页查询：默认不拉取大字段 `body` / `body_translated`，
@@ -1973,5 +2029,43 @@ mod tests {
         assert_eq!(get_release(&conn, r_future_snooze).unwrap().unwrap().notification_status, "snoozed");
         assert_eq!(get_release(&conn, r_ignored).unwrap().unwrap().notification_status, "ignored");
         assert_eq!(get_release(&conn, r_other_source).unwrap().unwrap().notification_status, "pending");
+    }
+
+    #[test]
+    fn test_query_digest_releases_prevents_high_frequency_source_starvation() {
+        let conn = init_memory_db().unwrap();
+        let noisy = sources::add_source(&conn, "github", "org", "noisy", "").unwrap();
+        let quiet = sources::add_source(&conn, "github", "org", "quiet", "").unwrap();
+
+        // 较早的低频源 release
+        insert_release(&conn, quiet, "v1.0", "Quiet 1", "u-q1", "2026-12-10T01:00:00Z", false, None).unwrap();
+        insert_release(&conn, quiet, "v2.0", "Quiet 2", "u-q2", "2026-12-10T02:00:00Z", false, None).unwrap();
+
+        // 高频源在之后连发 15 条 release（超过 max_items=10）
+        for i in 1..=15 {
+            let ts = format!("2026-12-10T03:{:02}:00Z", i);
+            insert_release(
+                &conn,
+                noisy,
+                &format!("v0.{i}"),
+                &format!("Noisy {i}"),
+                &format!("u-n{i}"),
+                &ts,
+                false,
+                None,
+            )
+            .unwrap();
+        }
+
+        let filter = ReleaseQueryFilter {
+            since: Some("2026-12-10T00:00:00Z".into()),
+            ..Default::default()
+        };
+        let rows = query_digest_releases(&conn, &filter, 10, 3).unwrap();
+        let noisy_count = rows.iter().filter(|r| r.source_id == noisy).count();
+        let quiet_count = rows.iter().filter(|r| r.source_id == quiet).count();
+        assert_eq!(noisy_count, 3, "高频源应被每源上限截断为 3 条");
+        assert_eq!(quiet_count, 2, "低频源不得被高频源饿死");
+        assert_eq!(rows.len(), 5);
     }
 }

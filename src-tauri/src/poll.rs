@@ -12,7 +12,7 @@ use crate::db::settings::{KEY_LOG_RETENTION, KEY_NEXT_POLL_AT, KEY_POLL_INTERVAL
 use crate::deepseek;
 use crate::types::{AppState, PollResult};
 use ai_jobs::{
-    filter_ai_eligible, schedule_summaries_background, schedule_translations_background,
+    filter_ai_eligible, schedule_summaries_background, schedule_translations_background_with_locks,
 };
 use check::poll_all_sources_async;
 use notify_flow::collect_pending_and_notify;
@@ -113,6 +113,7 @@ async fn do_poll_core(
     db_pool: &r2d2::Pool<crate::db::SqliteConnectionManager>,
     deepseek_semaphore: &std::sync::Arc<tokio::sync::Semaphore>,
     emitter: &std::sync::Arc<dyn crate::types::Emitter>,
+    translate_locks: Option<std::sync::Arc<crate::local_api::guard::ReleaseTranslateLocks>>,
     sources: &[db::sources::Source],
     settings: &PollSettings,
     is_manual: bool,
@@ -150,7 +151,12 @@ async fn do_poll_core(
     // （= 本轮新入库 + 历史失败重试，两者此时均已入库），交给后台任务翻译，
     // 本轮回立即结束，不被翻译的最长 ~300s 超时拖累。
     // 译文成功落库后经 emitter 逐条 emit release-state-changed 刷新前端。
-    schedule_translations_background(db_pool, deepseek_semaphore, emitter);
+    schedule_translations_background_with_locks(
+        db_pool,
+        deepseek_semaphore,
+        emitter,
+        translate_locks,
+    );
 
     // 摘要后台补全批（fire-and-forget）：补历史失败/未完成的摘要（原 retry 段
     // 的语义），不阻塞本轮；只处理已入库旧 release，不产生新通知。
@@ -172,15 +178,26 @@ async fn do_trigger_poll_async(app: tauri::AppHandle) -> Result<PollResult, Stri
         settings = load_poll_settings(&conn)?;
     }
 
-    let (db_pool, deepseek_semaphore) = {
+    let (db_pool, deepseek_semaphore, translate_locks) = {
         let state = app.state::<AppState>();
-        (state.db.clone(), state.deepseek_semaphore.clone())
+        (
+            state.db.clone(),
+            state.deepseek_semaphore.clone(),
+            state.local_api.translate_locks(),
+        )
     };
     let emitter: std::sync::Arc<dyn crate::types::Emitter> =
         std::sync::Arc::new(app.clone());
     let (_, new_releases) = do_poll_core(
-        &db_pool, &deepseek_semaphore, &emitter, &sources, &settings, true,
-    ).await;
+        &db_pool,
+        &deepseek_semaphore,
+        &emitter,
+        Some(translate_locks),
+        &sources,
+        &settings,
+        true,
+    )
+    .await;
 
     // 手动触发特有逻辑：更新 next_poll_at
     {
@@ -298,11 +315,19 @@ async fn do_poll_async(app: tauri::AppHandle) {
         let state = app.state::<AppState>();
         let db_pool = state.db.clone();
         let semaphore = state.deepseek_semaphore.clone();
+        let translate_locks = state.local_api.translate_locks();
         let emitter: std::sync::Arc<dyn crate::types::Emitter> =
             std::sync::Arc::new(app.clone());
         do_poll_core(
-            &db_pool, &semaphore, &emitter, &enabled, &settings, false,
-        ).await;
+            &db_pool,
+            &semaphore,
+            &emitter,
+            Some(translate_locks),
+            &enabled,
+            &settings,
+            false,
+        )
+        .await;
     }
 
     let _ = crate::events::PollCompleted.emit(&app);
