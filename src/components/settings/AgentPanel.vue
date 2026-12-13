@@ -20,6 +20,8 @@ export interface AgentDraftForm {
   timeout: number
   maxConcurrency: number
   skills: string[]
+  localApiRead: boolean
+  localApiWrite: boolean
 }
 
 const draft = defineModel<AgentDraftForm>('draft', { required: true })
@@ -47,6 +49,12 @@ function addAgentSkill() {
 
 function removeAgentSkill(index: number) {
   draft.value.skills.splice(index, 1)
+}
+
+function onLocalApiReadChange() {
+  if (!draft.value.localApiRead) {
+    draft.value.localApiWrite = false
+  }
 }
 </script>
 
@@ -148,6 +156,31 @@ function removeAgentSkill(index: number) {
         />
         <span class="setting-note">{{ t('agent.max_concurrency_hint') }}</span>
       </label>
+
+      <hr class="setting-divider" />
+      <div class="setting-sub-title">{{ t('settings.section_agent_local_api') }}</div>
+      <label class="setting-row setting-row-checkbox" data-setting-key="agent.local_api_read">
+        <input
+          type="checkbox"
+          v-model="draft.localApiRead"
+          @change="onLocalApiReadChange"
+        />
+        <span class="setting-label" :data-dirty="isDirty('localApiRead')">{{ t('agent.local_api_read') }}</span>
+      </label>
+      <p class="setting-section-desc">{{ t('agent.local_api_read_hint') }}</p>
+      <label
+        class="setting-row setting-row-checkbox"
+        :class="{ 'setting-row-disabled': !draft.localApiRead }"
+        data-setting-key="agent.local_api_write"
+      >
+        <input
+          type="checkbox"
+          v-model="draft.localApiWrite"
+          :disabled="!draft.localApiRead"
+        />
+        <span class="setting-label" :data-dirty="isDirty('localApiWrite')">{{ t('agent.local_api_write') }}</span>
+      </label>
+      <p class="setting-section-desc">{{ t('agent.local_api_write_hint') }}</p>
     </template>
   </div>
 </template>
@@ -220,5 +253,9 @@ function removeAgentSkill(index: number) {
 
 .agent-skill-add .setting-input {
   flex: 1;
+}
+
+.setting-row-disabled {
+  opacity: 0.55;
 }
 </style>

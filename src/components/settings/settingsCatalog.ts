@@ -433,6 +433,24 @@ export const SETTINGS_CATALOG: readonly SettingCatalogEntry[] = [
     keywords: ['agent', 'concurrency', 'parallel', 'session', '并发'],
     gate: AGENT_ENABLED_GATE,
   },
+  {
+    key: 'agent.local_api_read',
+    tab: 'agent',
+    sectionKey: 'settings.section_agent_local_api',
+    labelKey: 'agent.local_api_read',
+    descKey: 'agent.local_api_read_hint',
+    keywords: ['agent', 'pi', 'local', 'api', 'cli', 'query', '反查', '只读', '控制面'],
+    gate: AGENT_ENABLED_GATE,
+  },
+  {
+    key: 'agent.local_api_write',
+    tab: 'agent',
+    sectionKey: 'settings.section_agent_local_api',
+    labelKey: 'agent.local_api_write',
+    descKey: 'agent.local_api_write_hint',
+    keywords: ['agent', 'pi', 'local', 'api', 'write', 'mark', 'flag', 'translate', '写权限', '翻译', '旗标'],
+    gate: AGENT_ENABLED_GATE,
+  },
 
   // ── 自动化 ──
   {

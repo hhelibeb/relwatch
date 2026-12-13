@@ -145,6 +145,8 @@ function defaultAgentDraft(): AgentDraftForm {
     timeout: 300,
     maxConcurrency: 3,
     skills: [],
+    localApiRead: false,
+    localApiWrite: false,
   }
 }
 
@@ -162,6 +164,7 @@ function normalizedAgentMaxConcurrency(v = agentDraft.value.maxConcurrency): num
 }
 
 function normalizedAgentRecord(d: AgentDraftForm) {
+  const localApiRead = Boolean(d.localApiRead)
   return {
     enabled: d.enabled,
     agentType: d.agentType.trim() || 'pi',
@@ -172,6 +175,8 @@ function normalizedAgentRecord(d: AgentDraftForm) {
     timeout: normalizedAgentTimeout(d.timeout),
     maxConcurrency: normalizedAgentMaxConcurrency(d.maxConcurrency),
     skills: d.skills,
+    localApiRead,
+    localApiWrite: localApiRead && Boolean(d.localApiWrite),
   }
 }
 
@@ -195,10 +200,13 @@ const agentDirtyFields = computed(() => {
   if (cur.timeout !== base.timeout) dirty.add('timeout')
   if (cur.maxConcurrency !== base.maxConcurrency) dirty.add('maxConcurrency')
   if (JSON.stringify(cur.skills) !== JSON.stringify(base.skills)) dirty.add('skills')
+  if (cur.localApiRead !== base.localApiRead) dirty.add('localApiRead')
+  if (cur.localApiWrite !== base.localApiWrite) dirty.add('localApiWrite')
   return dirty
 })
 
 function applyAgentConfig(cfg: AgentConfig) {
+  const localApiRead = Boolean(cfg.local_api_read)
   const next: AgentDraftForm = {
     enabled: cfg.enabled,
     agentType: cfg.agent_type,
@@ -209,6 +217,8 @@ function applyAgentConfig(cfg: AgentConfig) {
     timeout: cfg.timeout_seconds,
     maxConcurrency: cfg.max_concurrency,
     skills: [...cfg.skills],
+    localApiRead,
+    localApiWrite: localApiRead && Boolean(cfg.local_api_write),
   }
   agentDraft.value = next
   agentSavedBase.value = { ...next, skills: [...next.skills] }
@@ -527,6 +537,8 @@ async function handleSave() {
         timeout_seconds: normalizedAgentTimeout(),
         max_concurrency: normalizedAgentMaxConcurrency(),
         skills: [...d.skills],
+        local_api_read: Boolean(d.localApiRead),
+        local_api_write: Boolean(d.localApiRead && d.localApiWrite),
       })
       await catalog.loadAgentConfig()
       await loadAgentConfig()

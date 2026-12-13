@@ -237,6 +237,10 @@ export type AgentConfig = {
 	max_concurrency: number,
 	/**  全局 skill 备选列表（`@` 菜单数据源；运行前校验存在性）。 */
 	skills: string[],
+	/**  是否允许内置 Agent（pi）通过本地控制面只读反查 RelWatch 数据（默认关闭）。 */
+	local_api_read?: boolean,
+	/**  是否允许内置 Agent（pi）执行安全级写操作（翻译/标已读/旗标，须开启 `local_api_read`）。 */
+	local_api_write?: boolean,
 };
 
 /**  一次工作区提交引用的实体（拖拽 / `[[]]` 引用统一入口）。 */
