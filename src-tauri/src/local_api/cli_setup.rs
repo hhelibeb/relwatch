@@ -212,6 +212,38 @@ pub fn resolve_cli_info_from(
     }
 }
 
+/// 轻量级解析当前应使用的伴生 `relwatch-cli` 路径（仅做 `fs::metadata` 存在性检查，
+/// 不执行 `files_differ` 整文件字节比对），适合在频繁 spawn 子进程的热路径调用。
+pub fn resolve_preferred_cli_path() -> Option<PathBuf> {
+    let platform = current_platform();
+    let is_appimage = std::env::var_os("APPIMAGE").is_some();
+    let exe_path = std::env::current_exe().ok();
+    let home_dir = dirs::home_dir();
+    resolve_preferred_cli_path_from(platform, is_appimage, exe_path.as_deref(), home_dir.as_deref())
+}
+
+pub(crate) fn resolve_preferred_cli_path_from(
+    platform: &str,
+    is_appimage: bool,
+    exe_path: Option<&Path>,
+    home_dir: Option<&Path>,
+) -> Option<PathBuf> {
+    let bundled = detect_bundled_cli(exe_path, platform);
+    if platform == "windows" {
+        return bundled;
+    }
+    let installed = unix_default_install_path(home_dir).and_then(|target| {
+        fs::metadata(&target)
+            .ok()
+            .filter(|m| m.is_file())
+            .map(|_| target)
+    });
+    if installed.is_some() {
+        return installed;
+    }
+    bundled.filter(|p| !is_transient_appimage_path(p, is_appimage))
+}
+
 pub fn get_cli_info() -> LocalApiCliInfo {
     let exe = std::env::current_exe().ok();
     let home = dirs::home_dir();

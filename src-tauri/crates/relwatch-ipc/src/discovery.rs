@@ -6,6 +6,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use serde::{Deserialize, Serialize};
 
 pub const DEFAULT_DISCOVERY_FILENAME: &str = "ipc.json";
+pub const DEFAULT_INTERNAL_DISCOVERY_FILENAME: &str = "ipc-internal.json";
+pub const ENV_IPC_DISCOVERY: &str = "RELWATCH_IPC_DISCOVERY";
 static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -28,6 +30,10 @@ pub struct DiscoveryInfo {
 
 pub fn default_discovery_path() -> Option<PathBuf> {
     dirs::data_dir().map(|dir| dir.join("RelWatch").join(DEFAULT_DISCOVERY_FILENAME))
+}
+
+pub fn default_internal_discovery_path() -> Option<PathBuf> {
+    dirs::data_dir().map(|dir| dir.join("RelWatch").join(DEFAULT_INTERNAL_DISCOVERY_FILENAME))
 }
 
 /// 原子写入发现文件：同目录写临时文件（Unix 下设 0600 权限）后 rename 覆盖目标路径，

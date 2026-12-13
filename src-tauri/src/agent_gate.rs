@@ -13,7 +13,7 @@
 //! 3 个跑完后可用位又回到 3 —— 闸门比设置值宽，且后续操作不会纠正它，只能重启应用；
 //! 同时设置页/队列状态读的是 DB 里的 1，UI 显示与真实并发长期不一致。
 
-use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use tokio::sync::{AcquireError, OwnedSemaphorePermit, Semaphore, SemaphorePermit};
@@ -153,6 +153,87 @@ impl ConcurrencyGate {
     }
 }
 
+/// 进程内内置 Agent 与自动化执行态追踪器。
+///
+/// 作为服务端递归防环的第二道防线：即使自动化任务中的内置 `pi` 绕过环境变量直连外部
+/// `ipc.json` 并触发 `poll.run`，只要当前仍有活跃自动化任务，服务端仍可识别并阻断
+/// 二次自动化派发（工作区交互式聊天不计入此抑制，避免误杀外部正常轮询）。
+#[derive(Debug, Default)]
+pub struct AgentRuntimeTracker {
+    active_agent_runs: AtomicUsize,
+    active_automation_runs: AtomicUsize,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RuntimeActivityKind {
+    Agent,
+    Automation,
+}
+
+pub struct RuntimeActivityGuard {
+    tracker: Arc<AgentRuntimeTracker>,
+    kind: RuntimeActivityKind,
+}
+
+impl Drop for RuntimeActivityGuard {
+    fn drop(&mut self) {
+        match self.kind {
+            RuntimeActivityKind::Agent => {
+                self.tracker
+                    .active_agent_runs
+                    .fetch_sub(1, Ordering::AcqRel);
+            }
+            RuntimeActivityKind::Automation => {
+                self.tracker
+                    .active_automation_runs
+                    .fetch_sub(1, Ordering::AcqRel);
+            }
+        }
+    }
+}
+
+impl AgentRuntimeTracker {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn enter_agent_run(self: &Arc<Self>) -> RuntimeActivityGuard {
+        self.active_agent_runs.fetch_add(1, Ordering::AcqRel);
+        RuntimeActivityGuard {
+            tracker: Arc::clone(self),
+            kind: RuntimeActivityKind::Agent,
+        }
+    }
+
+    pub fn enter_automation_run(self: &Arc<Self>) -> RuntimeActivityGuard {
+        self.active_automation_runs.fetch_add(1, Ordering::AcqRel);
+        RuntimeActivityGuard {
+            tracker: Arc::clone(self),
+            kind: RuntimeActivityKind::Automation,
+        }
+    }
+
+    pub fn active_agent_runs(&self) -> usize {
+        self.active_agent_runs.load(Ordering::Acquire)
+    }
+
+    pub fn active_automation_runs(&self) -> usize {
+        self.active_automation_runs.load(Ordering::Acquire)
+    }
+
+    pub fn has_active_agent_run(&self) -> bool {
+        self.active_agent_runs() > 0
+    }
+
+    pub fn has_active_automation_run(&self) -> bool {
+        self.active_automation_runs() > 0
+    }
+
+    pub fn has_any_active_run(&self) -> bool {
+        self.has_active_agent_run() || self.has_active_automation_run()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -245,5 +326,31 @@ mod tests {
             left -= 1;
         }
         assert_eq!(gate.available(), 2, "反复升降后可用位应精确等于最终上限");
+    }
+
+    #[test]
+    fn runtime_tracker_raii_guards_track_active_runs() {
+        let tracker = Arc::new(AgentRuntimeTracker::new());
+        assert!(!tracker.has_any_active_run());
+
+        let g1 = tracker.enter_agent_run();
+        assert!(tracker.has_active_agent_run());
+        assert!(!tracker.has_active_automation_run());
+        assert!(tracker.has_any_active_run());
+        assert_eq!(tracker.active_agent_runs(), 1);
+
+        let g2 = tracker.enter_automation_run();
+        assert!(tracker.has_active_automation_run());
+        assert_eq!(tracker.active_automation_runs(), 1);
+
+        drop(g1);
+        assert!(!tracker.has_active_agent_run());
+        assert!(tracker.has_active_automation_run());
+        assert!(tracker.has_any_active_run());
+
+        drop(g2);
+        assert!(!tracker.has_any_active_run());
+        assert_eq!(tracker.active_agent_runs(), 0);
+        assert_eq!(tracker.active_automation_runs(), 0);
     }
 }

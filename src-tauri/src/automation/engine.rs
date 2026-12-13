@@ -8,7 +8,7 @@ use tauri::Manager;
 use tauri_specta::Event;
 
 use crate::agent::{self, AgentDispatchCtx};
-use crate::agent_gate::ConcurrencyGate;
+use crate::agent_gate::{AgentRuntimeTracker, ConcurrencyGate};
 use crate::agent_rpc::RpcManager;
 use crate::db;
 use crate::db::agent::{self as db_agent, AgentEntityRef};
@@ -36,6 +36,7 @@ pub struct AutomationRuntimeCtx {
     pub automation_gate: Arc<ConcurrencyGate>,
     pub agent_rpc: Arc<RpcManager>,
     pub agent_cancelled: Arc<Mutex<HashSet<i64>>>,
+    pub agent_runtime: Arc<AgentRuntimeTracker>,
     pub app: Option<tauri::AppHandle>,
 }
 
@@ -48,6 +49,7 @@ impl AutomationRuntimeCtx {
             automation_gate: state.automation_gate.clone(),
             agent_rpc: state.agent_rpc.clone(),
             agent_cancelled: state.agent_cancelled.clone(),
+            agent_runtime: state.agent_runtime.clone(),
             app: Some(app.clone()),
         }
     }
@@ -60,6 +62,7 @@ impl AutomationRuntimeCtx {
             app: self.app.clone(),
             rpc: self.agent_rpc.clone(),
             cancelled: self.agent_cancelled.clone(),
+            runtime: self.agent_runtime.clone(),
         }
     }
 
@@ -158,13 +161,23 @@ fn new_automation_session_key() -> String {
 
 pub async fn handle_event(ctx: AutomationRuntimeCtx, event: DomainEvent) {
     match event {
-        DomainEvent::ReleaseDetected { poll_kind, items } => {
+        DomainEvent::ReleaseDetected {
+            poll_kind,
+            items,
+            suppress_automation,
+        } => {
             if items.is_empty() {
                 return;
             }
-            handle_release_detected(ctx, poll_kind.as_str(), items, false).await;
+            // 以 poll 发起时刻快照并随 DomainEvent 传播的 suppress_automation 为唯一判据，
+            // 避免在异步事件到达时刻二次读取全局运行态导致双向 TOCTOU 误杀/漏判。
+            handle_release_detected(ctx, poll_kind.as_str(), items, false, suppress_automation)
+                .await;
         }
-        DomainEvent::ReleaseAiAnalyzed { release_ids } => {
+        DomainEvent::ReleaseAiAnalyzed {
+            release_ids,
+            suppress_automation,
+        } => {
             if release_ids.is_empty() {
                 return;
             }
@@ -177,7 +190,7 @@ pub async fn handle_event(ctx: AutomationRuntimeCtx, event: DomainEvent) {
                     is_latest_in_batch: true,
                 })
                 .collect();
-            handle_release_detected(ctx, "ai_analyzed", items, true).await;
+            handle_release_detected(ctx, "ai_analyzed", items, true, suppress_automation).await;
         }
     }
 }
@@ -187,6 +200,7 @@ async fn handle_release_detected(
     trigger_source: &str,
     items: Vec<DetectedReleaseItem>,
     importance_rules_only: bool,
+    recursion_blocked: bool,
 ) {
     let trigger_source_owned = trigger_source.to_string();
     let pool = ctx.db_pool.clone();
@@ -202,11 +216,15 @@ async fn handle_release_detected(
     let eval_result = db::run_blocking_mut(&pool, move |conn| {
         let settings = db_auto::load_automation_settings(conn)?;
         if !settings.enabled || settings.paused {
-            return Ok((Vec::<ClaimedTask>::new(), Vec::<AutomationRunUpdated>::new()));
+            return Ok((
+                Vec::<ClaimedTask>::new(),
+                Vec::<AutomationRunUpdated>::new(),
+                false,
+            ));
         }
         let agent_cfg = db_agent::load_agent_config(conn)?;
         if !agent_cfg.enabled {
-            return Ok((Vec::new(), Vec::new()));
+            return Ok((Vec::new(), Vec::new(), false));
         }
 
         let mut rules = db_auto::list_enabled_rules_for_trigger(conn, TRIGGER_RELEASE_DETECTED)?;
@@ -214,12 +232,13 @@ async fn handle_release_detected(
             rules.retain(|r| r.conditions.min_importance.is_some());
         }
         if rules.is_empty() {
-            return Ok((Vec::new(), Vec::new()));
+            return Ok((Vec::new(), Vec::new(), false));
         }
 
         let now = Utc::now();
         let mut tasks = Vec::new();
         let mut updates = Vec::new();
+        let mut logged = false;
 
         for item in &items {
             let rel = match db::releases::get_release(conn, item.release_id) {
@@ -256,6 +275,52 @@ async fn handle_release_detected(
                             continue;
                         }
                     }
+                }
+
+                if recursion_blocked {
+                    match db_auto::record_skipped_run(
+                        conn,
+                        &NewAutomationRun {
+                            rule_id: rule.id,
+                            rule_name_snapshot: &rule.name,
+                            event_type: TRIGGER_RELEASE_DETECTED,
+                            trigger_source: &trigger_source_owned,
+                            dedupe_key: &dedupe_key,
+                            source_id: Some(rel.source_id),
+                            release_id: Some(rel.id),
+                            session_key: None,
+                        },
+                        "recursion_blocked",
+                    ) {
+                        Ok(skip_id) => updates.push(AutomationRunUpdated {
+                            automation_run_id: skip_id,
+                            rule_id: rule.id,
+                            rule_name: rule.name.clone(),
+                            status: "skipped".to_string(),
+                            session_key: None,
+                            session_title: None,
+                            agent_run_id: None,
+                        }),
+                        Err(e) => log::error!(
+                            "automation record_skipped_run failed (rule={}, release={}): {}",
+                            rule.id,
+                            rel.id,
+                            e
+                        ),
+                    }
+                    logs::write_log_key(
+                        conn,
+                        "WARN",
+                        "automation.log_recursion_blocked",
+                        &serde_json::json!({
+                            "rule": rule.name,
+                            "release": rel.release_name,
+                            "source": trigger_source_owned,
+                        })
+                        .to_string(),
+                    );
+                    logged = true;
+                    continue;
                 }
 
                 if let Some(reason) = evaluate_pre_claim_guards(
@@ -351,17 +416,21 @@ async fn handle_release_detected(
                 }
             }
         }
-        Ok((tasks, updates))
+        Ok((tasks, updates, logged))
     })
     .await;
 
-    let (tasks, updates) = match eval_result {
-        Ok(pair) => pair,
+    let (tasks, updates, logged) = match eval_result {
+        Ok(triple) => triple,
         Err(e) => {
             log::error!("automation evaluate failed: {}", e);
             return;
         }
     };
+
+    if logged {
+        ctx.emit_log_appended();
+    }
 
     for upd in updates {
         ctx.emit_updated(upd);
@@ -408,6 +477,7 @@ async fn execute_claimed_task(
             return;
         }
     };
+    let _auto_guard = ctx.agent_runtime.enter_automation_run();
 
     let job_input = build_automation_job_input(session_key.clone(), &rule, release.id);
 
@@ -744,6 +814,7 @@ pub async fn test_run_rule(
     let bg_sk = session_key.clone();
     let bg_title = session_title.clone();
     tauri::async_runtime::spawn(async move {
+        let _auto_guard = bg_ctx.agent_runtime.enter_automation_run();
         run_and_finalize_agent(
             bg_ctx,
             automation_run_id,
@@ -784,6 +855,7 @@ mod tests {
             automation_gate: ConcurrencyGate::new(1),
             agent_rpc: Arc::new(RpcManager::new(pool)),
             agent_cancelled: Arc::new(Mutex::new(HashSet::new())),
+            agent_runtime: Arc::new(AgentRuntimeTracker::new()),
             app: None,
         }
     }
@@ -868,6 +940,7 @@ mod tests {
                     is_first_query: false,
                     is_latest_in_batch: true,
                 }],
+                suppress_automation: false,
             },
         )
         .await;
@@ -891,6 +964,7 @@ mod tests {
                     is_first_query: true,
                     is_latest_in_batch: true,
                 }],
+                suppress_automation: false,
             },
         )
         .await;
@@ -902,6 +976,95 @@ mod tests {
             assert_eq!(page.items[0].status, "skipped");
             assert_eq!(page.items[0].skip_reason.as_deref(), Some("initial_sync"));
         }
+    }
+
+    #[tokio::test]
+    async fn handle_event_blocks_local_api_recursion_when_suppressed() {
+        let pool = init_memory_pool().unwrap();
+        let (src_id, rel_id) = seed_youtube_release(&pool);
+        let rule = seed_rule(&pool);
+        let ctx = make_ctx(pool.clone());
+
+        handle_event(
+            ctx.clone(),
+            DomainEvent::ReleaseDetected {
+                poll_kind: PollTriggerKind::LocalApiAll,
+                items: vec![DetectedReleaseItem {
+                    release_id: rel_id,
+                    source_id: src_id,
+                    is_first_query: false,
+                    is_latest_in_batch: true,
+                }],
+                suppress_automation: true,
+            },
+        )
+        .await;
+
+        let conn = pool.get().unwrap();
+        let page = list_automation_runs(&conn, &AutomationRunFilter::default()).unwrap();
+        assert_eq!(page.total, 1);
+        assert_eq!(page.items[0].rule_id, rule.id);
+        assert_eq!(page.items[0].status, "skipped");
+        assert_eq!(
+            page.items[0].skip_reason.as_deref(),
+            Some("recursion_blocked")
+        );
+        assert_eq!(page.items[0].trigger_source, "local_api_poll");
+    }
+
+    #[tokio::test]
+    async fn handle_event_blocks_suppressed_ai_analyzed_event() {
+        let pool = init_memory_pool().unwrap();
+        let (_src_id, rel_id) = seed_youtube_release(&pool);
+        {
+            let conn = pool.get().unwrap();
+            db::releases::set_ai_summary(&conn, rel_id, "summary", "大").unwrap();
+        }
+        let conn = pool.get().unwrap();
+        let rule = create_rule(
+            &conn,
+            &AutomationRuleInput {
+                name: "High Imp".to_string(),
+                enabled: true,
+                trigger_type: TRIGGER_RELEASE_DETECTED.to_string(),
+                conditions: AutomationConditions {
+                    min_importance: Some("大".to_string()),
+                    ..Default::default()
+                },
+                action_type: ACTION_RUN_AGENT.to_string(),
+                action_config: RunAgentActionConfig {
+                    skill_path: None,
+                    instruction: "Analyze".to_string(),
+                    model: None,
+                    session_strategy: SESSION_STRATEGY_PER_TRIGGER.to_string(),
+                    notify_on_finish: false,
+                    notify_only_on_failure: false,
+                },
+                guards: AutomationGuards::default(),
+            },
+        )
+        .unwrap();
+        drop(conn);
+
+        let ctx = make_ctx(pool.clone());
+        handle_event(
+            ctx,
+            DomainEvent::ReleaseAiAnalyzed {
+                release_ids: vec![rel_id],
+                suppress_automation: true,
+            },
+        )
+        .await;
+
+        let conn = pool.get().unwrap();
+        let page = list_automation_runs(&conn, &AutomationRunFilter::default()).unwrap();
+        assert_eq!(page.total, 1);
+        assert_eq!(page.items[0].rule_id, rule.id);
+        assert_eq!(page.items[0].status, "skipped");
+        assert_eq!(
+            page.items[0].skip_reason.as_deref(),
+            Some("recursion_blocked")
+        );
     }
 
     #[tokio::test]

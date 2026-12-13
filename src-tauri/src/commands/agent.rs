@@ -1,3 +1,6 @@
+use std::sync::OnceLock;
+use tauri::Manager;
+
 use crate::agent as agent_runner;
 use crate::agent_session::{
     self, is_valid_session_key, session_path_for_key, AgentChatMessage,
@@ -16,17 +19,77 @@ pub async fn get_agent_config(state: tauri::State<'_, AppState>) -> Result<Agent
         .map_err(|e| e.to_ipc_string())
 }
 
+fn agent_config_save_lock() -> &'static tokio::sync::Mutex<()> {
+    static LOCK: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
+    LOCK.get_or_init(|| tokio::sync::Mutex::new(()))
+}
+
 #[tauri::command]
 #[specta::specta]
 #[allow(clippy::needless_pass_by_value)]
 pub async fn save_agent_config(
-    state: tauri::State<'_, AppState>,
+    app: tauri::AppHandle,
     config: AgentConfig,
 ) -> Result<(), String> {
-    let max_concurrency = config.max_concurrency;
-    agent_service::save_agent_config(&state.db, &state.agent_gate, &state.agent_rpc, config)
+    let _save_guard = agent_config_save_lock().lock().await;
+    let state = app.state::<AppState>();
+    let prev_cfg = agent_service::get_agent_config(&state.db)
         .await
-        .map_err(|e| e.to_ipc_string())?;
+        .unwrap_or_default();
+
+    let max_concurrency = config.max_concurrency;
+    let next_internal_mode = config.effective_internal_local_api_mode();
+    let prev_internal_mode = prev_cfg.effective_internal_local_api_mode();
+
+    // 先切换本地控制面内置通道，成功后再写 DB 与内存运行配置，
+    // 避免控制面切换失败时造成其它 Agent 字段已落库而 UI 弹保存失败的状态撕裂。
+    if let Err(e) = state
+        .local_api
+        .apply_internal_mode_for_app(
+            app.clone(),
+            state.db.clone(),
+            state.next_poll_at.clone(),
+            state.deepseek_semaphore.clone(),
+            state.agent_runtime.clone(),
+            next_internal_mode,
+        )
+        .await
+    {
+        log::error!(
+            "local_api: 切换内置 Agent 通道模式 {:?} 失败，中止保存: {}",
+            next_internal_mode,
+            e
+        );
+        return Err(format!("err.local_api_apply_failed|{e}"));
+    }
+
+    if let Err(e) =
+        agent_service::save_agent_config(&state.db, &state.agent_gate, &state.agent_rpc, config)
+            .await
+    {
+        if prev_internal_mode != next_internal_mode {
+            if let Err(rb_err) = state
+                .local_api
+                .apply_internal_mode_for_app(
+                    app.clone(),
+                    state.db.clone(),
+                    state.next_poll_at.clone(),
+                    state.deepseek_semaphore.clone(),
+                    state.agent_runtime.clone(),
+                    prev_internal_mode,
+                )
+                .await
+            {
+                log::warn!(
+                    "local_api: Agent 配置写库失败后恢复旧内置通道模式 {:?} 失败: {}",
+                    prev_internal_mode,
+                    rb_err
+                );
+            }
+        }
+        return Err(e.to_ipc_string());
+    }
+
     state
         .automation_gate
         .set_limit(crate::automation::automation_gate_limit(max_concurrency));

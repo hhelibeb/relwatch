@@ -319,6 +319,7 @@ pub fn run() {
         .manage(AppState {
             agent_rpc: std::sync::Arc::new(crate::agent_rpc::RpcManager::new(pool.clone())),
             agent_cancelled: std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
+            agent_runtime: std::sync::Arc::new(crate::agent_gate::AgentRuntimeTracker::new()),
             db: pool,
             next_poll_at: next_poll.clone(),
             deepseek_semaphore,
@@ -479,22 +480,32 @@ pub fn run() {
             let app_handle = app.handle().clone();
             poll::start_poll_thread(app_handle, next_poll.clone());
 
-            // 按已保存设置启动本地外部 Agent 控制面（默认 off 时不监听也不写 ipc.json）
+            // 按已保存设置启动本地控制面（外部通道与内置 Agent 通道独立，全 off 时不监听也不写发现文件）
             {
                 let state = app.state::<AppState>();
-                let mode = state
+                let policy = state
                     .db
                     .get()
                     .ok()
-                    .and_then(|conn| db::settings::get_setting(&conn, KEY_LOCAL_API_MODE).ok().flatten())
-                    .map(|raw| relwatch_ipc::LocalApiMode::parse_lossy(&raw))
-                    .unwrap_or(relwatch_ipc::LocalApiMode::Off);
-                state.local_api.spawn_apply_mode_for_app(
+                    .map(|conn| {
+                        let external = db::settings::get_setting(&conn, KEY_LOCAL_API_MODE)
+                            .ok()
+                            .flatten()
+                            .map(|raw| relwatch_ipc::LocalApiMode::parse_lossy(&raw))
+                            .unwrap_or(relwatch_ipc::LocalApiMode::Off);
+                        let internal = db::agent::load_agent_config(&conn)
+                            .map(|cfg| cfg.effective_internal_local_api_mode())
+                            .unwrap_or(relwatch_ipc::LocalApiMode::Off);
+                        crate::local_api::guard::LocalApiPolicy { external, internal }
+                    })
+                    .unwrap_or_default();
+                state.local_api.spawn_apply_policy_for_app(
                     app.handle().clone(),
                     state.db.clone(),
                     next_poll,
                     state.deepseek_semaphore.clone(),
-                    mode,
+                    state.agent_runtime.clone(),
+                    policy,
                 );
             }
 

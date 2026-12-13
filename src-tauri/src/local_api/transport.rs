@@ -1,11 +1,11 @@
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
-use relwatch_ipc::{error_codes, LocalApiMode, RpcRequest, RpcResponse, MAX_FRAME_BYTES};
+use relwatch_ipc::{error_codes, RpcRequest, RpcResponse, MAX_FRAME_BYTES};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::sync::{watch, Semaphore};
 
-use super::guard::authorize_request;
+use super::guard::{authorize_request_with_policy, LocalApiPolicy};
 use super::handlers::{dispatch_authorized, write_audit_log, HandlerContext};
 
 const READ_LINE_TIMEOUT: Duration = Duration::from_secs(5);
@@ -17,9 +17,15 @@ pub(crate) const MAX_CONCURRENT_CONNECTIONS: usize = 8;
 #[cfg(windows)]
 const NAMED_PIPE_MAX_INSTANCES: usize = 254;
 
+#[derive(Debug, Clone, Default)]
+pub struct LocalApiAuthState {
+    pub policy: LocalApiPolicy,
+    pub external_token: String,
+    pub internal_token: String,
+}
+
 pub struct ServerRuntime {
-    pub token: String,
-    pub mode: Arc<RwLock<LocalApiMode>>,
+    pub auth_state: Arc<RwLock<LocalApiAuthState>>,
     pub ctx: Arc<HandlerContext>,
 }
 
@@ -123,27 +129,33 @@ async fn process_raw_line(
         }
     };
 
-    let mode = runtime
-        .mode
+    let auth_state = runtime
+        .auth_state
         .read()
-        .map(|g| *g)
-        .unwrap_or(LocalApiMode::Off);
-    let cap = match authorize_request(&req, &runtime.token, mode) {
+        .map(|g| g.clone())
+        .unwrap_or_default();
+    let auth = match authorize_request_with_policy(
+        &req,
+        &auth_state.external_token,
+        Some(&auth_state.internal_token),
+        auth_state.policy,
+    ) {
         Ok(c) => c,
         Err(resp) => return Some(*resp),
     };
 
     let req_id = req.id.clone();
     let client_name = req.client.name.clone();
-    let timeout = Duration::from_secs(cap.timeout_class.timeout_secs());
-    let method_name = cap.method.clone();
-    let is_write = cap.scope == relwatch_ipc::CapabilityScope::Write;
+    let timeout = Duration::from_secs(auth.capability.timeout_class.timeout_secs());
+    let method_name = auth.capability.method.clone();
+    let is_write = auth.capability.scope == relwatch_ipc::CapabilityScope::Write;
+    let origin = auth.origin;
 
     // poll.run 涉及全局轮询锁与 PollCompleted 广播：将其隔离在独立任务中执行，
     // 外层超时仅放弃等待响应而不 drop 业务 future，避免提前释放锁或漏发前端刷新事件。
-    if cap.method == "poll.run" {
+    if auth.capability.method == "poll.run" {
         let rt = Arc::clone(&runtime);
-        let handle = tokio::spawn(async move { dispatch_authorized(&rt.ctx, req, &cap, mode).await });
+        let handle = tokio::spawn(async move { dispatch_authorized(&rt.ctx, req, &auth).await });
         let resp = match tokio::time::timeout(timeout, handle).await {
             Ok(Ok(resp)) => resp,
             Ok(Err(e)) => RpcResponse::err(
@@ -155,6 +167,7 @@ async fn process_raw_line(
             Err(_) => {
                 write_audit_log(
                     &runtime.ctx,
+                    origin,
                     &client_name,
                     &method_name,
                     false,
@@ -175,7 +188,7 @@ async fn process_raw_line(
         Some(resp)
     } else {
         // 停机或切换为 Off（如导入备份重置控制面）时立即取消在途任务，防止旧译文等长写入落到新状态。
-        let fut = dispatch_authorized(&runtime.ctx, req, &cap, mode);
+        let fut = dispatch_authorized(&runtime.ctx, req, &auth);
         tokio::select! {
             changed = shutdown_rx.changed() => {
                 if changed.is_err() || *shutdown_rx.borrow() {
@@ -190,6 +203,7 @@ async fn process_raw_line(
                         if is_write {
                             write_audit_log(
                                 &runtime.ctx,
+                                origin,
                                 &client_name,
                                 &method_name,
                                 false,

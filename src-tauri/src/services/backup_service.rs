@@ -88,12 +88,17 @@ pub async fn export_backup_to_path(pool: &DbPool, target: PathBuf) -> AppResult<
 }
 
 fn force_local_api_off_best_effort(conn: &Connection) {
-    if let Err(e) = crate::db::settings::set_setting(
-        conn,
-        crate::db::settings::KEY_LOCAL_API_MODE,
-        crate::db::settings::DEFAULT_LOCAL_API_MODE,
-    ) {
-        log::warn!("导入失败后 fail-closed 重置 local_api_mode 失败: {}", e);
+    for (key, value) in [
+        (
+            crate::db::settings::KEY_LOCAL_API_MODE,
+            crate::db::settings::DEFAULT_LOCAL_API_MODE,
+        ),
+        (crate::db::settings::KEY_AGENT_LOCAL_API_READ, "false"),
+        (crate::db::settings::KEY_AGENT_LOCAL_API_WRITE, "false"),
+    ] {
+        if let Err(e) = crate::db::settings::set_setting(conn, key, value) {
+            log::warn!("导入失败后 fail-closed 重置 {} 失败: {}", key, e);
+        }
     }
 }
 
@@ -172,14 +177,18 @@ pub async fn import_backup_from_path_tracked(
                 crate::db::init::cleanup_stale_agent_runs(&tx).map_err(|e| {
                     AppError::validation_args("err.backup_reinit_failed", [e.to_string()])
                 })?;
-                crate::db::settings::set_setting(
-                    &tx,
-                    crate::db::settings::KEY_LOCAL_API_MODE,
-                    crate::db::settings::DEFAULT_LOCAL_API_MODE,
-                )
-                .map_err(|e| {
-                    AppError::validation_args("err.backup_reinit_failed", [e.to_string()])
-                })?;
+                for (key, value) in [
+                    (
+                        crate::db::settings::KEY_LOCAL_API_MODE,
+                        crate::db::settings::DEFAULT_LOCAL_API_MODE,
+                    ),
+                    (crate::db::settings::KEY_AGENT_LOCAL_API_READ, "false"),
+                    (crate::db::settings::KEY_AGENT_LOCAL_API_WRITE, "false"),
+                ] {
+                    crate::db::settings::set_setting(&tx, key, value).map_err(|e| {
+                        AppError::validation_args("err.backup_reinit_failed", [e.to_string()])
+                    })?;
+                }
                 tx.commit().map_err(|e| {
                     AppError::validation_args("err.backup_reinit_failed", [e.to_string()])
                 })?;
@@ -499,6 +508,18 @@ mod tests {
                 "read_write",
             )
             .unwrap();
+            crate::db::settings::set_setting(
+                &conn,
+                crate::db::settings::KEY_AGENT_LOCAL_API_READ,
+                "true",
+            )
+            .unwrap();
+            crate::db::settings::set_setting(
+                &conn,
+                crate::db::settings::KEY_AGENT_LOCAL_API_WRITE,
+                "true",
+            )
+            .unwrap();
         }
         export_backup_to_path(&src_pool, backup_file.clone())
             .await
@@ -519,6 +540,20 @@ mod tests {
             Some(crate::db::settings::DEFAULT_LOCAL_API_MODE),
             "导入备份后 local_api_mode 必须被强制重置为 off"
         );
+        assert_eq!(
+            crate::db::settings::get_setting(&conn, crate::db::settings::KEY_AGENT_LOCAL_API_READ)
+                .unwrap()
+                .as_deref(),
+            Some("false"),
+            "导入备份后 agent_local_api_read 必须被强制重置为 false"
+        );
+        assert_eq!(
+            crate::db::settings::get_setting(&conn, crate::db::settings::KEY_AGENT_LOCAL_API_WRITE)
+                .unwrap()
+                .as_deref(),
+            Some("false"),
+            "导入备份后 agent_local_api_write 必须被强制重置为 false"
+        );
     }
 
     #[tokio::test]
@@ -534,6 +569,8 @@ mod tests {
             conn.execute_batch(
                 "CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
                  INSERT INTO settings (key, value) VALUES ('local_api_mode', 'read_write');
+                 INSERT INTO settings (key, value) VALUES ('agent_local_api_read', 'true');
+                 INSERT INTO settings (key, value) VALUES ('agent_local_api_write', 'true');
                  CREATE VIEW agent_runs AS SELECT 1 AS id, 'running' AS status;",
             )
             .unwrap();
@@ -569,6 +606,18 @@ mod tests {
             mode.as_deref(),
             Some(crate::db::settings::DEFAULT_LOCAL_API_MODE),
             "即使 restore 后迁移/清理失败，DB 中的 local_api_mode 也必须被 fail-closed 重置为 off"
+        );
+        assert_eq!(
+            crate::db::settings::get_setting(&conn, crate::db::settings::KEY_AGENT_LOCAL_API_READ)
+                .unwrap()
+                .as_deref(),
+            Some("false")
+        );
+        assert_eq!(
+            crate::db::settings::get_setting(&conn, crate::db::settings::KEY_AGENT_LOCAL_API_WRITE)
+                .unwrap()
+                .as_deref(),
+            Some("false")
         );
     }
 }

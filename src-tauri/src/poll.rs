@@ -12,13 +12,14 @@ use crate::db::settings::{KEY_LOG_RETENTION, KEY_NEXT_POLL_AT, KEY_POLL_INTERVAL
 use crate::deepseek;
 use crate::types::{AppState, PollResult};
 use ai_jobs::{
-    filter_ai_eligible, schedule_summaries_background, schedule_translations_background_with_locks,
+    filter_ai_eligible, schedule_summaries_background_with_suppression,
+    schedule_translations_background_with_locks,
 };
 use check::poll_all_sources_async;
 use notify_flow::collect_pending_and_notify;
 use settings::{load_poll_settings, PollSettings};
 
-pub use check::check_single_source;
+pub use check::{check_single_source, check_single_source_from_local_api};
 
 const MAX_CONSECUTIVE_FAILURES: i64 = 3;
 const MAX_CONCURRENCY: usize = 10;
@@ -104,11 +105,25 @@ pub(crate) fn acquire_lock() -> Result<PollGuard<'static>, String> {
 
 pub async fn trigger_poll(app: tauri::AppHandle) -> Result<PollResult, String> {
     let _guard = acquire_lock()?;
-    do_trigger_poll_async(app).await
+    do_trigger_poll_async(app, crate::automation::PollTriggerKind::ManualAll, false).await
+}
+
+pub async fn trigger_poll_from_local_api(
+    app: tauri::AppHandle,
+    suppress_automation: bool,
+) -> Result<PollResult, String> {
+    let _guard = acquire_lock()?;
+    do_trigger_poll_async(
+        app,
+        crate::automation::PollTriggerKind::LocalApiAll,
+        suppress_automation,
+    )
+    .await
 }
 
 /// 两个 do_*_poll_async 函数的公共核心：拉取所有源 → AI 摘要 → 通知 →
 /// 派发后台翻译/摘要补全批
+#[allow(clippy::too_many_arguments)]
 async fn do_poll_core(
     db_pool: &r2d2::Pool<crate::db::SqliteConnectionManager>,
     deepseek_semaphore: &std::sync::Arc<tokio::sync::Semaphore>,
@@ -116,8 +131,10 @@ async fn do_poll_core(
     translate_locks: Option<std::sync::Arc<crate::local_api::guard::ReleaseTranslateLocks>>,
     sources: &[db::sources::Source],
     settings: &PollSettings,
-    is_manual: bool,
+    poll_kind: crate::automation::PollTriggerKind,
+    suppress_automation: bool,
 ) -> (Vec<i64>, Vec<db::releases::ReleaseInfo>) {
+    let is_manual = poll_kind != crate::automation::PollTriggerKind::Scheduled;
     let (all_new_ids, all_saved, detected_items) =
         poll_all_sources_async(db_pool, sources, settings).await;
 
@@ -138,12 +155,9 @@ async fn do_poll_core(
 
     if !detected_items.is_empty() {
         emitter.emit_automation_event(crate::automation::DomainEvent::ReleaseDetected {
-            poll_kind: if is_manual {
-                crate::automation::PollTriggerKind::ManualAll
-            } else {
-                crate::automation::PollTriggerKind::Scheduled
-            },
+            poll_kind,
             items: detected_items,
+            suppress_automation,
         });
     }
 
@@ -159,13 +173,28 @@ async fn do_poll_core(
     );
 
     // 摘要后台补全批（fire-and-forget）：补历史失败/未完成的摘要（原 retry 段
-    // 的语义），不阻塞本轮；只处理已入库旧 release，不产生新通知。
-    schedule_summaries_background(db_pool, deepseek_semaphore, emitter);
+    // 的语义），不阻塞本轮；仅对本轮被抑制的新入库 release 传播 suppress_automation，
+    // 避免误杀历史待补全 release 的重要度自动化规则。
+    let suppressed_summary_ids: std::collections::HashSet<i64> = if suppress_automation {
+        all_new_ids.iter().copied().collect()
+    } else {
+        std::collections::HashSet::new()
+    };
+    schedule_summaries_background_with_suppression(
+        db_pool,
+        deepseek_semaphore,
+        emitter,
+        suppressed_summary_ids,
+    );
 
     (all_new_ids, new_releases)
 }
 
-async fn do_trigger_poll_async(app: tauri::AppHandle) -> Result<PollResult, String> {
+async fn do_trigger_poll_async(
+    app: tauri::AppHandle,
+    poll_kind: crate::automation::PollTriggerKind,
+    suppress_automation: bool,
+) -> Result<PollResult, String> {
     let (sources, settings);
 
     {
@@ -195,7 +224,8 @@ async fn do_trigger_poll_async(app: tauri::AppHandle) -> Result<PollResult, Stri
         Some(translate_locks),
         &sources,
         &settings,
-        true,
+        poll_kind,
+        suppress_automation,
     )
     .await;
 
@@ -325,6 +355,7 @@ async fn do_poll_async(app: tauri::AppHandle) {
             Some(translate_locks),
             &enabled,
             &settings,
+            crate::automation::PollTriggerKind::Scheduled,
             false,
         )
         .await;

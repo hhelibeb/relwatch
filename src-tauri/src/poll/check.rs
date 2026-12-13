@@ -258,6 +258,35 @@ pub(super) async fn record_check_failure(
 }
 
 pub async fn check_single_source(app: tauri::AppHandle, id: i64) -> Result<PollResult, String> {
+    check_single_source_inner(
+        app,
+        id,
+        crate::automation::PollTriggerKind::ManualSingle,
+        false,
+    )
+    .await
+}
+
+pub async fn check_single_source_from_local_api(
+    app: tauri::AppHandle,
+    id: i64,
+    suppress_automation: bool,
+) -> Result<PollResult, String> {
+    check_single_source_inner(
+        app,
+        id,
+        crate::automation::PollTriggerKind::LocalApiSingle,
+        suppress_automation,
+    )
+    .await
+}
+
+async fn check_single_source_inner(
+    app: tauri::AppHandle,
+    id: i64,
+    poll_kind: crate::automation::PollTriggerKind,
+    suppress_automation: bool,
+) -> Result<PollResult, String> {
     let _guard = acquire_lock()?;
 
     let (source_obj, settings);
@@ -390,8 +419,9 @@ pub async fn check_single_source(app: tauri::AppHandle, id: i64) -> Result<PollR
             })
             .collect();
         emitter.emit_automation_event(crate::automation::DomainEvent::ReleaseDetected {
-            poll_kind: crate::automation::PollTriggerKind::ManualSingle,
+            poll_kind,
             items,
+            suppress_automation,
         });
     }
 

@@ -4,7 +4,9 @@ use async_trait::async_trait;
 
 use crate::db::agent::AgentConfig;
 use crate::error::AgentRunError;
-use super::prompt::{append_local_files, append_referenced_skills, build_prompt};
+use super::prompt::{
+    append_internal_local_api_hint, append_local_files, append_referenced_skills, build_prompt,
+};
 use super::refs::resolve_skill_paths;
 use super::{AgentContext, AgentError, AgentExecutor, AgentOutcome};
 
@@ -66,12 +68,14 @@ pub struct RpcExecutor {
     prompt_suffix: Option<String>,
     default_model: Option<(String, String)>,
     skills: Vec<String>,
+    internal_local_api_mode: relwatch_ipc::LocalApiMode,
 }
 
 /// 根据命中的 Skill 数量拼装发给 pi RPC 的完整 prompt：
 /// - 0 个 Skill：纯 prompt；
 /// - 1 个 Skill：在最前面拼 `/skill:<name>` 前置展开（兼容单 Skill 习惯）；
 /// - ≥ 2 个 Skill：不强行展开单个前置命令，改为追加 `<引用的 Skill>` 路径清单并保留正文顺序与分支。
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn compose_rpc_message(
     entity_texts: &[String],
     instruction: &str,
@@ -80,6 +84,8 @@ pub(crate) fn compose_rpc_message(
     allowed_skills: &[String],
     files: &[String],
     first_turn: bool,
+    internal_local_api_mode: relwatch_ipc::LocalApiMode,
+    allow_write_hint: bool,
 ) -> String {
     let resolved_skills = resolve_skill_paths(explicit_skill_path, instruction, allowed_skills);
     // 仅单 Skill 会通过 `/skill:<name>` 预先加载；多 Skill 改走 `<引用的 Skill>` 按需读取，避免「当前加载的 skill」措辞误导
@@ -102,7 +108,13 @@ pub(crate) fn compose_rpc_message(
             append_referenced_skills(&base, &pairs)
         }
     };
-    append_local_files(&with_skills, files)
+    let with_files = append_local_files(&with_skills, files);
+    append_internal_local_api_hint(
+        &with_files,
+        internal_local_api_mode,
+        first_turn,
+        allow_write_hint,
+    )
 }
 
 impl RpcExecutor {
@@ -119,6 +131,7 @@ impl RpcExecutor {
             prompt_suffix: config.prompt_suffix.clone(),
             default_model,
             skills: config.skills.clone(),
+            internal_local_api_mode: config.effective_internal_local_api_mode(),
         }
     }
 
@@ -155,6 +168,8 @@ impl RpcExecutor {
             &self.skills,
             ctx.files,
             ctx.first_turn,
+            self.internal_local_api_mode,
+            ctx.allow_write_hint,
         );
         if let Err(e) = lease.prompt(&message).await {
             // prompt 可能已送达 pi 而只是应答超时：agent 也许已经在跑，不能当干净进程归还
@@ -354,6 +369,8 @@ mod tests {
             timeout_seconds: 30,
             working_dir: None,
             max_concurrency: 3,
+            local_api_read: false,
+            local_api_write: false,
         }
     }
 
@@ -414,6 +431,7 @@ rl.on('line', (line) => {
             prompt_suffix: None,
             model: None,
             first_turn: true,
+            allow_write_hint: true,
             timeout_seconds: 30,
             on_stream: None,
             is_cancelled: None,
@@ -522,12 +540,15 @@ rl.on('line', (line) => {
             &allowed,
             &[],
             true,
+            relwatch_ipc::LocalApiMode::Off,
+            true,
         );
         assert!(single.starts_with("/skill:skill1 "));
         assert!(single.contains("先执行 @skill1"));
         assert!(!single.contains("<引用的 Skill>"));
+        assert!(!single.contains("<RelWatch 本地控制面能力>"));
 
-        // 多 Skill：不强行前置单一 /skill:，附加 <引用的 Skill> 路径清单并完整保留指令顺序
+        // 多 Skill + 内部只读反查提示：不强行前置单一 /skill:，附加 <引用的 Skill> 与本地能力提示
         let multi = compose_rpc_message(
             &["- 监控源 #12: github | org/repo".to_string()],
             "先执行@skill1，如果不成功，再尝试结合监控源 #12 使用@skill2",
@@ -535,6 +556,8 @@ rl.on('line', (line) => {
             None,
             &allowed,
             &[],
+            true,
+            relwatch_ipc::LocalApiMode::ReadOnly,
             true,
         );
         assert!(!multi.starts_with("/skill:"));
@@ -544,5 +567,6 @@ rl.on('line', (line) => {
         assert!(multi.contains("- @skill1: C:/skills/skill1/SKILL.md"));
         assert!(multi.contains("- @skill2: C:/skills/skill2/SKILL.md"));
         assert!(multi.find("<引用的 Skill>").unwrap() < multi.find("请开始执行。").unwrap());
+        assert!(multi.contains("<RelWatch 本地控制面能力>"));
     }
 }

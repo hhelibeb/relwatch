@@ -23,6 +23,7 @@ use relwatch_ipc::{
 use serde::de::DeserializeOwned;
 use serde_json::{json, Value};
 
+use crate::agent_gate::AgentRuntimeTracker;
 use crate::db::agent::AgentModelRef;
 use crate::db::automation::{
     AutomationConditions, AutomationGuards, AutomationRule, AutomationRuleInput, AutomationRun,
@@ -32,7 +33,7 @@ use crate::db::{self, DbPool};
 use crate::services::{automation_service, release_service, source_service};
 use crate::types::{Emitter, PollResult};
 
-use super::guard::{ReleaseTranslateLocks, SourceCheckLocks};
+use super::guard::{AuthorizedCall, CallerOrigin, ReleaseTranslateLocks, SourceCheckLocks};
 use super::registry::all_capabilities;
 
 const DEFAULT_LIST_LIMIT: u32 = 30;
@@ -52,8 +53,12 @@ const VALID_LOG_LEVELS: &[&str] = &["INFO", "WARN", "ERROR", "DEBUG", "ALL"];
 
 #[async_trait]
 pub trait PollRunner: Send + Sync {
-    async fn trigger_poll(&self) -> Result<PollResult, String>;
-    async fn check_single_source(&self, source_id: i64) -> Result<PollResult, String>;
+    async fn trigger_poll(&self, suppress_automation: bool) -> Result<PollResult, String>;
+    async fn check_single_source(
+        &self,
+        source_id: i64,
+        suppress_automation: bool,
+    ) -> Result<PollResult, String>;
     fn is_poll_in_progress(&self) -> bool;
 }
 
@@ -69,12 +74,21 @@ impl TauriPollRunner {
 
 #[async_trait]
 impl PollRunner for TauriPollRunner {
-    async fn trigger_poll(&self) -> Result<PollResult, String> {
-        crate::poll::trigger_poll(self.app.clone()).await
+    async fn trigger_poll(&self, suppress_automation: bool) -> Result<PollResult, String> {
+        crate::poll::trigger_poll_from_local_api(self.app.clone(), suppress_automation).await
     }
 
-    async fn check_single_source(&self, source_id: i64) -> Result<PollResult, String> {
-        crate::poll::check_single_source(self.app.clone(), source_id).await
+    async fn check_single_source(
+        &self,
+        source_id: i64,
+        suppress_automation: bool,
+    ) -> Result<PollResult, String> {
+        crate::poll::check_single_source_from_local_api(
+            self.app.clone(),
+            source_id,
+            suppress_automation,
+        )
+        .await
     }
 
     fn is_poll_in_progress(&self) -> bool {
@@ -90,6 +104,7 @@ pub struct HandlerContext {
     pub poll_runner: Arc<dyn PollRunner>,
     pub source_locks: Arc<SourceCheckLocks>,
     pub translate_locks: Arc<ReleaseTranslateLocks>,
+    pub agent_runtime: Arc<AgentRuntimeTracker>,
     pub app_version: String,
 }
 
@@ -246,6 +261,7 @@ fn map_app_error(id: &str, err: crate::error::AppError) -> RpcResponse {
 
 pub(crate) async fn write_audit_log(
     ctx: &HandlerContext,
+    origin: CallerOrigin,
     client_name: &str,
     method: &str,
     ok: bool,
@@ -253,22 +269,24 @@ pub(crate) async fn write_audit_log(
 ) {
     let client = sanitize_client_name(client_name);
     let method = method.to_string();
+    let actor = origin.audit_actor();
     let level = if ok { "INFO" } else { "WARN" };
-    let key = if ok {
-        "local_api.audit"
-    } else {
-        "local_api.audit_failed"
+    let key = match (origin, ok) {
+        (CallerOrigin::InternalAgent, true) => "local_api.audit_internal",
+        (CallerOrigin::InternalAgent, false) => "local_api.audit_internal_failed",
+        (CallerOrigin::External, true) => "local_api.audit",
+        (CallerOrigin::External, false) => "local_api.audit_failed",
     };
     let args = if ok {
         json!({
-            "actor": "local_api",
+            "actor": actor,
             "client": client,
             "method": method,
             "ok": true,
         })
     } else {
         json!({
-            "actor": "local_api",
+            "actor": actor,
             "client": client,
             "method": method,
             "ok": false,
@@ -287,17 +305,17 @@ pub(crate) async fn write_audit_log(
 pub async fn dispatch_authorized(
     ctx: &HandlerContext,
     req: RpcRequest,
-    cap: &CapabilitySpec,
-    mode: LocalApiMode,
+    auth: &AuthorizedCall,
 ) -> RpcResponse {
     let id = req.id.clone();
     let client_name = req.client.name.clone();
-    let agent_depth = req.client.agent_depth;
     let method = req.method.clone();
+    let mode = auth.effective_mode;
+    let restrict_internal_only = auth.restrict_internal_only;
 
     let resp = match method.as_str() {
         "system.ping" => handle_ping(ctx, &id, mode),
-        "system.capabilities" => handle_capabilities(&id, mode, agent_depth),
+        "system.capabilities" => handle_capabilities(&id, mode, restrict_internal_only),
         "sources.list" => handle_sources_list(ctx, &id, req.params).await,
         "sources.add" => handle_sources_add(ctx, &id, req.params).await,
         "sources.update" => handle_sources_update(ctx, &id, req.params).await,
@@ -324,9 +342,10 @@ pub async fn dispatch_authorized(
         ),
     };
 
-    if cap.scope == CapabilityScope::Write {
+    if auth.capability.scope == CapabilityScope::Write {
         write_audit_log(
             ctx,
+            auth.origin,
             &client_name,
             &method,
             resp.ok,
@@ -350,11 +369,11 @@ fn handle_ping(ctx: &HandlerContext, id: &str, mode: LocalApiMode) -> RpcRespons
     RpcResponse::ok(id, serde_json::to_value(data).unwrap_or_default(), None)
 }
 
-fn handle_capabilities(id: &str, mode: LocalApiMode, agent_depth: u32) -> RpcResponse {
+fn handle_capabilities(id: &str, mode: LocalApiMode, is_internal_agent: bool) -> RpcResponse {
     let caps: Vec<CapabilitySpec> = all_capabilities()
         .into_iter()
         .filter(|c| mode.allows_scope(c.scope))
-        .filter(|c| agent_depth == 0 || c.allow_internal_agent)
+        .filter(|c| !is_internal_agent || c.allow_internal_agent)
         .collect();
     let data = CapabilitiesResult {
         mode,
@@ -721,6 +740,10 @@ async fn handle_poll_run(ctx: &HandlerContext, id: &str, params: Value) -> RpcRe
         Ok(p) => p,
         Err(resp) => return *resp,
     };
+    // 服务端递归防环第二道防线：只要当前存在活跃的自动化任务，
+    // 即便调用方通过外部 ipc.json 发起 poll.run，也阻断由本次轮询触发的二次自动化；
+    // 工作区交互式聊天不计入此抑制，避免用户在工作区对话时误杀外部正常轮询触发的自动化。
+    let suppress_automation = ctx.agent_runtime.has_active_automation_run();
 
     let (scope, result) = if let Some(source_id) = params.source_id {
         let Some(_guard) = ctx.source_locks.try_acquire(source_id) else {
@@ -733,10 +756,15 @@ async fn handle_poll_run(ctx: &HandlerContext, id: &str, params: Value) -> RpcRe
         };
         (
             "single_source".to_string(),
-            ctx.poll_runner.check_single_source(source_id).await,
+            ctx.poll_runner
+                .check_single_source(source_id, suppress_automation)
+                .await,
         )
     } else {
-        ("all".to_string(), ctx.poll_runner.trigger_poll().await)
+        (
+            "all".to_string(),
+            ctx.poll_runner.trigger_poll(suppress_automation).await,
+        )
     };
 
     match result {

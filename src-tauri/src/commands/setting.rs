@@ -45,11 +45,12 @@ pub async fn update_settings(
 
     if let Err(e) = state
         .local_api
-        .apply_mode_for_app(
+        .apply_external_mode_for_app(
             app.clone(),
             state.db.clone(),
             state.next_poll_at.clone(),
             state.deepseek_semaphore.clone(),
+            state.agent_runtime.clone(),
             next_local_api_mode,
         )
         .await

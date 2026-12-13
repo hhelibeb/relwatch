@@ -56,6 +56,10 @@ pub const KEY_AGENT_SKILLS: &str = "agent_skills";
 pub const KEY_AGENT_MAX_CONCURRENCY: &str = "agent_max_concurrency";
 /// Agent 工作区面板宽度（逻辑 px；未设置时前端回退默认 440）。
 pub const KEY_AGENT_WS_WIDTH: &str = "agent_ws_width";
+/// 是否允许内置 Agent（pi）通过本地控制面只读反查 RelWatch 数据（默认关闭）。
+pub const KEY_AGENT_LOCAL_API_READ: &str = "agent_local_api_read";
+/// 是否允许内置 Agent（pi）执行安全级写操作（翻译/标记已读/旗标，须开启反查，默认关闭）。
+pub const KEY_AGENT_LOCAL_API_WRITE: &str = "agent_local_api_write";
 
 pub const KEY_AUTOMATION_ENABLED: &str = "automation_enabled";
 pub const KEY_AUTOMATION_PAUSED: &str = "automation_paused";

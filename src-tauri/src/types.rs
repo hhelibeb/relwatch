@@ -197,7 +197,9 @@ pub struct AppState {
     pub agent_rpc: std::sync::Arc<crate::agent_rpc::RpcManager>,
     /// 用户请求取消的 run 集合（dispatch 结束写入 cancelled 状态）。
     pub agent_cancelled: std::sync::Arc<std::sync::Mutex<std::collections::HashSet<i64>>>,
-    /// 本地外部 Agent 控制面（Named Pipe / Unix Socket，默认关闭，支持热切换）。
+    /// 内置 Agent / 自动化运行态追踪器（服务端递归防环第二道防线）。
+    pub agent_runtime: std::sync::Arc<crate::agent_gate::AgentRuntimeTracker>,
+    /// 本地控制面（外部 Agent + 内置 Agent 双通道，Named Pipe / Unix Socket，默认关闭，支持热切换）。
     pub local_api: std::sync::Arc<crate::local_api::LocalApiManager>,
 }
 

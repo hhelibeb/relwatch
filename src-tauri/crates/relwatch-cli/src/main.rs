@@ -2,9 +2,10 @@ mod cli;
 mod client;
 mod mcp;
 
+use std::path::PathBuf;
 use std::process::ExitCode;
 
-use relwatch_ipc::{default_discovery_path, error_codes, RpcResponse};
+use relwatch_ipc::{default_discovery_path, error_codes, RpcResponse, ENV_IPC_DISCOVERY};
 
 use crate::cli::{parse_args, usage_text, CliAction};
 use crate::client::{call_rpc, exit_code_for_response};
@@ -32,8 +33,25 @@ fn print_response(resp: &RpcResponse, pretty: bool) {
     }
 }
 
+fn resolve_discovery_path(
+    explicit: Option<PathBuf>,
+    env_override: Option<String>,
+) -> Option<PathBuf> {
+    if let Some(path) = explicit {
+        return Some(path);
+    }
+    if let Some(raw) = env_override {
+        let trimmed = raw.trim();
+        if !trimmed.is_empty() {
+            return Some(PathBuf::from(trimmed));
+        }
+    }
+    default_discovery_path()
+}
+
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    let env_discovery = std::env::var(ENV_IPC_DISCOVERY).ok();
     match parse_args(&args) {
         Ok(CliAction::Help) => {
             print!("{}", usage_text());
@@ -44,7 +62,7 @@ fn main() -> ExitCode {
             ExitCode::SUCCESS
         }
         Ok(CliAction::Rpc(inv)) => {
-            let Some(discovery_path) = inv.discovery.or_else(default_discovery_path) else {
+            let Some(discovery_path) = resolve_discovery_path(inv.discovery, env_discovery) else {
                 let err = RpcResponse::err(
                     None,
                     error_codes::INTERNAL_ERROR,
@@ -60,7 +78,7 @@ fn main() -> ExitCode {
             ExitCode::from(code as u8)
         }
         Ok(CliAction::Mcp(opts)) => {
-            let Some(discovery_path) = opts.discovery.or_else(default_discovery_path) else {
+            let Some(discovery_path) = resolve_discovery_path(opts.discovery, env_discovery) else {
                 eprintln!("relwatch-cli mcp: unable to determine RelWatch app data directory; pass --discovery <path>");
                 return ExitCode::from(1);
             };
@@ -75,5 +93,32 @@ fn main() -> ExitCode {
             print_response(&err, false);
             ExitCode::from(1)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resolve_discovery_path_prefers_explicit_flag_over_env() {
+        let explicit = PathBuf::from("/explicit/ipc.json");
+        let resolved = resolve_discovery_path(
+            Some(explicit.clone()),
+            Some("/env/ipc-internal.json".to_string()),
+        );
+        assert_eq!(resolved, Some(explicit));
+    }
+
+    #[test]
+    fn resolve_discovery_path_uses_non_empty_env_override() {
+        let resolved = resolve_discovery_path(None, Some("  /env/ipc-internal.json  ".to_string()));
+        assert_eq!(resolved, Some(PathBuf::from("/env/ipc-internal.json")));
+    }
+
+    #[test]
+    fn resolve_discovery_path_ignores_blank_env_override() {
+        let resolved = resolve_discovery_path(None, Some("   ".to_string()));
+        assert_eq!(resolved, default_discovery_path());
     }
 }

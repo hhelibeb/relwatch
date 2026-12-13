@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::db;
@@ -229,10 +230,25 @@ pub(super) async fn run_single_translation_batch_with_locks(
     emitter.emit_log_appended();
 }
 
+#[cfg(test)]
 pub(super) fn schedule_summaries_background(
     db_pool: &r2d2::Pool<crate::db::SqliteConnectionManager>,
     deepseek_semaphore: &std::sync::Arc<tokio::sync::Semaphore>,
     emitter: &std::sync::Arc<dyn crate::types::Emitter>,
+) {
+    schedule_summaries_background_with_suppression(
+        db_pool,
+        deepseek_semaphore,
+        emitter,
+        HashSet::new(),
+    );
+}
+
+pub(super) fn schedule_summaries_background_with_suppression(
+    db_pool: &r2d2::Pool<crate::db::SqliteConnectionManager>,
+    deepseek_semaphore: &std::sync::Arc<tokio::sync::Semaphore>,
+    emitter: &std::sync::Arc<dyn crate::types::Emitter>,
+    suppressed_release_ids: HashSet<i64>,
 ) {
     if !ai_enabled(db_pool) {
         return;
@@ -248,8 +264,27 @@ pub(super) fn schedule_summaries_background(
     let emitter = emitter.clone();
     tauri::async_runtime::spawn(async move {
         let _guard = BatchGuard::new(&super::RUNTIME.summary_batch_running, "摘要");
-        run_single_summary_batch(&pool, &sem, &emitter).await;
+        run_single_summary_batch(&pool, &sem, &emitter, suppressed_release_ids).await;
     });
+}
+
+fn partition_suppressed_ids(
+    ok_ids: Vec<i64>,
+    suppressed_release_ids: &HashSet<i64>,
+) -> (Vec<i64>, Vec<i64>) {
+    if suppressed_release_ids.is_empty() {
+        return (ok_ids, Vec::new());
+    }
+    let mut normal = Vec::new();
+    let mut suppressed = Vec::new();
+    for id in ok_ids {
+        if suppressed_release_ids.contains(&id) {
+            suppressed.push(id);
+        } else {
+            normal.push(id);
+        }
+    }
+    (normal, suppressed)
 }
 
 /// 读库中无 AI 摘要的 release（排除 ai_eligible=false 源）。
@@ -269,6 +304,7 @@ pub(super) async fn run_single_summary_batch(
     db_pool: &r2d2::Pool<crate::db::SqliteConnectionManager>,
     deepseek_semaphore: &std::sync::Arc<tokio::sync::Semaphore>,
     emitter: &std::sync::Arc<dyn crate::types::Emitter>,
+    suppressed_release_ids: HashSet<i64>,
 ) {
     let saved = read_summary_pending(db_pool);
     if saved.is_empty() {
@@ -305,11 +341,41 @@ pub(super) async fn run_single_summary_batch(
         for &id in &ok_ids {
             emitter.emit_release_state_changed(id);
         }
-        emitter.emit_automation_event(crate::automation::DomainEvent::ReleaseAiAnalyzed {
-            release_ids: ok_ids,
-        });
+        // 仅对本次被抑制的 Local API poll 新入库 release 标记 suppress_automation，
+        // 历史待补全的 release 仍正常触发重要度类自动化规则。
+        let (normal_ids, suppressed_ids) = partition_suppressed_ids(ok_ids, &suppressed_release_ids);
+        if !normal_ids.is_empty() {
+            emitter.emit_automation_event(crate::automation::DomainEvent::ReleaseAiAnalyzed {
+                release_ids: normal_ids,
+                suppress_automation: false,
+            });
+        }
+        if !suppressed_ids.is_empty() {
+            emitter.emit_automation_event(crate::automation::DomainEvent::ReleaseAiAnalyzed {
+                release_ids: suppressed_ids,
+                suppress_automation: true,
+            });
+        }
     }
     // 与翻译批同理：无论成败都写了日志，收尾时通知前端刷新日志 tab
     emitter.emit_log_appended();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn partition_suppressed_ids_only_suppresses_targeted_releases() {
+        let suppressed: HashSet<i64> = [10, 20].into_iter().collect();
+        let (normal, blocked) = partition_suppressed_ids(vec![1, 10, 2, 20, 3], &suppressed);
+        assert_eq!(normal, vec![1, 2, 3]);
+        assert_eq!(blocked, vec![10, 20]);
+
+        let (all_normal, none_blocked) =
+            partition_suppressed_ids(vec![1, 2, 3], &HashSet::new());
+        assert_eq!(all_normal, vec![1, 2, 3]);
+        assert!(none_blocked.is_empty());
+    }
 }
 

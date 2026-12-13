@@ -11,23 +11,27 @@ use std::sync::{Arc, RwLock};
 use rand::RngCore;
 use relwatch_ipc::{
     remove_discovery_if_matches, write_discovery_atomic, DiscoveryInfo, LocalApiMode,
-    TransportKind, DEFAULT_DISCOVERY_FILENAME, PROTOCOL_VERSION,
+    TransportKind, DEFAULT_DISCOVERY_FILENAME, DEFAULT_INTERNAL_DISCOVERY_FILENAME,
+    PROTOCOL_VERSION,
 };
 use tokio::sync::{watch, Mutex};
 
+use crate::agent_gate::AgentRuntimeTracker;
 use crate::db::DbPool;
 use crate::types::Emitter;
 
-use self::guard::{ReleaseTranslateLocks, SourceCheckLocks};
+use self::guard::{LocalApiPolicy, ReleaseTranslateLocks, SourceCheckLocks};
 use self::handlers::{HandlerContext, TauriPollRunner};
-use self::transport::{serve_endpoint, ServerRuntime};
+use self::transport::{serve_endpoint, LocalApiAuthState, ServerRuntime};
 
 struct ActiveServer {
     shutdown_tx: watch::Sender<bool>,
     task: tauri::async_runtime::JoinHandle<()>,
     running: Arc<AtomicBool>,
-    discovery_path: PathBuf,
-    info: DiscoveryInfo,
+    external_discovery_path: PathBuf,
+    external_info: DiscoveryInfo,
+    internal_discovery_path: PathBuf,
+    internal_info: DiscoveryInfo,
     #[cfg(unix)]
     socket_path: PathBuf,
     #[cfg(unix)]
@@ -36,14 +40,20 @@ struct ActiveServer {
 
 const STARTUP_READY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
-/// 主进程本地控制面生命周期管理器：支持设置热切换（off / read_only / read_write）
-/// 与应用退出时的优雅停机和发现文件清理。
+enum PolicyUpdate {
+    Full(LocalApiPolicy),
+    External(LocalApiMode),
+    Internal(LocalApiMode),
+}
+
+/// 主进程本地控制面生命周期管理器：支持外部通道与内置 Agent 通道独立热切换
+/// （off / read_only / read_write），以及应用退出时的优雅停机和双发现文件清理。
 pub struct LocalApiManager {
-    mode: Arc<RwLock<LocalApiMode>>,
+    auth_state: Arc<RwLock<LocalApiAuthState>>,
     active: Mutex<Option<ActiveServer>>,
     /// 每次显式切换或关停递增：用于作废在锁外排队的过期启动任务，并避免已退出旧监听覆盖新模式。
     epoch: Arc<AtomicU64>,
-    /// 应用退出墓碑：置 true 后拒绝再拉起任何新监听，防止退出期残留指向死进程的 ipc.json。
+    /// 应用退出墓碑：置 true 后拒绝再拉起任何新监听，防止退出期残留指向死进程的发现文件。
     shutting_down: AtomicBool,
     source_locks: Arc<SourceCheckLocks>,
     translate_locks: Arc<ReleaseTranslateLocks>,
@@ -58,7 +68,7 @@ impl Default for LocalApiManager {
 impl LocalApiManager {
     pub fn new() -> Self {
         Self {
-            mode: Arc::new(RwLock::new(LocalApiMode::Off)),
+            auth_state: Arc::new(RwLock::new(LocalApiAuthState::default())),
             active: Mutex::new(None),
             epoch: Arc::new(AtomicU64::new(0)),
             shutting_down: AtomicBool::new(false),
@@ -67,57 +77,37 @@ impl LocalApiManager {
         }
     }
 
+    pub fn current_policy(&self) -> LocalApiPolicy {
+        self.auth_state
+            .read()
+            .map(|g| g.policy)
+            .unwrap_or_default()
+    }
+
     pub fn current_mode(&self) -> LocalApiMode {
-        self.mode.read().map(|g| *g).unwrap_or(LocalApiMode::Off)
+        self.current_policy().external
+    }
+
+    #[cfg(test)]
+    pub fn current_internal_mode(&self) -> LocalApiMode {
+        self.current_policy().internal
     }
 
     pub fn translate_locks(&self) -> Arc<ReleaseTranslateLocks> {
         Arc::clone(&self.translate_locks)
     }
 
-    /// 供 Tauri 同步 `setup` 钩子调用：在后台异步启动控制面，不阻塞主 UI 线程。
-    /// 若在异步任务真正进入锁之前已经发生过 `shutdown()` / 模式切换 / 应用退出，则自动放弃。
-    pub fn spawn_apply_mode_for_app(
-        self: &Arc<Self>,
-        app: tauri::AppHandle,
-        db: DbPool,
-        next_poll_at: Arc<AtomicI64>,
-        deepseek_semaphore: Arc<tokio::sync::Semaphore>,
-        mode: LocalApiMode,
-    ) {
-        let expected_epoch = self.epoch.load(Ordering::Acquire);
-        let manager = Arc::clone(self);
-        tauri::async_runtime::spawn(async move {
-            let discovery_path = crate::db::init::app_data_dir().join(DEFAULT_DISCOVERY_FILENAME);
-            let ctx = Arc::new(HandlerContext {
-                db,
-                next_poll_at,
-                deepseek_semaphore,
-                emitter: Arc::new(app.clone()) as Arc<dyn Emitter>,
-                poll_runner: Arc::new(TauriPollRunner::new(app)),
-                source_locks: Arc::clone(&manager.source_locks),
-                translate_locks: Arc::clone(&manager.translate_locks),
-                app_version: env!("CARGO_PKG_VERSION").to_string(),
-            });
-            if let Err(e) = manager
-                .apply_mode_with_context_inner(ctx, discovery_path, mode, Some(expected_epoch))
-                .await
-            {
-                log::error!("local_api: 启动时切换模式 {:?} 失败: {}", mode, e);
-            }
-        });
-    }
-
-    /// 按设置值热切换控制面状态（在设置保存等异步命令中调用，失败向上暴露）。
-    pub async fn apply_mode_for_app(
+    fn build_app_context(
         &self,
         app: tauri::AppHandle,
         db: DbPool,
         next_poll_at: Arc<AtomicI64>,
         deepseek_semaphore: Arc<tokio::sync::Semaphore>,
-        mode: LocalApiMode,
-    ) -> std::io::Result<()> {
-        let discovery_path = crate::db::init::app_data_dir().join(DEFAULT_DISCOVERY_FILENAME);
+        agent_runtime: Arc<AgentRuntimeTracker>,
+    ) -> (Arc<HandlerContext>, PathBuf, PathBuf) {
+        let data_dir = crate::db::init::app_data_dir();
+        let external_path = data_dir.join(DEFAULT_DISCOVERY_FILENAME);
+        let internal_path = data_dir.join(DEFAULT_INTERNAL_DISCOVERY_FILENAME);
         let ctx = Arc::new(HandlerContext {
             db,
             next_poll_at,
@@ -126,80 +116,308 @@ impl LocalApiManager {
             poll_runner: Arc::new(TauriPollRunner::new(app)),
             source_locks: Arc::clone(&self.source_locks),
             translate_locks: Arc::clone(&self.translate_locks),
+            agent_runtime,
             app_version: env!("CARGO_PKG_VERSION").to_string(),
         });
-        self.apply_mode_with_context(ctx, discovery_path, mode)
-            .await
-            .map(|_| ())
+        (ctx, external_path, internal_path)
     }
 
-    /// 供生产与测试共用的可注入核心入口。
-    /// 整个“更新 mode + 启停监听 + 写/删 ipc.json”串行化在异步 `self.active` 锁内，
-    /// 避免快速热切换时并发交错删掉新实例发现文件，同时不阻塞 Tokio worker 线程。
+    /// 供 Tauri 同步 `setup` 钩子调用：在后台异步启动控制面，不阻塞主 UI 线程。
+    /// 若在异步任务真正进入锁之前已经发生过 `shutdown()` / 策略切换 / 应用退出，则自动放弃。
+    pub fn spawn_apply_policy_for_app(
+        self: &Arc<Self>,
+        app: tauri::AppHandle,
+        db: DbPool,
+        next_poll_at: Arc<AtomicI64>,
+        deepseek_semaphore: Arc<tokio::sync::Semaphore>,
+        agent_runtime: Arc<AgentRuntimeTracker>,
+        policy: LocalApiPolicy,
+    ) {
+        let expected_epoch = self.epoch.load(Ordering::Acquire);
+        let manager = Arc::clone(self);
+        tauri::async_runtime::spawn(async move {
+            let (ctx, external_path, internal_path) = manager.build_app_context(
+                app,
+                db,
+                next_poll_at,
+                deepseek_semaphore,
+                agent_runtime,
+            );
+            if let Err(e) = manager
+                .apply_policy_update_inner(
+                    ctx,
+                    external_path,
+                    internal_path,
+                    PolicyUpdate::Full(policy),
+                    Some(expected_epoch),
+                )
+                .await
+            {
+                log::error!("local_api: 启动时应用策略 {:?} 失败: {}", policy, e);
+            }
+        });
+    }
+
+    /// 按完整策略热切换控制面状态（例如备份失败恢复前快照）。
+    pub async fn apply_policy_for_app(
+        &self,
+        app: tauri::AppHandle,
+        db: DbPool,
+        next_poll_at: Arc<AtomicI64>,
+        deepseek_semaphore: Arc<tokio::sync::Semaphore>,
+        agent_runtime: Arc<AgentRuntimeTracker>,
+        policy: LocalApiPolicy,
+    ) -> std::io::Result<()> {
+        let (ctx, external_path, internal_path) =
+            self.build_app_context(app, db, next_poll_at, deepseek_semaphore, agent_runtime);
+        self.apply_policy_update_inner(
+            ctx,
+            external_path,
+            internal_path,
+            PolicyUpdate::Full(policy),
+            None,
+        )
+        .await
+        .map(|_| ())
+    }
+
+    /// 仅热切换外部控制面模式（锁内保留当前内置 Agent 通道策略）。
+    pub async fn apply_external_mode_for_app(
+        &self,
+        app: tauri::AppHandle,
+        db: DbPool,
+        next_poll_at: Arc<AtomicI64>,
+        deepseek_semaphore: Arc<tokio::sync::Semaphore>,
+        agent_runtime: Arc<AgentRuntimeTracker>,
+        mode: LocalApiMode,
+    ) -> std::io::Result<()> {
+        let (ctx, external_path, internal_path) =
+            self.build_app_context(app, db, next_poll_at, deepseek_semaphore, agent_runtime);
+        self.apply_policy_update_inner(
+            ctx,
+            external_path,
+            internal_path,
+            PolicyUpdate::External(mode),
+            None,
+        )
+        .await
+        .map(|_| ())
+    }
+
+    /// 仅热切换内置 Agent 本地控制面模式（锁内保留当前外部通道策略）。
+    pub async fn apply_internal_mode_for_app(
+        &self,
+        app: tauri::AppHandle,
+        db: DbPool,
+        next_poll_at: Arc<AtomicI64>,
+        deepseek_semaphore: Arc<tokio::sync::Semaphore>,
+        agent_runtime: Arc<AgentRuntimeTracker>,
+        mode: LocalApiMode,
+    ) -> std::io::Result<()> {
+        let (ctx, external_path, internal_path) =
+            self.build_app_context(app, db, next_poll_at, deepseek_semaphore, agent_runtime);
+        self.apply_policy_update_inner(
+            ctx,
+            external_path,
+            internal_path,
+            PolicyUpdate::Internal(mode),
+            None,
+        )
+        .await
+        .map(|_| ())
+    }
+
+    /// 供生产与测试共用的可注入核心入口（单外部通道便捷封装）。
+    #[cfg(test)]
     pub async fn apply_mode_with_context(
         &self,
         ctx: Arc<HandlerContext>,
         discovery_path: PathBuf,
         mode: LocalApiMode,
     ) -> std::io::Result<Option<DiscoveryInfo>> {
-        self.apply_mode_with_context_inner(ctx, discovery_path, mode, None)
-            .await
+        let internal_path = discovery_path.with_file_name(DEFAULT_INTERNAL_DISCOVERY_FILENAME);
+        let (ext, _) = self
+            .apply_policy_update_inner(
+                ctx,
+                discovery_path,
+                internal_path,
+                PolicyUpdate::Full(LocalApiPolicy {
+                    external: mode,
+                    internal: LocalApiMode::Off,
+                }),
+                None,
+            )
+            .await?;
+        Ok(ext)
     }
 
-    async fn apply_mode_with_context_inner(
+    #[cfg(test)]
+    pub async fn apply_policy_with_context(
         &self,
         ctx: Arc<HandlerContext>,
-        discovery_path: PathBuf,
+        external_discovery_path: PathBuf,
+        internal_discovery_path: PathBuf,
+        policy: LocalApiPolicy,
+    ) -> std::io::Result<(Option<DiscoveryInfo>, Option<DiscoveryInfo>)> {
+        self.apply_policy_update_inner(
+            ctx,
+            external_discovery_path,
+            internal_discovery_path,
+            PolicyUpdate::Full(policy),
+            None,
+        )
+        .await
+    }
+
+    #[cfg(test)]
+    pub async fn apply_external_mode_with_context(
+        &self,
+        ctx: Arc<HandlerContext>,
+        external_discovery_path: PathBuf,
+        internal_discovery_path: PathBuf,
         mode: LocalApiMode,
+    ) -> std::io::Result<(Option<DiscoveryInfo>, Option<DiscoveryInfo>)> {
+        self.apply_policy_update_inner(
+            ctx,
+            external_discovery_path,
+            internal_discovery_path,
+            PolicyUpdate::External(mode),
+            None,
+        )
+        .await
+    }
+
+    #[cfg(test)]
+    pub async fn apply_internal_mode_with_context(
+        &self,
+        ctx: Arc<HandlerContext>,
+        external_discovery_path: PathBuf,
+        internal_discovery_path: PathBuf,
+        mode: LocalApiMode,
+    ) -> std::io::Result<(Option<DiscoveryInfo>, Option<DiscoveryInfo>)> {
+        self.apply_policy_update_inner(
+            ctx,
+            external_discovery_path,
+            internal_discovery_path,
+            PolicyUpdate::Internal(mode),
+            None,
+        )
+        .await
+    }
+
+    async fn apply_policy_update_inner(
+        &self,
+        ctx: Arc<HandlerContext>,
+        external_discovery_path: PathBuf,
+        internal_discovery_path: PathBuf,
+        update: PolicyUpdate,
         expected_epoch: Option<u64>,
-    ) -> std::io::Result<Option<DiscoveryInfo>> {
+    ) -> std::io::Result<(Option<DiscoveryInfo>, Option<DiscoveryInfo>)> {
         let mut active_guard = self.active.lock().await;
 
         if let Some(expected) = expected_epoch {
             if self.shutting_down.load(Ordering::Acquire)
                 || self.epoch.load(Ordering::Acquire) != expected
             {
-                return Ok(None);
+                return Ok((None, None));
             }
         }
 
-        if self.shutting_down.load(Ordering::Acquire) && mode.is_enabled() {
+        let prev_policy = self.current_policy();
+        let next_policy = match update {
+            PolicyUpdate::Full(p) => p,
+            PolicyUpdate::External(external) => LocalApiPolicy {
+                external,
+                internal: prev_policy.internal,
+            },
+            PolicyUpdate::Internal(internal) => LocalApiPolicy {
+                external: prev_policy.external,
+                internal,
+            },
+        };
+
+        if self.shutting_down.load(Ordering::Acquire) && next_policy.any_enabled() {
             return Err(std::io::Error::other("Local API manager is shutting down"));
         }
 
         let current_epoch = self.epoch.fetch_add(1, Ordering::AcqRel) + 1;
 
-        if !mode.is_enabled() {
-            if let Ok(mut guard) = self.mode.write() {
-                *guard = mode;
+        if !next_policy.any_enabled() {
+            if let Ok(mut guard) = self.auth_state.write() {
+                *guard = LocalApiAuthState::default();
             }
             stop_active_locked(&mut active_guard);
-            return Ok(None);
+            return Ok((None, None));
         }
 
-        if let Some(ref active) = *active_guard {
+        if let Some(ref mut active) = *active_guard {
             if active.running.load(Ordering::Acquire) {
-                // 服务已在运行：仅更新 mode，若发现文件缺失则自动重写自愈
-                if relwatch_ipc::read_discovery(&active.discovery_path).is_err() {
-                    write_discovery_atomic(&active.discovery_path, &active.info)?;
+                let prev_ext_token = active.external_info.token.clone();
+                let prev_int_token = active.internal_info.token.clone();
+                let prev_state = self
+                    .auth_state
+                    .read()
+                    .map(|g| g.clone())
+                    .unwrap_or_default();
+
+                // 仅在通道发生 Off <-> On 开关切换时轮换对应 token，防止此前已关闭通道的旧 token 复活；
+                // ReadOnly <-> ReadWrite 同通道热切保持 token 不变，避免正在连接的客户端中断。
+                if prev_policy.external.is_enabled() != next_policy.external.is_enabled() {
+                    active.external_info.token = generate_hex_bytes(32);
                 }
-                if let Ok(mut guard) = self.mode.write() {
-                    *guard = mode;
+                if prev_policy.internal.is_enabled() != next_policy.internal.is_enabled() {
+                    active.internal_info.token = generate_hex_bytes(32);
                 }
-                return Ok(Some(active.info.clone()));
+
+                // 先原子更新内存鉴权状态，再同步发现文件：
+                // - 关闭通道立刻失效（无 fail-open 窗口）
+                // - 新开启通道的新 token 落盘前无人知晓，落盘瞬间立即可用（无 UNAUTHORIZED 竞态）
+                if let Ok(mut guard) = self.auth_state.write() {
+                    *guard = LocalApiAuthState {
+                        policy: next_policy,
+                        external_token: active.external_info.token.clone(),
+                        internal_token: active.internal_info.token.clone(),
+                    };
+                }
+
+                if let Err(e) = sync_discovery_files(next_policy, active) {
+                    // 发现文件同步失败时在同一把 active 锁内补偿回滚，绝不波及另一条已运行通道
+                    active.external_info.token = prev_ext_token;
+                    active.internal_info.token = prev_int_token;
+                    if let Ok(mut guard) = self.auth_state.write() {
+                        *guard = prev_state;
+                    }
+                    let _ = sync_discovery_files(prev_policy, active);
+                    return Err(e);
+                }
+
+                let ext = next_policy
+                    .external
+                    .is_enabled()
+                    .then(|| active.external_info.clone());
+                let int = next_policy
+                    .internal
+                    .is_enabled()
+                    .then(|| active.internal_info.clone());
+                return Ok((ext, int));
             }
             // 旧任务已异常退出，先清理残留记录再重建
             stop_active_locked(&mut active_guard);
         }
 
-        if let Ok(mut guard) = self.mode.write() {
-            *guard = mode;
+        let external_token = generate_hex_bytes(32);
+        let internal_token = generate_hex_bytes(32);
+        if let Ok(mut guard) = self.auth_state.write() {
+            *guard = LocalApiAuthState {
+                policy: next_policy,
+                external_token: external_token.clone(),
+                internal_token: internal_token.clone(),
+            };
         }
-
-        let token = generate_hex_bytes(32);
         // 管道/socket 名称使用独立随机后缀，避免在全局命名空间泄露 token 前缀
         let endpoint_suffix = generate_hex_bytes(6);
         let pid = std::process::id();
+        let started_at = chrono::Utc::now().to_rfc3339();
 
         #[cfg(windows)]
         let (transport, endpoint) = (
@@ -218,28 +436,37 @@ impl LocalApiManager {
             )
         };
 
-        let info = DiscoveryInfo {
+        let external_info = DiscoveryInfo {
             protocol_version: PROTOCOL_VERSION,
             app_version: ctx.app_version.clone(),
             pid,
-            started_at: chrono::Utc::now().to_rfc3339(),
+            started_at: started_at.clone(),
             transport,
             endpoint: endpoint.clone(),
-            token: token.clone(),
+            token: external_token.clone(),
+        };
+        let internal_info = DiscoveryInfo {
+            protocol_version: PROTOCOL_VERSION,
+            app_version: ctx.app_version.clone(),
+            pid,
+            started_at,
+            transport,
+            endpoint: endpoint.clone(),
+            token: internal_token.clone(),
         };
 
         let runtime = Arc::new(ServerRuntime {
-            token,
-            mode: Arc::clone(&self.mode),
+            auth_state: Arc::clone(&self.auth_state),
             ctx,
         });
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
         let running = Arc::new(AtomicBool::new(true));
         let running_for_task = Arc::clone(&running);
-        let mode_for_task = Arc::clone(&self.mode);
+        let auth_state_for_task = Arc::clone(&self.auth_state);
         let epoch_for_task = Arc::clone(&self.epoch);
         let endpoint_for_task = endpoint;
-        let discovery_for_task = discovery_path.clone();
+        let ext_discovery_for_task = external_discovery_path.clone();
+        let int_discovery_for_task = internal_discovery_path.clone();
         let (ready_tx, ready_rx) = tokio::sync::oneshot::channel::<std::io::Result<()>>();
         #[cfg(unix)]
         let exclusive_dir_for_task = owned_socket_dir.is_some();
@@ -261,19 +488,24 @@ impl LocalApiManager {
             if let Err(e) = res {
                 log::error!("local_api: 监听循环异常退出: {}", e);
                 if epoch_for_task.load(Ordering::Acquire) == current_epoch {
-                    if let Ok(mut guard) = mode_for_task.write() {
-                        *guard = LocalApiMode::Off;
+                    if let Ok(mut guard) = auth_state_for_task.write() {
+                        *guard = LocalApiAuthState::default();
                     }
                 }
                 let _ = remove_discovery_if_matches(
-                    &discovery_for_task,
+                    &ext_discovery_for_task,
+                    std::process::id(),
+                    Some(&endpoint_for_task),
+                );
+                let _ = remove_discovery_if_matches(
+                    &int_discovery_for_task,
                     std::process::id(),
                     Some(&endpoint_for_task),
                 );
             }
         });
 
-        // 异步等待首个 Named Pipe 实例创建 / UnixListener::bind 完成后再发布 ipc.json，
+        // 异步等待首个 Named Pipe 实例创建 / UnixListener::bind 完成后再发布发现文件，
         // 消除启动瞬间读到未就绪端点的竞态，同时避免在 Tokio worker 上同步阻塞。
         let ready_result = match tokio::time::timeout(STARTUP_READY_TIMEOUT, ready_rx).await {
             Ok(Ok(res)) => res,
@@ -290,39 +522,55 @@ impl LocalApiManager {
             task.abort();
             running.store(false, Ordering::Release);
             // 此时无任何活跃监听器：如实置为 Off，不回退到可能同样已不存在的旧模式。
-            if let Ok(mut guard) = self.mode.write() {
-                *guard = LocalApiMode::Off;
+            if let Ok(mut guard) = self.auth_state.write() {
+                *guard = LocalApiAuthState::default();
             }
             #[cfg(unix)]
             cleanup_unix_socket(&socket_path, owned_socket_dir.as_deref());
             return Err(e);
         }
 
-        if let Err(e) = write_discovery_atomic(&discovery_path, &info) {
-            let _ = shutdown_tx.send(true);
-            task.abort();
-            running.store(false, Ordering::Release);
-            if let Ok(mut guard) = self.mode.write() {
-                *guard = LocalApiMode::Off;
-            }
-            #[cfg(unix)]
-            cleanup_unix_socket(&socket_path, owned_socket_dir.as_deref());
-            return Err(e);
-        }
-
-        *active_guard = Some(ActiveServer {
+        let active = ActiveServer {
             shutdown_tx,
             task,
             running,
-            discovery_path,
-            info: info.clone(),
+            external_discovery_path,
+            external_info: external_info.clone(),
+            internal_discovery_path,
+            internal_info: internal_info.clone(),
             #[cfg(unix)]
             socket_path,
             #[cfg(unix)]
             owned_socket_dir,
-        });
+        };
 
-        Ok(Some(info))
+        if let Err(e) = sync_discovery_files(next_policy, &active) {
+            let _ = active.shutdown_tx.send(true);
+            active.task.abort();
+            active.running.store(false, Ordering::Release);
+            let _ = remove_discovery_if_matches(
+                &active.external_discovery_path,
+                pid,
+                Some(&active.external_info.endpoint),
+            );
+            let _ = remove_discovery_if_matches(
+                &active.internal_discovery_path,
+                pid,
+                Some(&active.internal_info.endpoint),
+            );
+            if let Ok(mut guard) = self.auth_state.write() {
+                *guard = LocalApiAuthState::default();
+            }
+            #[cfg(unix)]
+            cleanup_unix_socket(&active.socket_path, active.owned_socket_dir.as_deref());
+            return Err(e);
+        }
+
+        *active_guard = Some(active);
+
+        let ext = next_policy.external.is_enabled().then_some(external_info);
+        let int = next_policy.internal.is_enabled().then_some(internal_info);
+        Ok((ext, int))
     }
 
     pub async fn shutdown(&self) {
@@ -330,8 +578,8 @@ impl LocalApiManager {
         let taken = {
             let mut active_guard = self.active.lock().await;
             self.epoch.fetch_add(1, Ordering::AcqRel);
-            if let Ok(mut guard) = self.mode.write() {
-                *guard = LocalApiMode::Off;
+            if let Ok(mut guard) = self.auth_state.write() {
+                *guard = LocalApiAuthState::default();
             }
             active_guard.take()
         };
@@ -340,20 +588,64 @@ impl LocalApiManager {
             let _ = tokio::time::timeout(std::time::Duration::from_millis(500), active.task).await;
             active.running.store(false, Ordering::Release);
             let _ = remove_discovery_if_matches(
-                &active.discovery_path,
+                &active.external_discovery_path,
                 std::process::id(),
-                Some(&active.info.endpoint),
+                Some(&active.external_info.endpoint),
+            );
+            let _ = remove_discovery_if_matches(
+                &active.internal_discovery_path,
+                std::process::id(),
+                Some(&active.internal_info.endpoint),
             );
             #[cfg(unix)]
             cleanup_unix_socket(&active.socket_path, active.owned_socket_dir.as_deref());
         }
     }
 
-    /// 应用退出专用关停：置位退出墓碑后关停活跃服务，防止尚未启动完成的后台任务在退出后残留 `ipc.json`。
+    /// 应用退出专用关停：置位退出墓碑后关停活跃服务，防止尚未启动完成的后台任务在退出后残留发现文件。
     pub async fn shutdown_for_exit(&self) {
         self.shutting_down.store(true, Ordering::Release);
         self.shutdown().await;
     }
+}
+
+fn discovery_matches_disk(path: &std::path::Path, expected: &DiscoveryInfo) -> bool {
+    let Ok(existing) = relwatch_ipc::read_discovery(path) else {
+        return false;
+    };
+    existing.protocol_version == expected.protocol_version
+        && existing.pid == expected.pid
+        && existing.endpoint == expected.endpoint
+        && existing.token == expected.token
+}
+
+fn sync_discovery_files(policy: LocalApiPolicy, active: &ActiveServer) -> std::io::Result<()> {
+    let pid = std::process::id();
+    if policy.external.is_enabled() {
+        if !discovery_matches_disk(&active.external_discovery_path, &active.external_info) {
+            write_discovery_atomic(&active.external_discovery_path, &active.external_info)?;
+        }
+    } else {
+        let _ = remove_discovery_if_matches(
+            &active.external_discovery_path,
+            pid,
+            Some(&active.external_info.endpoint),
+        );
+    }
+
+    if policy.internal.is_enabled() {
+        if !discovery_matches_disk(&active.internal_discovery_path, &active.internal_info) {
+            write_discovery_atomic(&active.internal_discovery_path, &active.internal_info)?;
+        }
+    } else {
+        let _ = remove_discovery_if_matches(
+            &active.internal_discovery_path,
+            pid,
+            Some(&active.internal_info.endpoint),
+        );
+    }
+
+    Ok(())
 }
 
 fn stop_active_locked(active_guard: &mut Option<ActiveServer>) {
@@ -362,9 +654,14 @@ fn stop_active_locked(active_guard: &mut Option<ActiveServer>) {
         active.task.abort();
         active.running.store(false, Ordering::Release);
         let _ = remove_discovery_if_matches(
-            &active.discovery_path,
+            &active.external_discovery_path,
             std::process::id(),
-            Some(&active.info.endpoint),
+            Some(&active.external_info.endpoint),
+        );
+        let _ = remove_discovery_if_matches(
+            &active.internal_discovery_path,
+            std::process::id(),
+            Some(&active.internal_info.endpoint),
         );
         #[cfg(unix)]
         cleanup_unix_socket(&active.socket_path, active.owned_socket_dir.as_deref());
@@ -433,11 +730,23 @@ mod tests {
     struct MockPollRunner {
         in_progress: AtomicBool,
         fail_in_progress: AtomicBool,
+        last_suppress: std::sync::Mutex<Option<bool>>,
+    }
+
+    impl MockPollRunner {
+        fn new(in_progress: bool, fail_in_progress: bool) -> Self {
+            Self {
+                in_progress: AtomicBool::new(in_progress),
+                fail_in_progress: AtomicBool::new(fail_in_progress),
+                last_suppress: std::sync::Mutex::new(None),
+            }
+        }
     }
 
     #[async_trait]
     impl PollRunner for MockPollRunner {
-        async fn trigger_poll(&self) -> Result<crate::types::PollResult, String> {
+        async fn trigger_poll(&self, suppress_automation: bool) -> Result<crate::types::PollResult, String> {
+            *self.last_suppress.lock().unwrap() = Some(suppress_automation);
             if self.fail_in_progress.load(Ordering::Relaxed) {
                 return Err("err.poll_in_progress".into());
             }
@@ -446,7 +755,12 @@ mod tests {
             })
         }
 
-        async fn check_single_source(&self, _source_id: i64) -> Result<crate::types::PollResult, String> {
+        async fn check_single_source(
+            &self,
+            _source_id: i64,
+            suppress_automation: bool,
+        ) -> Result<crate::types::PollResult, String> {
+            *self.last_suppress.lock().unwrap() = Some(suppress_automation);
             Ok(crate::types::PollResult {
                 new_releases: vec![],
             })
@@ -518,10 +832,7 @@ mod tests {
         };
 
         let emitter = Arc::new(NoopEmitter::new());
-        let poll_runner = Arc::new(MockPollRunner {
-            in_progress: AtomicBool::new(false),
-            fail_in_progress: AtomicBool::new(false),
-        });
+        let poll_runner = Arc::new(MockPollRunner::new(false, false));
         let manager = LocalApiManager::new();
         let next_poll = Arc::new(AtomicI64::new(chrono::Utc::now().timestamp() + 120));
         let ctx = Arc::new(HandlerContext {
@@ -532,6 +843,7 @@ mod tests {
             poll_runner: poll_runner.clone(),
             source_locks: Arc::clone(&manager.source_locks),
             translate_locks: Arc::clone(&manager.translate_locks),
+            agent_runtime: Arc::new(AgentRuntimeTracker::new()),
             app_version: "1.24.0".into(),
         });
 
@@ -654,7 +966,8 @@ mod tests {
         assert_eq!(info2.token, info.token);
         assert!(discovery_path.exists());
 
-        // ReadWrite 下内置 Agent (agent_depth > 0) 查询 capabilities 应自动隐藏不可调用方法
+        // 外部嵌套 Agent (external token + agent_depth > 0) 即使内置通道关闭，仍按外部策略裁剪 capabilities，
+        // 自动隐藏 poll.run / sources.add 等递归高危方法，避免破坏既有外部嵌套调用契约。
         let mut nested_caps_req = mk_req("system.capabilities", json!({}));
         nested_caps_req.client.agent_depth = 1;
         let nested_caps = call_local_api(&info, &nested_caps_req).await;
@@ -788,12 +1101,10 @@ mod tests {
             next_poll_at: Arc::new(AtomicI64::new(0)),
             deepseek_semaphore: Arc::new(tokio::sync::Semaphore::new(2)),
             emitter: Arc::new(NoopEmitter::new()),
-            poll_runner: Arc::new(MockPollRunner {
-                in_progress: AtomicBool::new(false),
-                fail_in_progress: AtomicBool::new(false),
-            }),
+            poll_runner: Arc::new(MockPollRunner::new(false, false)),
             source_locks: Arc::clone(&manager.source_locks),
             translate_locks: Arc::clone(&manager.translate_locks),
+            agent_runtime: Arc::new(AgentRuntimeTracker::new()),
             app_version: "1.24.0".into(),
         });
         let test_dir = std::env::temp_dir().join(format!(
@@ -835,12 +1146,10 @@ mod tests {
             next_poll_at: Arc::new(AtomicI64::new(0)),
             deepseek_semaphore: Arc::new(tokio::sync::Semaphore::new(2)),
             emitter: Arc::new(NoopEmitter::new()),
-            poll_runner: Arc::new(MockPollRunner {
-                in_progress: AtomicBool::new(false),
-                fail_in_progress: AtomicBool::new(false),
-            }),
+            poll_runner: Arc::new(MockPollRunner::new(false, false)),
             source_locks: Arc::clone(&manager.source_locks),
             translate_locks: Arc::clone(&manager.translate_locks),
+            agent_runtime: Arc::new(AgentRuntimeTracker::new()),
             app_version: "1.24.0".into(),
         });
         let test_dir = std::env::temp_dir().join(format!(
@@ -988,10 +1297,7 @@ mod tests {
         };
 
         let emitter = Arc::new(NoopEmitter::new());
-        let poll_runner = Arc::new(MockPollRunner {
-            in_progress: AtomicBool::new(false),
-            fail_in_progress: AtomicBool::new(false),
-        });
+        let poll_runner = Arc::new(MockPollRunner::new(false, false));
         let manager = LocalApiManager::new();
         let ctx = Arc::new(HandlerContext {
             db: pool.clone(),
@@ -1001,6 +1307,7 @@ mod tests {
             poll_runner,
             source_locks: Arc::clone(&manager.source_locks),
             translate_locks: Arc::clone(&manager.translate_locks),
+            agent_runtime: Arc::new(AgentRuntimeTracker::new()),
             app_version: "1.24.0".into(),
         });
 
@@ -1210,12 +1517,10 @@ mod tests {
             next_poll_at: Arc::new(AtomicI64::new(chrono::Utc::now().timestamp() + 120)),
             deepseek_semaphore: Arc::new(tokio::sync::Semaphore::new(2)),
             emitter: Arc::new(NoopEmitter::new()),
-            poll_runner: Arc::new(MockPollRunner {
-                in_progress: AtomicBool::new(false),
-                fail_in_progress: AtomicBool::new(false),
-            }),
+            poll_runner: Arc::new(MockPollRunner::new(false, false)),
             source_locks: Arc::clone(&manager.source_locks),
             translate_locks: Arc::clone(&manager.translate_locks),
+            agent_runtime: Arc::new(AgentRuntimeTracker::new()),
             app_version: "1.24.0".into(),
         })
     }
@@ -1235,16 +1540,21 @@ mod tests {
         let initial_epoch = manager.epoch.load(Ordering::Acquire);
         // 模拟在 setup 异步启动拿到锁之前发生了一次 shutdown（如备份导入）
         manager.shutdown().await;
-        let skipped = manager
-            .apply_mode_with_context_inner(
+        let internal_discovery = test_dir.join(DEFAULT_INTERNAL_DISCOVERY_FILENAME);
+        let (skipped_ext, skipped_int) = manager
+            .apply_policy_update_inner(
                 Arc::clone(&ctx),
                 discovery.clone(),
-                LocalApiMode::ReadWrite,
+                internal_discovery.clone(),
+                PolicyUpdate::Full(LocalApiPolicy {
+                    external: LocalApiMode::ReadWrite,
+                    internal: LocalApiMode::Off,
+                }),
                 Some(initial_epoch),
             )
             .await
             .unwrap();
-        assert!(skipped.is_none(), "过期 epoch 启动任务必须被静默跳过");
+        assert!(skipped_ext.is_none() && skipped_int.is_none(), "过期 epoch 启动任务必须被静默跳过");
         assert_eq!(manager.current_mode(), LocalApiMode::Off);
         assert!(!discovery.exists());
 
@@ -1276,8 +1586,8 @@ mod tests {
         let manager = LocalApiManager::new();
         let ctx = make_simple_ctx(&pool, &manager);
         // 模拟旧 mode 为 ReadWrite 但无活跃监听器的状态
-        if let Ok(mut g) = manager.mode.write() {
-            *g = LocalApiMode::ReadWrite;
+        if let Ok(mut g) = manager.auth_state.write() {
+            g.policy.external = LocalApiMode::ReadWrite;
         }
 
         let res = manager
@@ -1290,6 +1600,447 @@ mod tests {
             "启动失败且无活跃监听时，current_mode() 必须如实置为 Off"
         );
 
+        let _ = std::fs::remove_dir_all(&test_dir);
+    }
+
+    #[tokio::test]
+    async fn dual_channel_internal_agent_and_runtime_recursion_guard_e2e() {
+        let pool = init_memory_pool().unwrap();
+        let rel_id = {
+            let conn = pool.get().unwrap();
+            let sid = crate::db::sources::add_source(&conn, "github", "org", "proj", "d").unwrap();
+            crate::db::releases::insert_release(
+                &conn,
+                sid,
+                "v1.0.0",
+                "Release 1.0",
+                "https://example.com/1",
+                "2026-12-12T00:00:00Z",
+                false,
+                Some("body"),
+            )
+            .unwrap()
+        };
+
+        let poll_runner = Arc::new(MockPollRunner::new(false, false));
+        let agent_runtime = Arc::new(AgentRuntimeTracker::new());
+        let manager = LocalApiManager::new();
+        let ctx = Arc::new(HandlerContext {
+            db: pool.clone(),
+            next_poll_at: Arc::new(AtomicI64::new(chrono::Utc::now().timestamp() + 60)),
+            deepseek_semaphore: Arc::new(tokio::sync::Semaphore::new(2)),
+            emitter: Arc::new(NoopEmitter::new()),
+            poll_runner: poll_runner.clone(),
+            source_locks: Arc::clone(&manager.source_locks),
+            translate_locks: Arc::clone(&manager.translate_locks),
+            agent_runtime: agent_runtime.clone(),
+            app_version: "1.25.0".into(),
+        });
+
+        let test_dir = std::env::temp_dir().join(format!(
+            "relwatch-dual-e2e-{}-{}",
+            std::process::id(),
+            generate_hex_bytes(4)
+        ));
+        let ext_path = test_dir.join("ipc.json");
+        let int_path = test_dir.join("ipc-internal.json");
+
+        // 1. 仅开启内置 Agent 只读反查（外部 Off）
+        let (ext_info, int_info) = manager
+            .apply_policy_with_context(
+                ctx.clone(),
+                ext_path.clone(),
+                int_path.clone(),
+                LocalApiPolicy {
+                    external: LocalApiMode::Off,
+                    internal: LocalApiMode::ReadOnly,
+                },
+            )
+            .await
+            .unwrap();
+        assert!(ext_info.is_none());
+        assert!(!ext_path.exists());
+        let int_info = int_info.expect("internal discovery written");
+        assert!(int_path.exists());
+
+        // 内部只读可查 system.capabilities（仅含只读且允许内部 Agent 的方法）
+        let caps_resp = call_local_api(
+            &int_info,
+            &RpcRequest {
+                protocol_version: PROTOCOL_VERSION,
+                id: "int-caps".into(),
+                token: int_info.token.clone(),
+                method: "system.capabilities".into(),
+                params: json!({}),
+                client: ClientInfo {
+                    name: "pi".into(),
+                    version: "1".into(),
+                    agent_depth: 0, // 即使伪造 0 也按内部通道裁决
+                },
+            },
+        )
+        .await;
+        assert!(caps_resp.ok);
+        let caps_data = caps_resp.data.unwrap();
+        assert_eq!(caps_data["mode"], "read_only");
+        let cap_names: Vec<&str> = caps_data["capabilities"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|c| c["method"].as_str())
+            .collect();
+        assert!(cap_names.contains(&"releases.list"));
+        assert!(!cap_names.contains(&"releases.mark"));
+        assert!(!cap_names.contains(&"poll.run"));
+
+        // 内部只读拒绝 releases.mark
+        let denied_mark = call_local_api(
+            &int_info,
+            &RpcRequest {
+                protocol_version: PROTOCOL_VERSION,
+                id: "int-mark-denied".into(),
+                token: int_info.token.clone(),
+                method: "releases.mark".into(),
+                params: json!({ "ids": [rel_id], "status": "clicked" }),
+                client: ClientInfo::default(),
+            },
+        )
+        .await;
+        assert!(!denied_mark.ok);
+        assert_eq!(denied_mark.error.unwrap().code, error_codes::PERMISSION_DENIED);
+
+        // 2. 热升级内部通道为 ReadWrite + 外部通道为 ReadWrite
+        let (ext_info, int_info_rw) = manager
+            .apply_policy_with_context(
+                ctx.clone(),
+                ext_path.clone(),
+                int_path.clone(),
+                LocalApiPolicy {
+                    external: LocalApiMode::ReadWrite,
+                    internal: LocalApiMode::ReadWrite,
+                },
+            )
+            .await
+            .unwrap();
+        let ext_info = ext_info.expect("external discovery written");
+        let int_info_rw = int_info_rw.expect("internal discovery preserved");
+        assert!(ext_path.exists());
+        assert_ne!(ext_info.token, int_info_rw.token);
+
+        // 内部读写允许安全写 releases.mark，但仍拒绝 poll.run
+        let ok_mark = call_local_api(
+            &int_info_rw,
+            &RpcRequest {
+                protocol_version: PROTOCOL_VERSION,
+                id: "int-mark-ok".into(),
+                token: int_info_rw.token.clone(),
+                method: "releases.mark".into(),
+                params: json!({ "ids": [rel_id], "status": "clicked" }),
+                client: ClientInfo::default(),
+            },
+        )
+        .await;
+        assert!(ok_mark.ok);
+
+        let blocked_poll = call_local_api(
+            &int_info_rw,
+            &RpcRequest {
+                protocol_version: PROTOCOL_VERSION,
+                id: "int-poll-blocked".into(),
+                token: int_info_rw.token.clone(),
+                method: "poll.run".into(),
+                params: json!({}),
+                client: ClientInfo::default(),
+            },
+        )
+        .await;
+        assert!(!blocked_poll.ok);
+        assert_eq!(
+            blocked_poll.error.unwrap().code,
+            error_codes::RECURSION_BLOCKED
+        );
+
+        // 3. 工作区交互式聊天活跃期间，外部正常 poll.run 不误杀自动化（suppress_automation = false）
+        let _chat_active = agent_runtime.enter_agent_run();
+        let ext_poll_chat = call_local_api(
+            &ext_info,
+            &RpcRequest {
+                protocol_version: PROTOCOL_VERSION,
+                id: "ext-poll-during-chat".into(),
+                token: ext_info.token.clone(),
+                method: "poll.run".into(),
+                params: json!({}),
+                client: ClientInfo::default(),
+            },
+        )
+        .await;
+        assert!(ext_poll_chat.ok);
+        assert_eq!(*poll_runner.last_suppress.lock().unwrap(), Some(false));
+        drop(_chat_active);
+
+        // 活跃自动化任务期间，外部 token 调用 poll.run 必须向 PollRunner 传递 suppress_automation = true
+        let _auto_active = agent_runtime.enter_automation_run();
+        let ext_poll = call_local_api(
+            &ext_info,
+            &RpcRequest {
+                protocol_version: PROTOCOL_VERSION,
+                id: "ext-poll-suppressed".into(),
+                token: ext_info.token.clone(),
+                method: "poll.run".into(),
+                params: json!({}),
+                client: ClientInfo::default(),
+            },
+        )
+        .await;
+        assert!(ext_poll.ok);
+        assert_eq!(*poll_runner.last_suppress.lock().unwrap(), Some(true));
+        drop(_auto_active);
+
+        // 无活跃自动化任务时，外部 poll.run 传递 suppress_automation = false
+        let ext_poll_normal = call_local_api(
+            &ext_info,
+            &RpcRequest {
+                protocol_version: PROTOCOL_VERSION,
+                id: "ext-poll-normal".into(),
+                token: ext_info.token.clone(),
+                method: "poll.run".into(),
+                params: json!({}),
+                client: ClientInfo::default(),
+            },
+        )
+        .await;
+        assert!(ext_poll_normal.ok);
+        assert_eq!(*poll_runner.last_suppress.lock().unwrap(), Some(false));
+
+        // 4. 关闭内部通道时仅清理 ipc-internal.json，外部通道继续存活
+        let (ext_still, int_gone) = manager
+            .apply_policy_with_context(
+                ctx,
+                ext_path.clone(),
+                int_path.clone(),
+                LocalApiPolicy {
+                    external: LocalApiMode::ReadOnly,
+                    internal: LocalApiMode::Off,
+                },
+            )
+            .await
+            .unwrap();
+        assert!(ext_still.is_some());
+        assert!(int_gone.is_none());
+        assert!(ext_path.exists());
+        assert!(!int_path.exists());
+
+        manager.shutdown().await;
+        assert!(!ext_path.exists());
+        let _ = std::fs::remove_dir_all(&test_dir);
+    }
+
+    #[tokio::test]
+    async fn stale_discovery_files_from_crash_are_overwritten_on_startup() {
+        let pool = init_memory_pool().unwrap();
+        let manager = LocalApiManager::new();
+        let ctx = Arc::new(HandlerContext {
+            db: pool,
+            next_poll_at: Arc::new(AtomicI64::new(0)),
+            deepseek_semaphore: Arc::new(tokio::sync::Semaphore::new(2)),
+            emitter: Arc::new(NoopEmitter::new()),
+            poll_runner: Arc::new(MockPollRunner::new(false, false)),
+            source_locks: Arc::clone(&manager.source_locks),
+            translate_locks: Arc::clone(&manager.translate_locks),
+            agent_runtime: Arc::new(AgentRuntimeTracker::new()),
+            app_version: "1.25.0".into(),
+        });
+
+        let test_dir = std::env::temp_dir().join(format!(
+            "relwatch-stale-disc-{}-{}",
+            std::process::id(),
+            generate_hex_bytes(4)
+        ));
+        let ext_path = test_dir.join("ipc.json");
+        let int_path = test_dir.join("ipc-internal.json");
+
+        // 模拟上次崩溃残留的合法发现文件（旧 pid / 旧 endpoint / 旧 token）
+        let stale_ext = DiscoveryInfo {
+            protocol_version: PROTOCOL_VERSION,
+            app_version: "1.24.0".into(),
+            pid: 999_999,
+            started_at: "2026-01-01T00:00:00Z".into(),
+            transport: TransportKind::NamedPipe,
+            endpoint: r"\\.\pipe\relwatch-ipc-stale-ext".into(),
+            token: "stale-ext-token".into(),
+        };
+        let stale_int = DiscoveryInfo {
+            protocol_version: PROTOCOL_VERSION,
+            app_version: "1.24.0".into(),
+            pid: 999_999,
+            started_at: "2026-01-01T00:00:00Z".into(),
+            transport: TransportKind::NamedPipe,
+            endpoint: r"\\.\pipe\relwatch-ipc-stale-int".into(),
+            token: "stale-int-token".into(),
+        };
+        write_discovery_atomic(&ext_path, &stale_ext).unwrap();
+        write_discovery_atomic(&int_path, &stale_int).unwrap();
+
+        let (ext_info, int_info) = manager
+            .apply_policy_with_context(
+                ctx,
+                ext_path.clone(),
+                int_path.clone(),
+                LocalApiPolicy {
+                    external: LocalApiMode::ReadOnly,
+                    internal: LocalApiMode::ReadOnly,
+                },
+            )
+            .await
+            .unwrap();
+        let ext_info = ext_info.unwrap();
+        let int_info = int_info.unwrap();
+
+        let disk_ext = relwatch_ipc::read_discovery(&ext_path).unwrap();
+        let disk_int = relwatch_ipc::read_discovery(&int_path).unwrap();
+        assert_eq!(disk_ext.pid, std::process::id());
+        assert_eq!(disk_ext.endpoint, ext_info.endpoint);
+        assert_eq!(disk_ext.token, ext_info.token);
+        assert_ne!(disk_ext.token, stale_ext.token);
+
+        assert_eq!(disk_int.pid, std::process::id());
+        assert_eq!(disk_int.endpoint, int_info.endpoint);
+        assert_eq!(disk_int.token, int_info.token);
+        assert_ne!(disk_int.token, stale_int.token);
+
+        manager.shutdown().await;
+        let _ = std::fs::remove_dir_all(&test_dir);
+    }
+
+    #[tokio::test]
+    async fn incremental_channel_updates_isolate_each_other_and_rotate_tokens_on_toggle() {
+        let pool = init_memory_pool().unwrap();
+        let manager = LocalApiManager::new();
+        let ctx = Arc::new(HandlerContext {
+            db: pool,
+            next_poll_at: Arc::new(AtomicI64::new(0)),
+            deepseek_semaphore: Arc::new(tokio::sync::Semaphore::new(2)),
+            emitter: Arc::new(NoopEmitter::new()),
+            poll_runner: Arc::new(MockPollRunner::new(false, false)),
+            source_locks: Arc::clone(&manager.source_locks),
+            translate_locks: Arc::clone(&manager.translate_locks),
+            agent_runtime: Arc::new(AgentRuntimeTracker::new()),
+            app_version: "1.25.0".into(),
+        });
+
+        let test_dir = std::env::temp_dir().join(format!(
+            "relwatch-inc-toggle-{}-{}",
+            std::process::id(),
+            generate_hex_bytes(4)
+        ));
+        let ext_path = test_dir.join("ipc.json");
+        let int_path = test_dir.join("ipc-internal.json");
+
+        // 1. 仅开启外部 ReadOnly
+        let (ext1, int1) = manager
+            .apply_external_mode_with_context(
+                ctx.clone(),
+                ext_path.clone(),
+                int_path.clone(),
+                LocalApiMode::ReadOnly,
+            )
+            .await
+            .unwrap();
+        let ext1 = ext1.unwrap();
+        assert!(int1.is_none());
+        assert_eq!(manager.current_mode(), LocalApiMode::ReadOnly);
+        assert_eq!(manager.current_internal_mode(), LocalApiMode::Off);
+
+        // 2. 增量开启内部 ReadOnly，不得覆盖外部模式与外部 token
+        let (ext2, int2) = manager
+            .apply_internal_mode_with_context(
+                ctx.clone(),
+                ext_path.clone(),
+                int_path.clone(),
+                LocalApiMode::ReadOnly,
+            )
+            .await
+            .unwrap();
+        let ext2 = ext2.unwrap();
+        let int2 = int2.unwrap();
+        assert_eq!(ext2.token, ext1.token);
+        assert_eq!(manager.current_mode(), LocalApiMode::ReadOnly);
+        assert_eq!(manager.current_internal_mode(), LocalApiMode::ReadOnly);
+
+        // 3. 增量关闭内部通道，再重新开启内部通道 → 内部 token 必须轮换，旧内部 token 立即失效，外部 token 不变
+        let (ext3, int3) = manager
+            .apply_internal_mode_with_context(
+                ctx.clone(),
+                ext_path.clone(),
+                int_path.clone(),
+                LocalApiMode::Off,
+            )
+            .await
+            .unwrap();
+        assert_eq!(ext3.unwrap().token, ext1.token);
+        assert!(int3.is_none());
+        assert!(!int_path.exists());
+
+        let (ext4, int4) = manager
+            .apply_internal_mode_with_context(
+                ctx,
+                ext_path.clone(),
+                int_path.clone(),
+                LocalApiMode::ReadOnly,
+            )
+            .await
+            .unwrap();
+        let ext4 = ext4.unwrap();
+        let int4 = int4.unwrap();
+        assert_eq!(ext4.token, ext1.token);
+        assert_ne!(int4.token, int2.token);
+
+        // 旧内部 token 已被轮换，拒绝访问
+        let stale_call = call_local_api(
+            &int2,
+            &RpcRequest {
+                protocol_version: PROTOCOL_VERSION,
+                id: "stale-int".into(),
+                token: int2.token.clone(),
+                method: "system.ping".into(),
+                params: json!({}),
+                client: ClientInfo::default(),
+            },
+        )
+        .await;
+        assert!(!stale_call.ok);
+        assert_eq!(stale_call.error.unwrap().code, error_codes::UNAUTHORIZED);
+
+        // 新内部 token 与未变动的外部 token 均可正常访问
+        let fresh_int_call = call_local_api(
+            &int4,
+            &RpcRequest {
+                protocol_version: PROTOCOL_VERSION,
+                id: "fresh-int".into(),
+                token: int4.token.clone(),
+                method: "system.ping".into(),
+                params: json!({}),
+                client: ClientInfo::default(),
+            },
+        )
+        .await;
+        assert!(fresh_int_call.ok);
+
+        let ext_call = call_local_api(
+            &ext4,
+            &RpcRequest {
+                protocol_version: PROTOCOL_VERSION,
+                id: "ext-ok".into(),
+                token: ext4.token.clone(),
+                method: "system.ping".into(),
+                params: json!({}),
+                client: ClientInfo::default(),
+            },
+        )
+        .await;
+        assert!(ext_call.ok);
+
+        manager.shutdown().await;
         let _ = std::fs::remove_dir_all(&test_dir);
     }
 }

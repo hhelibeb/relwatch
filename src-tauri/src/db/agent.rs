@@ -15,10 +15,10 @@ use serde::{Deserialize, Serialize};
 use specta::Type;
 
 use super::settings::{
-    get_setting_bool, get_setting_i64, get_setting_str, set_setting,
-    KEY_AGENT_BINARY, KEY_AGENT_ENABLED, KEY_AGENT_MAX_CONCURRENCY, KEY_AGENT_MODEL,
-    KEY_AGENT_PROMPT_SUFFIX, KEY_AGENT_SKILLS, KEY_AGENT_TIMEOUT_SECONDS, KEY_AGENT_TYPE,
-    KEY_AGENT_WORKING_DIR, KEY_AGENT_WS_WIDTH,
+    get_setting_bool, get_setting_i64, get_setting_str, set_setting, KEY_AGENT_BINARY,
+    KEY_AGENT_ENABLED, KEY_AGENT_LOCAL_API_READ, KEY_AGENT_LOCAL_API_WRITE,
+    KEY_AGENT_MAX_CONCURRENCY, KEY_AGENT_MODEL, KEY_AGENT_PROMPT_SUFFIX, KEY_AGENT_SKILLS,
+    KEY_AGENT_TIMEOUT_SECONDS, KEY_AGENT_TYPE, KEY_AGENT_WORKING_DIR, KEY_AGENT_WS_WIDTH,
 };
 use crate::error::{DbError, DbResult};
 
@@ -50,6 +50,26 @@ pub struct AgentConfig {
     pub max_concurrency: i64,
     /// 全局 skill 备选列表（`@` 菜单数据源；运行前校验存在性）。
     pub skills: Vec<String>,
+    /// 是否允许内置 Agent（pi）通过本地控制面只读反查 RelWatch 数据（默认关闭）。
+    #[serde(default)]
+    pub local_api_read: bool,
+    /// 是否允许内置 Agent（pi）执行安全级写操作（翻译/标已读/旗标，须开启 `local_api_read`）。
+    #[serde(default)]
+    pub local_api_write: bool,
+}
+
+impl AgentConfig {
+    /// 计算内置 Agent 本地控制面的有效运行模式。
+    /// 总开关或反查关闭时强制 Off；反查开启且安全写开启时为 ReadWrite，否则 ReadOnly。
+    pub fn effective_internal_local_api_mode(&self) -> relwatch_ipc::LocalApiMode {
+        if !self.enabled || !self.local_api_read {
+            relwatch_ipc::LocalApiMode::Off
+        } else if self.local_api_write {
+            relwatch_ipc::LocalApiMode::ReadWrite
+        } else {
+            relwatch_ipc::LocalApiMode::ReadOnly
+        }
+    }
 }
 
 impl Default for AgentConfig {
@@ -64,6 +84,8 @@ impl Default for AgentConfig {
             timeout_seconds: 300,
             max_concurrency: DEFAULT_AGENT_MAX_CONCURRENCY,
             skills: Vec::new(),
+            local_api_read: false,
+            local_api_write: false,
         }
     }
 }
@@ -94,6 +116,9 @@ pub fn load_agent_config(conn: &Connection) -> DbResult<AgentConfig> {
         .into_iter()
         .filter(|s| !s.trim().is_empty())
         .collect();
+    let local_api_read = get_setting_bool(conn, KEY_AGENT_LOCAL_API_READ, false)?;
+    let local_api_write =
+        local_api_read && get_setting_bool(conn, KEY_AGENT_LOCAL_API_WRITE, false)?;
     Ok(AgentConfig {
         enabled: get_setting_bool(conn, KEY_AGENT_ENABLED, false)?,
         agent_type: {
@@ -109,6 +134,8 @@ pub fn load_agent_config(conn: &Connection) -> DbResult<AgentConfig> {
         max_concurrency: get_setting_i64(conn, KEY_AGENT_MAX_CONCURRENCY, DEFAULT_AGENT_MAX_CONCURRENCY)?
             .clamp(1, MAX_AGENT_CONCURRENCY),
         skills,
+        local_api_read,
+        local_api_write,
     })
 }
 
@@ -134,6 +161,8 @@ pub fn save_agent_config(conn: &mut Connection, cfg: &AgentConfig) -> DbResult<(
         .timeout_seconds
         .clamp(MIN_AGENT_TIMEOUT_SECONDS, MAX_AGENT_TIMEOUT_SECONDS);
     let max_concurrency = cfg.max_concurrency.clamp(1, MAX_AGENT_CONCURRENCY);
+    let local_api_read = cfg.local_api_read;
+    let local_api_write = local_api_read && cfg.local_api_write;
 
     let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     set_setting(&tx, KEY_AGENT_ENABLED, &cfg.enabled.to_string())?;
@@ -145,6 +174,8 @@ pub fn save_agent_config(conn: &mut Connection, cfg: &AgentConfig) -> DbResult<(
     set_setting(&tx, KEY_AGENT_TIMEOUT_SECONDS, &timeout.to_string())?;
     set_setting(&tx, KEY_AGENT_MAX_CONCURRENCY, &max_concurrency.to_string())?;
     set_setting(&tx, KEY_AGENT_SKILLS, &skills_json)?;
+    set_setting(&tx, KEY_AGENT_LOCAL_API_READ, &local_api_read.to_string())?;
+    set_setting(&tx, KEY_AGENT_LOCAL_API_WRITE, &local_api_write.to_string())?;
     tx.commit()?;
     Ok(())
 }
@@ -637,6 +668,8 @@ mod tests {
                 timeout_seconds: 120,
                 max_concurrency: 4,
                 skills: vec!["/s1".into(), "/s1".into(), "  /s2  ".into(), "".into()],
+                local_api_read: true,
+                local_api_write: true,
             },
         )
         .unwrap();
@@ -648,6 +681,30 @@ mod tests {
         assert_eq!(loaded.skills, vec!["/s1", "/s2"]);
         assert_eq!(loaded.timeout_seconds, 120);
         assert_eq!(loaded.max_concurrency, 4);
+        assert!(loaded.local_api_read);
+        assert!(loaded.local_api_write);
+        assert_eq!(
+            loaded.effective_internal_local_api_mode(),
+            relwatch_ipc::LocalApiMode::ReadWrite
+        );
+
+        // 关闭只读反查时，安全写开关自动归一为 false
+        save_agent_config(
+            &mut conn,
+            &AgentConfig {
+                local_api_read: false,
+                local_api_write: true,
+                ..loaded
+            },
+        )
+        .unwrap();
+        let normalized = load_agent_config(&conn).unwrap();
+        assert!(!normalized.local_api_read);
+        assert!(!normalized.local_api_write);
+        assert_eq!(
+            normalized.effective_internal_local_api_mode(),
+            relwatch_ipc::LocalApiMode::Off
+        );
     }
 
     #[test]
