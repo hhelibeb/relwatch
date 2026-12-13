@@ -2,7 +2,9 @@ use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::Path;
 
 use relwatch_ipc::dto::CapabilitiesResult;
-use relwatch_ipc::{error_codes, CapabilityScope, CapabilitySpec, RpcResponse, MAX_FRAME_BYTES};
+use relwatch_ipc::{
+    error_codes, CapabilityScope, CapabilitySpec, LocalApiMode, RpcResponse, MAX_FRAME_BYTES,
+};
 use serde_json::{json, Value};
 
 use crate::client::call_rpc;
@@ -221,11 +223,53 @@ fn format_rpc_payload(resp: &RpcResponse) -> Value {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ToolsSnapshot {
+    Unavailable,
+    Available(LocalApiMode),
+}
+
+/// 仅将明确表示「控制面离线/不可达/版本不兼容」的错误归为 Unavailable；
+/// `TIMEOUT` 可能是慢命令（如 `poll.run`）超时或连接并发满载，若据此触发 `list_changed`
+/// 会诱导客户端在饱和态重拉 `tools/list` 放大争用，因此刻意排除。
+fn is_unavailable_error_code(code: &str) -> bool {
+    matches!(
+        code,
+        error_codes::APP_NOT_RUNNING
+            | error_codes::STALE_IPC
+            | error_codes::UNAUTHORIZED
+            | error_codes::PROTOCOL_MISMATCH
+    )
+}
+
+fn infer_state_from_permission_denied(message: &str) -> Option<ToolsSnapshot> {
+    if message.contains("in 'off' mode") {
+        Some(ToolsSnapshot::Unavailable)
+    } else if message.contains("in 'read_only' mode") {
+        Some(ToolsSnapshot::Available(LocalApiMode::ReadOnly))
+    } else {
+        None
+    }
+}
+
+fn parse_mode_from_data(data: Option<&Value>) -> Option<LocalApiMode> {
+    let raw = data?.get("mode")?.as_str()?;
+    match raw {
+        "off" => Some(LocalApiMode::Off),
+        "read_only" => Some(LocalApiMode::ReadOnly),
+        "read_write" => Some(LocalApiMode::ReadWrite),
+        _ => None,
+    }
+}
+
 pub struct McpServer<F>
 where
     F: FnMut(&str, Value) -> RpcResponse,
 {
     rpc: F,
+    last_listed_tools: Option<ToolsSnapshot>,
+    notified_for_state: Option<ToolsSnapshot>,
+    pending_notifications: Vec<Value>,
 }
 
 impl<F> McpServer<F>
@@ -233,7 +277,72 @@ where
     F: FnMut(&str, Value) -> RpcResponse,
 {
     pub fn new(rpc: F) -> Self {
-        Self { rpc }
+        Self {
+            rpc,
+            last_listed_tools: None,
+            notified_for_state: None,
+            pending_notifications: Vec::new(),
+        }
+    }
+
+    pub fn drain_notifications(&mut self) -> Vec<Value> {
+        std::mem::take(&mut self.pending_notifications)
+    }
+
+    /// 以客户端最后一次 `tools/list` 看到的快照（`last_listed_tools`）为基线判断工具集是否变化，
+    /// 同一目标状态去重避免重复刷屏，待客户端重新调用 `tools/list` 后刷新基线。
+    fn observe_tools_state(&mut self, observed: ToolsSnapshot) {
+        let Some(listed) = self.last_listed_tools else {
+            return;
+        };
+        if observed == listed {
+            self.notified_for_state = None;
+            return;
+        }
+        if self.notified_for_state == Some(observed) {
+            return;
+        }
+        self.notified_for_state = Some(observed);
+        self.pending_notifications.push(json!({
+            "jsonrpc": "2.0",
+            "method": "notifications/tools/list_changed"
+        }));
+    }
+
+    fn observe_rpc_response(&mut self, method: &str, resp: &RpcResponse) {
+        if self.last_listed_tools.is_none() {
+            return;
+        }
+        if resp.ok {
+            if matches!(method, "system.ping" | "system.capabilities") {
+                if let Some(mode) = parse_mode_from_data(resp.data.as_ref()) {
+                    self.observe_tools_state(ToolsSnapshot::Available(mode));
+                }
+            } else if self.last_listed_tools == Some(ToolsSnapshot::Unavailable) {
+                let ping = (self.rpc)("system.ping", json!({}));
+                if ping.ok {
+                    if let Some(mode) = parse_mode_from_data(ping.data.as_ref()) {
+                        self.observe_tools_state(ToolsSnapshot::Available(mode));
+                    }
+                }
+            }
+        } else if let Some(ref err) = resp.error {
+            if is_unavailable_error_code(err.code.as_str()) {
+                self.observe_tools_state(ToolsSnapshot::Unavailable);
+            } else if err.code == error_codes::PERMISSION_DENIED {
+                if let Some(inferred) = infer_state_from_permission_denied(&err.message) {
+                    self.observe_tools_state(inferred);
+                }
+            }
+        }
+    }
+
+    fn handle_ping(&mut self, id: Value) -> Value {
+        if self.last_listed_tools.is_some() {
+            let ping_resp = (self.rpc)("system.ping", json!({}));
+            self.observe_rpc_response("system.ping", &ping_resp);
+        }
+        jsonrpc_result(id, json!({}))
     }
 
     fn fetch_capabilities(&mut self) -> Result<CapabilitiesResult, Box<RpcResponse>> {
@@ -292,7 +401,7 @@ where
 
         let resp = match method {
             "initialize" => self.handle_initialize(req_id, &params),
-            "ping" => jsonrpc_result(req_id, json!({})),
+            "ping" => self.handle_ping(req_id),
             "tools/list" => self.handle_tools_list(req_id),
             "tools/call" => self.handle_tools_call(req_id, &params),
             "resources/list" => jsonrpc_result(req_id, json!({ "resources": static_resources() })),
@@ -332,6 +441,8 @@ where
     fn handle_tools_list(&mut self, id: Value) -> Value {
         match self.fetch_capabilities() {
             Ok(caps) => {
+                self.last_listed_tools = Some(ToolsSnapshot::Available(caps.mode));
+                self.notified_for_state = None;
                 let tools: Vec<Value> = caps
                     .capabilities
                     .iter()
@@ -350,14 +461,9 @@ where
                     .as_ref()
                     .map(|e| format!("{}: {}", e.code, e.message))
                     .unwrap_or_else(|| "Failed to query capabilities".to_string());
-                if matches!(
-                    code,
-                    error_codes::APP_NOT_RUNNING
-                        | error_codes::STALE_IPC
-                        | error_codes::UNAUTHORIZED
-                        | error_codes::PROTOCOL_MISMATCH
-                        | error_codes::TIMEOUT
-                ) {
+                if is_unavailable_error_code(code) {
+                    self.last_listed_tools = Some(ToolsSnapshot::Unavailable);
+                    self.notified_for_state = None;
                     // RelWatch 尚未启动、未开启本地控制面或控制面暂不可用时，返回最小健康检查工具以保持 MCP 会话存活
                     jsonrpc_result(id, json!({ "tools": [fallback_ping_tool(Some(&msg))] }))
                 } else {
@@ -407,6 +513,7 @@ where
         };
 
         let resp = (self.rpc)(&method, arguments);
+        self.observe_rpc_response(&method, &resp);
         let payload = format_rpc_payload(&resp);
         let text = serde_json::to_string_pretty(&payload).unwrap_or_else(|_| payload.to_string());
         jsonrpc_result(
@@ -463,6 +570,7 @@ where
         };
 
         let resp = (self.rpc)(method, rpc_params);
+        self.observe_rpc_response(method, &resp);
         if !resp.ok {
             let msg = resp
                 .error
@@ -549,10 +657,20 @@ where
                     format!("Parse error: {e}"),
                 )),
             };
+            let mut wrote_any = false;
             if let Some(reply) = resp {
                 let out = serde_json::to_string(&reply)
                     .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
                 writeln!(writer, "{out}")?;
+                wrote_any = true;
+            }
+            for notif in self.drain_notifications() {
+                let notif_str = serde_json::to_string(&notif)
+                    .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+                writeln!(writer, "{notif_str}")?;
+                wrote_any = true;
+            }
+            if wrote_any {
                 writer.flush()?;
             }
         }
@@ -820,5 +938,124 @@ mod tests {
 
         let r3: Value = serde_json::from_str(lines[2]).unwrap();
         assert_eq!(r3["error"]["code"], JSONRPC_PARSE_ERROR);
+    }
+
+    #[test]
+    fn mcp_emits_tools_list_changed_when_backend_recovers_or_mode_switches() {
+        use std::cell::Cell;
+
+        // 0 = 未启动, 1 = read_only, 2 = read_write
+        let phase = Cell::new(0u8);
+        let mut server = McpServer::new(|method, _params| match (phase.get(), method) {
+            (0, _) => RpcResponse::err(None, error_codes::APP_NOT_RUNNING, "not running", true),
+            (1, "system.ping") => RpcResponse::ok("p", json!({ "mode": "read_only" }), None),
+            (1, "system.capabilities") => RpcResponse::ok(
+                "c",
+                serde_json::to_value(sample_caps(LocalApiMode::ReadOnly)).unwrap(),
+                None,
+            ),
+            (2, "system.ping") => RpcResponse::ok("p", json!({ "mode": "read_write" }), None),
+            (2, "system.capabilities") => RpcResponse::ok(
+                "c",
+                serde_json::to_value(sample_caps(LocalApiMode::ReadWrite)).unwrap(),
+                None,
+            ),
+            _ => RpcResponse::ok("x", json!({}), None),
+        });
+
+        // 阶段 0：RelWatch 未运行 → tools/list 降级为仅含 ping 工具
+        let initial = server
+            .handle_message(json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}))
+            .unwrap();
+        assert_eq!(initial["result"]["tools"].as_array().unwrap().len(), 1);
+        assert!(server.drain_notifications().is_empty());
+
+        // 阶段 1：RelWatch 启动为 read_only → 调用 relwatch_system_ping 触发 list_changed 通知
+        phase.set(1);
+        let ping_call = server
+            .handle_message(json!({
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "tools/call",
+                "params": { "name": "relwatch_system_ping", "arguments": {} }
+            }))
+            .unwrap();
+        assert_eq!(ping_call["result"]["isError"], false);
+        let notifs = server.drain_notifications();
+        assert_eq!(notifs.len(), 1);
+        assert_eq!(notifs[0]["method"], "notifications/tools/list_changed");
+
+        // 同状态下再次 ping 不重复刷屏通知
+        let _ = server.handle_message(json!({"jsonrpc": "2.0", "id": 3, "method": "ping"}));
+        assert!(server.drain_notifications().is_empty());
+
+        // 客户端收到通知后重新拉取 tools/list，拿到 read_only 工具集
+        let ro_list = server
+            .handle_message(json!({"jsonrpc": "2.0", "id": 4, "method": "tools/list"}))
+            .unwrap();
+        assert_eq!(ro_list["result"]["tools"].as_array().unwrap().len(), 4);
+
+        // 阶段 2：切换到 read_write → 通过 serve_io 发送 ping，响应后应紧跟 list_changed 通知
+        phase.set(2);
+        let mut out = Vec::new();
+        let req_line = "{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"ping\"}\n";
+        server.serve_io(req_line.as_bytes(), &mut out).unwrap();
+        let lines: Vec<&str> = std::str::from_utf8(&out).unwrap().lines().collect();
+        assert_eq!(lines.len(), 2);
+        let ping_resp: Value = serde_json::from_str(lines[0]).unwrap();
+        assert_eq!(ping_resp["id"], 5);
+        let notif: Value = serde_json::from_str(lines[1]).unwrap();
+        assert_eq!(notif["method"], "notifications/tools/list_changed");
+    }
+
+    #[test]
+    fn mcp_timeout_does_not_emit_list_changed_and_off_permission_denied_is_unavailable() {
+        use std::cell::Cell;
+
+        // 0 = read_write 正常, 1 = TIMEOUT, 2 = 切 off 瞬间 PERMISSION_DENIED
+        let mode = Cell::new(0u8);
+        let mut server = McpServer::new(|method, _params| match (mode.get(), method) {
+            (_, "system.capabilities") => RpcResponse::ok(
+                "c",
+                serde_json::to_value(sample_caps(LocalApiMode::ReadWrite)).unwrap(),
+                None,
+            ),
+            (1, _) => RpcResponse::err(None, error_codes::TIMEOUT, "pipe busy", true),
+            (2, _) => RpcResponse::err(
+                None,
+                error_codes::PERMISSION_DENIED,
+                "Local API is in 'off' mode; method 'sources.add' requires Write permission",
+                false,
+            ),
+            _ => RpcResponse::ok("x", json!({}), None),
+        });
+
+        let _ = server.handle_message(json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}));
+        assert!(server.drain_notifications().is_empty());
+
+        // TIMEOUT 不应触发 list_changed，避免在并发饱和时放大客户端重拉压力
+        mode.set(1);
+        let _ = server.handle_message(json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": { "name": "relwatch_sources_list", "arguments": {} }
+        }));
+        assert!(
+            server.drain_notifications().is_empty(),
+            "TIMEOUT 不应触发 notifications/tools/list_changed"
+        );
+
+        // 切到 off 瞬间的 PERMISSION_DENIED 应推断为 Unavailable（只发 1 次），不误报 ReadOnly
+        mode.set(2);
+        let _ = server.handle_message(json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "tools/call",
+            "params": { "name": "relwatch_sources_add", "arguments": {} }
+        }));
+        let notifs = server.drain_notifications();
+        assert_eq!(notifs.len(), 1);
+        assert_eq!(server.notified_for_state, Some(ToolsSnapshot::Unavailable));
     }
 }

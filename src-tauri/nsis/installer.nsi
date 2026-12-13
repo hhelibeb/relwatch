@@ -754,19 +754,39 @@ Section Install
   ${EndIf}
 
   ; Optional user PATH registration for bundled relwatch-cli.exe
+  ReadRegStr $1 HKCU "${MANUPRODUCTKEY}" "CliPathDir"
   ${If} $AddCliToPath == "1"
   ${AndIf} ${FileExists} "$INSTDIR\relwatch-cli.exe"
+    ${If} $1 != ""
+    ${AndIf} $1 != "$INSTDIR"
+      !insertmacro RemoveDirFromUserPath "$1"
+    ${EndIf}
     !insertmacro AddDirToUserPath "$INSTDIR" $0
     ${If} $0 == "1"
       WriteRegStr HKCU "${MANUPRODUCTKEY}" "CliInPath" "1"
+      WriteRegStr HKCU "${MANUPRODUCTKEY}" "CliPathDir" "$INSTDIR"
     ${Else}
       DeleteRegValue HKCU "${MANUPRODUCTKEY}" "CliInPath"
+      DeleteRegValue HKCU "${MANUPRODUCTKEY}" "CliPathDir"
+      ${IfNot} ${Silent}
+      ${AndIf} $PassiveMode <> 1
+      ${AndIf} $UpdateMode <> 1
+        nsis_tauri_utils::StrReplace "$(cliPathSkippedLong)" "{{install_dir}}" "$INSTDIR"
+        Pop $R0
+        MessageBox MB_ICONINFORMATION|MB_OK "$R0"
+      ${EndIf}
     ${EndIf}
   ${ElseIf} $UpdateMode <> 1
     ReadRegStr $0 HKCU "${MANUPRODUCTKEY}" "CliInPath"
     ${If} $0 == "1"
+    ${OrIf} $1 != ""
+      ${If} $1 != ""
+      ${AndIf} $1 != "$INSTDIR"
+        !insertmacro RemoveDirFromUserPath "$1"
+      ${EndIf}
       !insertmacro RemoveDirFromUserPath "$INSTDIR"
       DeleteRegValue HKCU "${MANUPRODUCTKEY}" "CliInPath"
+      DeleteRegValue HKCU "${MANUPRODUCTKEY}" "CliPathDir"
     ${EndIf}
   ${EndIf}
 
@@ -904,8 +924,14 @@ Section Uninstall
   ${If} $UpdateMode <> 1
     DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "${PRODUCTNAME}"
     ; Remove optional relwatch-cli user PATH entry on real uninstall
+    ReadRegStr $1 HKCU "${MANUPRODUCTKEY}" "CliPathDir"
+    ${If} $1 != ""
+    ${AndIf} $1 != "$INSTDIR"
+      !insertmacro RemoveDirFromUserPath "$1"
+    ${EndIf}
     !insertmacro RemoveDirFromUserPath "$INSTDIR"
     DeleteRegValue HKCU "${MANUPRODUCTKEY}" "CliInPath"
+    DeleteRegValue HKCU "${MANUPRODUCTKEY}" "CliPathDir"
   ${EndIf}
 
   ; Delete app data if the checkbox is selected

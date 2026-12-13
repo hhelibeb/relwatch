@@ -13,8 +13,11 @@ const CLIENT_TIMEOUT_MARGIN_SECS: u64 = 10;
 static REQ_SEQ: AtomicU64 = AtomicU64::new(1);
 
 /// 按命令耗时类别设置客户端读超时（比服务端超时多留 10s 余量），
-/// 避免短命令在服务端无响应时干等 6 分钟。
+/// 避免短命令在服务端无响应时干等 6 分钟；`system.ping` 为纯内存探活，使用 3s 短超时。
 fn read_timeout_for_method(method: &str) -> Duration {
+    if method == "system.ping" {
+        return Duration::from_secs(3);
+    }
     let class = match method {
         "sources.add" | "poll.run" | "releases.translate" => TimeoutClass::Long,
         _ => TimeoutClass::Short,
@@ -196,6 +199,17 @@ fn send_via_named_pipe(
                         info.endpoint
                     ),
                     true,
+                );
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
+                return RpcResponse::err(
+                    Some(req_id.to_string()),
+                    error_codes::PERMISSION_DENIED,
+                    format!(
+                        "Access denied opening RelWatch pipe '{}' (pid {}): {e}. The local API pipe only allows the same Windows user account that runs RelWatch.",
+                        info.endpoint, info.pid
+                    ),
+                    false,
                 );
             }
             Err(e) => {
@@ -413,7 +427,7 @@ mod tests {
 
     #[test]
     fn differentiates_short_and_long_method_timeouts() {
-        assert_eq!(read_timeout_for_method("system.ping"), Duration::from_secs(25));
+        assert_eq!(read_timeout_for_method("system.ping"), Duration::from_secs(3));
         assert_eq!(
             read_timeout_for_method("releases.list"),
             Duration::from_secs(25)

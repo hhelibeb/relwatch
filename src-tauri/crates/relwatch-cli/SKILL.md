@@ -101,7 +101,7 @@ Exit codes:
   - `data`: `{"source": {...}}`
 - **List releases**: `relwatch-cli releases list [--unread|--read] [--source <id>] [--type <type>] [--flag <0..6>] [--since <RFC3339|YYYY-MM-DD>] [--limit <n>] [--offset <n>]`
   - `data`: `{"items":[ReleaseSummary...]}`; `meta`: `{"total","limit","offset","truncated"}`
-- **Search releases**: `relwatch-cli releases search [--include-body] [--unread] [--source <id>] [--type <type>] [--limit <n>] [--offset <n>] [--] "<query>"`
+- **Search releases**: `relwatch-cli releases search [--include-body] [--unread|--read] [--source <id>] [--type <type>] [--limit <n>] [--offset <n>] [--] "<query>"`
   - `data`: `{"items":[ReleaseSummary...]}`; `meta`: `{"total","limit","offset","truncated"}`
 - **Get release detail**: `relwatch-cli releases get <id> [--max-chars 8000] [--include-translated]`
   - `data`: flattened `ReleaseSummary` + `{"body","body_translated?","body_truncated","body_translated_truncated"}`
@@ -116,7 +116,7 @@ Exit codes:
   - `data`: `{"poll_in_progress","next_poll_in_seconds"}`
 - **Trigger poll** *(requires `read_write`)*: `relwatch-cli poll run [--source <id>] --client <agent>`
   - `data`: `{"scope":"all|single_source","source_id","new_release_count","new_releases":[...]}`
-- **Search logs**: `relwatch-cli logs search [--level INFO|WARN|ERROR|DEBUG|ALL] [--query <text>] [--limit 30] [--offset 0]`
+- **Search logs**: `relwatch-cli logs search [--level INFO|WARN|ERROR|DEBUG|ALL] [--query <text>] [--limit 50] [--offset 0]`
   - `data`: `{"items":[{"id","level","message","message_key","message_args","rendered_message","created_at"}]}`; `meta`: `{"total","limit","offset","truncated"}`
 - **Automation rules & runs**:
   - List: `relwatch-cli automation list [--enabled true|false]` → `{"settings":{...},"rules":[...]}`

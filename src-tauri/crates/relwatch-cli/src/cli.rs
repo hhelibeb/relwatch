@@ -45,7 +45,7 @@ pub fn usage_text() -> &'static str {
         "  sources add <type> <owner> [repo] [--config <json>]\n",
         "  sources update <id> [--enabled <true|false>] [--muted <true|false>]\n",
         "  releases list [--unread|--read] [--source <id>] [--type <type>] [--flag <0..6>] [--since <iso8601>] [--limit <n>] [--offset <n>]\n",
-        "  releases search [--include-body] [--unread] [--source <id>] [--type <type>] [--limit <n>] [--offset <n>] [--] <query>\n",
+        "  releases search [--include-body] [--unread|--read] [--source <id>] [--type <type>] [--limit <n>] [--offset <n>] [--] <query>\n",
         "  releases get <id> [--max-chars <n>] [--include-translated]\n",
         "  releases digest [--since <iso8601>] [--hours <n>] [--unread|--read] [--type <type>] [--limit <n>] [--per-source <n>]\n",
         "  releases translate <id> [--max-chars <n>]\n",
@@ -414,7 +414,17 @@ fn parse_releases(args: &[String]) -> Result<(String, Value), String> {
                         i += 1;
                     }
                     "--unread" => {
+                        if unread == Some(false) {
+                            return Err("Cannot specify both --unread and --read".to_string());
+                        }
                         unread = Some(true);
+                        i += 1;
+                    }
+                    "--read" => {
+                        if unread == Some(true) {
+                            return Err("Cannot specify both --unread and --read".to_string());
+                        }
+                        unread = Some(false);
                         i += 1;
                     }
                     "--source" => {
@@ -774,7 +784,7 @@ fn parse_automation(args: &[String]) -> Result<(String, Value), String> {
             let mut raw_json: Option<String> = None;
             let mut name: Option<String> = None;
             let mut instruction: Option<String> = None;
-            let mut enabled = true;
+            let mut enabled: Option<bool> = None;
             let mut skill_path: Option<String> = None;
             let mut source_types: Vec<String> = Vec::new();
             let mut source_ids: Vec<i64> = Vec::new();
@@ -798,7 +808,7 @@ fn parse_automation(args: &[String]) -> Result<(String, Value), String> {
                         i += 2;
                     }
                     "--enabled" => {
-                        enabled = parse_bool(next_val(tail, i, "--enabled")?, "--enabled")?;
+                        enabled = Some(parse_bool(next_val(tail, i, "--enabled")?, "--enabled")?);
                         i += 2;
                     }
                     "--skill" => {
@@ -836,7 +846,7 @@ fn parse_automation(args: &[String]) -> Result<(String, Value), String> {
                 let has_flag_override = name.is_some()
                     || instruction.is_some()
                     || skill_path.is_some()
-                    || !enabled
+                    || enabled.is_some()
                     || !source_types.is_empty()
                     || !source_ids.is_empty()
                     || !title_keywords.is_empty()
@@ -860,11 +870,16 @@ fn parse_automation(args: &[String]) -> Result<(String, Value), String> {
                 name.ok_or_else(|| "automation create requires --name or --json".to_string())?;
             let instruction = instruction
                 .ok_or_else(|| "automation create requires --instruction or --json".to_string())?;
+            let mut action_config = serde_json::Map::new();
+            action_config.insert("instruction".to_string(), json!(instruction));
+            if let Some(sp) = skill_path {
+                action_config.insert("skill_path".to_string(), json!(sp));
+            }
             Ok((
                 "automation.create".into(),
                 json!({
                     "name": name,
-                    "enabled": enabled,
+                    "enabled": enabled.unwrap_or(true),
                     "conditions": {
                         "source_types": source_types,
                         "source_ids": source_ids,
@@ -872,10 +887,7 @@ fn parse_automation(args: &[String]) -> Result<(String, Value), String> {
                         "exclude_keywords": exclude_keywords,
                         "exclude_prerelease": exclude_prerelease,
                     },
-                    "action_config": {
-                        "skill_path": skill_path,
-                        "instruction": instruction,
-                    }
+                    "action_config": Value::Object(action_config),
                 }),
             ))
         }
@@ -1105,6 +1117,10 @@ mod tests {
         assert_eq!(auto_create.method, "automation.create");
         assert_eq!(auto_create.params["name"], "Security Watch");
         assert_eq!(auto_create.params["conditions"]["exclude_prerelease"], true);
+        assert!(
+            auto_create.params["action_config"].get("skill_path").is_none(),
+            "未传 --skill-path 时不应发送 null 字段，确保与 automation.create JSON Schema 一致"
+        );
 
         let CliAction::Rpc(auto_upd) =
             parse_args(&s(&["automation", "update", "5", "--enabled", "false"])).unwrap()
@@ -1121,5 +1137,28 @@ mod tests {
         };
         assert_eq!(auto_del.method, "automation.delete");
         assert_eq!(auto_del.params["id"], 5);
+
+        let CliAction::Rpc(search_read) =
+            parse_args(&s(&["releases", "search", "--read", "security"])).unwrap()
+        else {
+            panic!("expected Rpc");
+        };
+        assert_eq!(search_read.method, "releases.search");
+        assert_eq!(search_read.params["unread"], false);
+        assert_eq!(search_read.params["query"], "security");
+
+        // releases search 不允许同时传 --unread 和 --read
+        assert!(parse_args(&s(&["releases", "search", "--unread", "--read", "security"])).is_err());
+
+        // --json 与 --enabled true 联用也必须被检测并拒绝
+        let conflict = parse_args(&s(&[
+            "automation",
+            "create",
+            "--json",
+            r#"{"name":"x"}"#,
+            "--enabled",
+            "true",
+        ]));
+        assert!(conflict.is_err());
     }
 }
