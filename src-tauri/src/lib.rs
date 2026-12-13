@@ -489,7 +489,7 @@ pub fn run() {
                     .and_then(|conn| db::settings::get_setting(&conn, KEY_LOCAL_API_MODE).ok().flatten())
                     .map(|raw| relwatch_ipc::LocalApiMode::parse_lossy(&raw))
                     .unwrap_or(relwatch_ipc::LocalApiMode::Off);
-                state.local_api.apply_mode_for_app(
+                state.local_api.spawn_apply_mode_for_app(
                     app.handle().clone(),
                     state.db.clone(),
                     next_poll,
@@ -517,7 +517,7 @@ pub fn run() {
                 let local_api = state.local_api.clone();
                 let closed = await_bounded(
                     async move {
-                        local_api.shutdown().await;
+                        local_api.shutdown_for_exit().await;
                         rpc.shutdown().await;
                     },
                     EXIT_SHUTDOWN_BUDGET,

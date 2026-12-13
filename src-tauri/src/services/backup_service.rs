@@ -1,5 +1,6 @@
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -86,11 +87,39 @@ pub async fn export_backup_to_path(pool: &DbPool, target: PathBuf) -> AppResult<
     Ok(path_str)
 }
 
+fn force_local_api_off_best_effort(conn: &Connection) {
+    if let Err(e) = crate::db::settings::set_setting(
+        conn,
+        crate::db::settings::KEY_LOCAL_API_MODE,
+        crate::db::settings::DEFAULT_LOCAL_API_MODE,
+    ) {
+        log::warn!("导入失败后 fail-closed 重置 local_api_mode 失败: {}", e);
+    }
+}
+
+#[cfg(test)]
 pub async fn import_backup_from_path(
     pool: &DbPool,
     agent_gate: &Arc<ConcurrencyGate>,
     automation_gate: &Arc<ConcurrencyGate>,
     src_path: PathBuf,
+) -> AppResult<()> {
+    import_backup_from_path_tracked(
+        pool,
+        agent_gate,
+        automation_gate,
+        src_path,
+        Arc::new(AtomicBool::new(false)),
+    )
+    .await
+}
+
+pub async fn import_backup_from_path_tracked(
+    pool: &DbPool,
+    agent_gate: &Arc<ConcurrencyGate>,
+    automation_gate: &Arc<ConcurrencyGate>,
+    src_path: PathBuf,
+    restore_attempted: Arc<AtomicBool>,
 ) -> AppResult<()> {
     let path_str = src_path.to_string_lossy().to_string();
     let pool = pool.clone();
@@ -113,25 +142,57 @@ pub async fn import_backup_from_path(
             let backup = Backup::new(&src_conn, &mut dst_conn).map_err(|e| {
                 AppError::validation_args("err.backup_session_failed", [e.to_string()])
             })?;
-            backup
-                .run_to_completion(100, Duration::from_millis(250), None)
-                .map_err(|e| {
-                    AppError::validation_args("err.backup_restore_failed", [e.to_string()])
-                })?;
+            restore_attempted.store(true, Ordering::Release);
+            if let Err(e) = backup.run_to_completion(100, Duration::from_millis(250), None) {
+                drop(backup);
+                force_local_api_off_best_effort(&dst_conn);
+                return Err(AppError::validation_args(
+                    "err.backup_restore_failed",
+                    [e.to_string()],
+                ));
+            }
         }
         drop(src_conn);
 
-        crate::db::init::apply_schema(&dst_conn)
-            .map_err(|e| AppError::validation_args("err.backup_reinit_failed", [e.to_string()]))?;
-        crate::db::init::migrate(&dst_conn).map_err(|e| {
-            AppError::validation_args("err.backup_migrate_failed", [e.to_string()])
-        })?;
-        // 备份里的 run 可能停在 pending/running（导出时正在跑，或导出后进程被强杀）：
-        // 导入后这些行没有任何调度任务在推，不清掉就会永久占住该会话
-        // （active_run_count > 0 挡住新提交）直到重启应用。清理语义与启动时一致。
-        crate::db::init::cleanup_stale_agent_runs(&dst_conn).map_err(|e| {
-            AppError::validation_args("err.backup_reinit_failed", [e.to_string()])
-        })?;
+        let post_restore: AppResult<()> = (|| {
+            crate::db::init::apply_schema(&dst_conn).map_err(|e| {
+                AppError::validation_args("err.backup_reinit_failed", [e.to_string()])
+            })?;
+            crate::db::init::migrate(&dst_conn).map_err(|e| {
+                AppError::validation_args("err.backup_migrate_failed", [e.to_string()])
+            })?;
+            // 备份里的 run 可能停在 pending/running（导出时正在跑，或导出后进程被强杀）：
+            // 导入后这些行没有任何调度任务在推，不清掉就会永久占住该会话
+            // （active_run_count > 0 挡住新提交）直到重启应用。清理语义与启动时一致。
+            // 同时将 local_api_mode 原子重置为 off（安全 fail-closed，防止外部备份静默开启 read_write）。
+            {
+                let tx = dst_conn.transaction().map_err(|e| {
+                    AppError::validation_args("err.backup_reinit_failed", [e.to_string()])
+                })?;
+                crate::db::init::cleanup_stale_agent_runs(&tx).map_err(|e| {
+                    AppError::validation_args("err.backup_reinit_failed", [e.to_string()])
+                })?;
+                crate::db::settings::set_setting(
+                    &tx,
+                    crate::db::settings::KEY_LOCAL_API_MODE,
+                    crate::db::settings::DEFAULT_LOCAL_API_MODE,
+                )
+                .map_err(|e| {
+                    AppError::validation_args("err.backup_reinit_failed", [e.to_string()])
+                })?;
+                tx.commit().map_err(|e| {
+                    AppError::validation_args("err.backup_reinit_failed", [e.to_string()])
+                })?;
+            }
+            Ok(())
+        })();
+
+        if let Err(e) = post_restore {
+            // 页级替换已完成：无论 schema/migrate/事务在哪一步失败，都必须 fail-closed
+            // 将 local_api_mode 重置为 off，防止备份库里的 read_write 残留到下次启动。
+            force_local_api_off_best_effort(&dst_conn);
+            return Err(e);
+        }
         let cleared_keys = crate::crypto::verify_master_key_consistency(&dst_conn);
         if !cleared_keys.is_empty() {
             eprintln!(
@@ -421,5 +482,93 @@ mod tests {
         assert!(conn
             .prepare("SELECT r.ai_summary, r.ai_importance, r.body_translated FROM releases r")
             .is_ok());
+    }
+
+    #[tokio::test]
+    async fn import_resets_local_api_mode_to_off() {
+        let _import_guard = IMPORT_TEST_LOCK.lock().await;
+        let dir = TempDirGuard::new("reset_local_api_mode");
+        let backup_file = dir.path().join("with_read_write.db");
+
+        let src_pool = init_memory_pool().unwrap();
+        {
+            let conn = src_pool.get().unwrap();
+            crate::db::settings::set_setting(
+                &conn,
+                crate::db::settings::KEY_LOCAL_API_MODE,
+                "read_write",
+            )
+            .unwrap();
+        }
+        export_backup_to_path(&src_pool, backup_file.clone())
+            .await
+            .unwrap();
+
+        let dst_pool = init_memory_pool().unwrap();
+        let gate = ConcurrencyGate::new(1);
+        let auto_gate = ConcurrencyGate::new(1);
+        import_backup_from_path(&dst_pool, &gate, &auto_gate, backup_file)
+            .await
+            .unwrap();
+
+        let conn = dst_pool.get().unwrap();
+        let mode = crate::db::settings::get_setting(&conn, crate::db::settings::KEY_LOCAL_API_MODE)
+            .unwrap();
+        assert_eq!(
+            mode.as_deref(),
+            Some(crate::db::settings::DEFAULT_LOCAL_API_MODE),
+            "导入备份后 local_api_mode 必须被强制重置为 off"
+        );
+    }
+
+    #[tokio::test]
+    async fn import_failure_after_restore_still_resets_local_api_mode_to_off() {
+        let _import_guard = IMPORT_TEST_LOCK.lock().await;
+        let dir = TempDirGuard::new("reset_local_api_mode_on_fail");
+        let backup_file = dir.path().join("broken_schema_with_rw.db");
+
+        {
+            // 构造一个包含 settings(local_api_mode='read_write') 但 agent_runs 为视图的畸形库，
+            // 使页级 restore 成功后在 cleanup_stale_agent_runs/UPDATE 阶段必然失败。
+            let conn = Connection::open(&backup_file).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+                 INSERT INTO settings (key, value) VALUES ('local_api_mode', 'read_write');
+                 CREATE VIEW agent_runs AS SELECT 1 AS id, 'running' AS status;",
+            )
+            .unwrap();
+        }
+
+        let dst_pool = init_memory_pool().unwrap();
+        let gate = ConcurrencyGate::new(1);
+        let auto_gate = ConcurrencyGate::new(1);
+        let restore_attempted = Arc::new(AtomicBool::new(false));
+        let err = import_backup_from_path_tracked(
+            &dst_pool,
+            &gate,
+            &auto_gate,
+            backup_file,
+            Arc::clone(&restore_attempted),
+        )
+        .await
+        .expect_err("畸形备份库导入应返回错误");
+        assert!(
+            err.to_ipc_string().starts_with("err.backup_"),
+            "错误应归属备份导入失败，实际: {}",
+            err.to_ipc_string()
+        );
+        assert!(
+            restore_attempted.load(Ordering::Acquire),
+            "页替换已发生，restore_attempted 必须为 true"
+        );
+
+        let conn = dst_pool.get().unwrap();
+        let mode = crate::db::settings::get_setting(&conn, crate::db::settings::KEY_LOCAL_API_MODE)
+            .unwrap();
+        assert_eq!(
+            mode.as_deref(),
+            Some(crate::db::settings::DEFAULT_LOCAL_API_MODE),
+            "即使 restore 后迁移/清理失败，DB 中的 local_api_mode 也必须被 fail-closed 重置为 off"
+        );
     }
 }

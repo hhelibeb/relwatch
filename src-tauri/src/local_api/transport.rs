@@ -10,7 +10,12 @@ use super::handlers::{dispatch_authorized, write_audit_log, HandlerContext};
 
 const READ_LINE_TIMEOUT: Duration = Duration::from_secs(5);
 const WRITE_RESPONSE_TIMEOUT: Duration = Duration::from_secs(10);
-const MAX_CONCURRENT_CONNECTIONS: usize = 8;
+pub(crate) const MAX_CONCURRENT_CONNECTIONS: usize = 8;
+// Windows CreateNamedPipeW 的 nMaxInstances 包含「已连接 + 监听中」的全部实例，
+// 设为允许上限 254 并由 Semaphore(MAX_CONCURRENT_CONNECTIONS) 精确限流，
+// 避免并发达到上限时创建下一个监听实例撞上 ERROR_PIPE_BUSY (231)。
+#[cfg(windows)]
+const NAMED_PIPE_MAX_INSTANCES: usize = 254;
 
 pub struct ServerRuntime {
     pub token: String,
@@ -209,21 +214,156 @@ async fn process_raw_line(
 }
 
 #[cfg(windows)]
+struct OwnedSecurityDescriptor {
+    raw: windows::Win32::Security::PSECURITY_DESCRIPTOR,
+}
+
+// ConvertStringSecurityDescriptorToSecurityDescriptorW 返回只读自相对安全描述符缓冲区，
+// 生命周期内不修改内容，仅在 CreateNamedPipeW 中读取并在 Drop 时 LocalFree 释放，可安全跨线程转移。
+#[cfg(windows)]
+unsafe impl Send for OwnedSecurityDescriptor {}
+#[cfg(windows)]
+unsafe impl Sync for OwnedSecurityDescriptor {}
+
+#[cfg(windows)]
+impl Drop for OwnedSecurityDescriptor {
+    fn drop(&mut self) {
+        if !self.raw.0.is_null() {
+            unsafe {
+                let _ = windows::Win32::Foundation::LocalFree(Some(
+                    windows::Win32::Foundation::HLOCAL(self.raw.0),
+                ));
+            }
+        }
+    }
+}
+
+/// 构造仅授予当前进程用户 SID 完全访问权限的受保护 DACL（`D:P(A;;GA;;;<SID>)`），
+/// 防止多用户 Windows 机器上其他本地用户打开命名管道并占满连接槽。
+#[cfg(windows)]
+fn build_current_user_pipe_sd() -> std::io::Result<OwnedSecurityDescriptor> {
+    use windows::core::{PCWSTR, PWSTR};
+    use windows::Win32::Foundation::{CloseHandle, LocalFree, HANDLE, HLOCAL};
+    use windows::Win32::Security::Authorization::{
+        ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW,
+        SDDL_REVISION_1,
+    };
+    use windows::Win32::Security::{
+        GetTokenInformation, TokenUser, PSECURITY_DESCRIPTOR, TOKEN_QUERY, TOKEN_USER,
+    };
+    use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+
+    struct HandleGuard(HANDLE);
+    impl Drop for HandleGuard {
+        fn drop(&mut self) {
+            unsafe {
+                let _ = CloseHandle(self.0);
+            }
+        }
+    }
+
+    struct LocalStrGuard(PWSTR);
+    impl Drop for LocalStrGuard {
+        fn drop(&mut self) {
+            if !self.0.is_null() {
+                unsafe {
+                    let _ = LocalFree(Some(HLOCAL(self.0 .0 as *mut _)));
+                }
+            }
+        }
+    }
+
+    let mut token = HANDLE::default();
+    unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) }
+        .map_err(|e| std::io::Error::other(format!("OpenProcessToken failed: {e}")))?;
+    let _token_guard = HandleGuard(token);
+
+    let mut needed = 0u32;
+    let _ = unsafe { GetTokenInformation(token, TokenUser, None, 0, &mut needed) };
+    if needed == 0 {
+        return Err(std::io::Error::other(
+            "GetTokenInformation returned empty buffer size",
+        ));
+    }
+
+    let mut buf = vec![0u8; needed as usize];
+    unsafe {
+        GetTokenInformation(
+            token,
+            TokenUser,
+            Some(buf.as_mut_ptr().cast()),
+            needed,
+            &mut needed,
+        )
+    }
+    .map_err(|e| std::io::Error::other(format!("GetTokenInformation failed: {e}")))?;
+
+    let token_user = unsafe { &*(buf.as_ptr() as *const TOKEN_USER) };
+    let mut sid_pwstr = PWSTR::null();
+    unsafe { ConvertSidToStringSidW(token_user.User.Sid, &mut sid_pwstr) }
+        .map_err(|e| std::io::Error::other(format!("ConvertSidToStringSidW failed: {e}")))?;
+    let _sid_guard = LocalStrGuard(sid_pwstr);
+    let sid_str = unsafe { sid_pwstr.to_string() }
+        .map_err(|e| std::io::Error::other(format!("Invalid UTF-16 SID string: {e}")))?;
+
+    let sddl_utf16: Vec<u16> = format!("D:P(A;;GA;;;{sid_str})\0").encode_utf16().collect();
+    let mut sd = PSECURITY_DESCRIPTOR::default();
+    unsafe {
+        ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            PCWSTR(sddl_utf16.as_ptr()),
+            SDDL_REVISION_1,
+            &mut sd,
+            None,
+        )
+    }
+    .map_err(|e| {
+        std::io::Error::other(format!(
+            "ConvertStringSecurityDescriptorToSecurityDescriptorW failed: {e}"
+        ))
+    })?;
+
+    Ok(OwnedSecurityDescriptor { raw: sd })
+}
+
+#[cfg(windows)]
+fn create_named_pipe_instance(
+    endpoint: &str,
+    first_instance: bool,
+    sd: &OwnedSecurityDescriptor,
+) -> std::io::Result<tokio::net::windows::named_pipe::NamedPipeServer> {
+    use tokio::net::windows::named_pipe::ServerOptions;
+    use windows::Win32::Security::SECURITY_ATTRIBUTES;
+
+    let mut opts = ServerOptions::new();
+    opts.first_pipe_instance(first_instance)
+        .reject_remote_clients(true)
+        .max_instances(NAMED_PIPE_MAX_INSTANCES);
+
+    let mut sa = SECURITY_ATTRIBUTES {
+        nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
+        lpSecurityDescriptor: sd.raw.0,
+        bInheritHandle: false.into(),
+    };
+
+    unsafe { opts.create_with_security_attributes_raw(endpoint, (&mut sa as *mut SECURITY_ATTRIBUTES).cast()) }
+}
+
+#[cfg(windows)]
 pub async fn serve_endpoint(
     endpoint: String,
     runtime: Arc<ServerRuntime>,
     mut shutdown_rx: watch::Receiver<bool>,
-    ready_tx: std::sync::mpsc::SyncSender<std::io::Result<()>>,
+    ready_tx: tokio::sync::oneshot::Sender<std::io::Result<()>>,
 ) -> std::io::Result<()> {
-    use tokio::net::windows::named_pipe::ServerOptions;
-
     let conn_limit = Arc::new(Semaphore::new(MAX_CONCURRENT_CONNECTIONS));
-    let mut server = match ServerOptions::new()
-        .first_pipe_instance(true)
-        .reject_remote_clients(true)
-        .max_instances(MAX_CONCURRENT_CONNECTIONS)
-        .create(&endpoint)
-    {
+    let pipe_sd = match build_current_user_pipe_sd() {
+        Ok(sd) => sd,
+        Err(e) => {
+            let _ = ready_tx.send(Err(std::io::Error::new(e.kind(), e.to_string())));
+            return Err(e);
+        }
+    };
+    let mut server = match create_named_pipe_instance(&endpoint, true, &pipe_sd) {
         Ok(s) => {
             let _ = ready_tx.send(Ok(()));
             s
@@ -245,31 +385,34 @@ pub async fn serve_endpoint(
                 match conn {
                     Ok(()) => {
                         let connected = server;
+                        let permit = conn_limit.clone().try_acquire_owned();
+                        if permit.is_err() {
+                            log::warn!("local_api: 并发连接数已达上限({MAX_CONCURRENT_CONNECTIONS})，拒绝新连接");
+                            drop(connected);
+                            server = match create_named_pipe_instance(&endpoint, false, &pipe_sd) {
+                                Ok(next) => next,
+                                Err(e) => {
+                                    log::error!("local_api: 重建 Named Pipe 实例失败: {}", e);
+                                    return Err(e);
+                                }
+                            };
+                            continue;
+                        }
                         // 立即挂起下一个管道实例，避免并发请求撞上 ERROR_PIPE_BUSY 窗口
-                        server = match ServerOptions::new()
-                            .reject_remote_clients(true)
-                            .max_instances(MAX_CONCURRENT_CONNECTIONS)
-                            .create(&endpoint)
-                        {
+                        server = match create_named_pipe_instance(&endpoint, false, &pipe_sd) {
                             Ok(next) => next,
                             Err(e) => {
                                 log::error!("local_api: 重建 Named Pipe 实例失败: {}", e);
-                                break;
+                                return Err(e);
                             }
                         };
-                        match conn_limit.clone().try_acquire_owned() {
-                            Ok(permit) => {
-                                let rt = Arc::clone(&runtime);
-                                let conn_shutdown = shutdown_rx.clone();
-                                tokio::spawn(async move {
-                                    let _permit = permit;
-                                    handle_stream(connected, rt, conn_shutdown).await;
-                                });
-                            }
-                            Err(_) => {
-                                log::warn!("local_api: 并发连接数已达上限({MAX_CONCURRENT_CONNECTIONS})，拒绝新连接");
-                                drop(connected);
-                            }
+                        if let Ok(permit) = permit {
+                            let rt = Arc::clone(&runtime);
+                            let conn_shutdown = shutdown_rx.clone();
+                            tokio::spawn(async move {
+                                let _permit = permit;
+                                handle_stream(connected, rt, conn_shutdown).await;
+                            });
                         }
                     }
                     Err(e) => {
@@ -287,7 +430,7 @@ pub async fn serve_endpoint(
     endpoint: String,
     runtime: Arc<ServerRuntime>,
     mut shutdown_rx: watch::Receiver<bool>,
-    ready_tx: std::sync::mpsc::SyncSender<std::io::Result<()>>,
+    ready_tx: tokio::sync::oneshot::Sender<std::io::Result<()>>,
     exclusive_socket_dir: bool,
 ) -> std::io::Result<()> {
     use std::os::unix::fs::{DirBuilderExt, PermissionsExt};

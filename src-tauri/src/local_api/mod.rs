@@ -5,15 +5,15 @@ pub mod registry;
 pub mod transport;
 
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
+use std::sync::{Arc, RwLock};
 
 use rand::RngCore;
 use relwatch_ipc::{
     remove_discovery_if_matches, write_discovery_atomic, DiscoveryInfo, LocalApiMode,
     TransportKind, DEFAULT_DISCOVERY_FILENAME, PROTOCOL_VERSION,
 };
-use tokio::sync::watch;
+use tokio::sync::{watch, Mutex};
 
 use crate::db::DbPool;
 use crate::types::Emitter;
@@ -41,6 +41,10 @@ const STARTUP_READY_TIMEOUT: std::time::Duration = std::time::Duration::from_sec
 pub struct LocalApiManager {
     mode: Arc<RwLock<LocalApiMode>>,
     active: Mutex<Option<ActiveServer>>,
+    /// 每次显式切换或关停递增：用于作废在锁外排队的过期启动任务，并避免已退出旧监听覆盖新模式。
+    epoch: Arc<AtomicU64>,
+    /// 应用退出墓碑：置 true 后拒绝再拉起任何新监听，防止退出期残留指向死进程的 ipc.json。
+    shutting_down: AtomicBool,
     source_locks: Arc<SourceCheckLocks>,
     translate_locks: Arc<ReleaseTranslateLocks>,
 }
@@ -56,6 +60,8 @@ impl LocalApiManager {
         Self {
             mode: Arc::new(RwLock::new(LocalApiMode::Off)),
             active: Mutex::new(None),
+            epoch: Arc::new(AtomicU64::new(0)),
+            shutting_down: AtomicBool::new(false),
             source_locks: Arc::new(SourceCheckLocks::default()),
             translate_locks: Arc::new(ReleaseTranslateLocks::default()),
         }
@@ -65,15 +71,52 @@ impl LocalApiManager {
         self.mode.read().map(|g| *g).unwrap_or(LocalApiMode::Off)
     }
 
-    /// 按设置值热切换控制面状态（在 Tauri setup 及设置保存时调用）。
-    pub fn apply_mode_for_app(
-        &self,
+    pub fn translate_locks(&self) -> Arc<ReleaseTranslateLocks> {
+        Arc::clone(&self.translate_locks)
+    }
+
+    /// 供 Tauri 同步 `setup` 钩子调用：在后台异步启动控制面，不阻塞主 UI 线程。
+    /// 若在异步任务真正进入锁之前已经发生过 `shutdown()` / 模式切换 / 应用退出，则自动放弃。
+    pub fn spawn_apply_mode_for_app(
+        self: &Arc<Self>,
         app: tauri::AppHandle,
         db: DbPool,
         next_poll_at: Arc<AtomicI64>,
         deepseek_semaphore: Arc<tokio::sync::Semaphore>,
         mode: LocalApiMode,
     ) {
+        let expected_epoch = self.epoch.load(Ordering::Acquire);
+        let manager = Arc::clone(self);
+        tauri::async_runtime::spawn(async move {
+            let discovery_path = crate::db::init::app_data_dir().join(DEFAULT_DISCOVERY_FILENAME);
+            let ctx = Arc::new(HandlerContext {
+                db,
+                next_poll_at,
+                deepseek_semaphore,
+                emitter: Arc::new(app.clone()) as Arc<dyn Emitter>,
+                poll_runner: Arc::new(TauriPollRunner::new(app)),
+                source_locks: Arc::clone(&manager.source_locks),
+                translate_locks: Arc::clone(&manager.translate_locks),
+                app_version: env!("CARGO_PKG_VERSION").to_string(),
+            });
+            if let Err(e) = manager
+                .apply_mode_with_context_inner(ctx, discovery_path, mode, Some(expected_epoch))
+                .await
+            {
+                log::error!("local_api: 启动时切换模式 {:?} 失败: {}", mode, e);
+            }
+        });
+    }
+
+    /// 按设置值热切换控制面状态（在设置保存等异步命令中调用，失败向上暴露）。
+    pub async fn apply_mode_for_app(
+        &self,
+        app: tauri::AppHandle,
+        db: DbPool,
+        next_poll_at: Arc<AtomicI64>,
+        deepseek_semaphore: Arc<tokio::sync::Semaphore>,
+        mode: LocalApiMode,
+    ) -> std::io::Result<()> {
         let discovery_path = crate::db::init::app_data_dir().join(DEFAULT_DISCOVERY_FILENAME);
         let ctx = Arc::new(HandlerContext {
             db,
@@ -85,27 +128,51 @@ impl LocalApiManager {
             translate_locks: Arc::clone(&self.translate_locks),
             app_version: env!("CARGO_PKG_VERSION").to_string(),
         });
-        if let Err(e) = self.apply_mode_with_context(ctx, discovery_path, mode) {
-            log::error!("local_api: 切换模式 {:?} 失败: {}", mode, e);
-        }
+        self.apply_mode_with_context(ctx, discovery_path, mode)
+            .await
+            .map(|_| ())
     }
 
     /// 供生产与测试共用的可注入核心入口。
-    /// 整个“更新 mode + 启停监听 + 写/删 ipc.json”串行化在 `self.active` 锁内，
-    /// 避免快速热切换时并发交错删掉新实例发现文件。
-    pub fn apply_mode_with_context(
+    /// 整个“更新 mode + 启停监听 + 写/删 ipc.json”串行化在异步 `self.active` 锁内，
+    /// 避免快速热切换时并发交错删掉新实例发现文件，同时不阻塞 Tokio worker 线程。
+    pub async fn apply_mode_with_context(
         &self,
         ctx: Arc<HandlerContext>,
         discovery_path: PathBuf,
         mode: LocalApiMode,
     ) -> std::io::Result<Option<DiscoveryInfo>> {
-        let mut active_guard = self.active.lock().unwrap_or_else(|e| e.into_inner());
+        self.apply_mode_with_context_inner(ctx, discovery_path, mode, None)
+            .await
+    }
 
-        if let Ok(mut guard) = self.mode.write() {
-            *guard = mode;
+    async fn apply_mode_with_context_inner(
+        &self,
+        ctx: Arc<HandlerContext>,
+        discovery_path: PathBuf,
+        mode: LocalApiMode,
+        expected_epoch: Option<u64>,
+    ) -> std::io::Result<Option<DiscoveryInfo>> {
+        let mut active_guard = self.active.lock().await;
+
+        if let Some(expected) = expected_epoch {
+            if self.shutting_down.load(Ordering::Acquire)
+                || self.epoch.load(Ordering::Acquire) != expected
+            {
+                return Ok(None);
+            }
         }
 
+        if self.shutting_down.load(Ordering::Acquire) && mode.is_enabled() {
+            return Err(std::io::Error::other("Local API manager is shutting down"));
+        }
+
+        let current_epoch = self.epoch.fetch_add(1, Ordering::AcqRel) + 1;
+
         if !mode.is_enabled() {
+            if let Ok(mut guard) = self.mode.write() {
+                *guard = mode;
+            }
             stop_active_locked(&mut active_guard);
             return Ok(None);
         }
@@ -116,10 +183,17 @@ impl LocalApiManager {
                 if relwatch_ipc::read_discovery(&active.discovery_path).is_err() {
                     write_discovery_atomic(&active.discovery_path, &active.info)?;
                 }
+                if let Ok(mut guard) = self.mode.write() {
+                    *guard = mode;
+                }
                 return Ok(Some(active.info.clone()));
             }
             // 旧任务已异常退出，先清理残留记录再重建
             stop_active_locked(&mut active_guard);
+        }
+
+        if let Ok(mut guard) = self.mode.write() {
+            *guard = mode;
         }
 
         let token = generate_hex_bytes(32);
@@ -162,14 +236,14 @@ impl LocalApiManager {
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
         let running = Arc::new(AtomicBool::new(true));
         let running_for_task = Arc::clone(&running);
+        let mode_for_task = Arc::clone(&self.mode);
+        let epoch_for_task = Arc::clone(&self.epoch);
         let endpoint_for_task = endpoint;
         let discovery_for_task = discovery_path.clone();
-        let (ready_tx, ready_rx) = std::sync::mpsc::sync_channel::<std::io::Result<()>>(1);
+        let (ready_tx, ready_rx) = tokio::sync::oneshot::channel::<std::io::Result<()>>();
         #[cfg(unix)]
         let exclusive_dir_for_task = owned_socket_dir.is_some();
 
-        // 必须走 tauri::async_runtime::spawn 而非裸 tokio::spawn：
-        // Tauri v2 的 setup 钩子在主线程事件循环中同步执行，不存在线程局部 Tokio context。
         let task = tauri::async_runtime::spawn(async move {
             #[cfg(windows)]
             let res =
@@ -186,6 +260,11 @@ impl LocalApiManager {
             running_for_task.store(false, Ordering::Release);
             if let Err(e) = res {
                 log::error!("local_api: 监听循环异常退出: {}", e);
+                if epoch_for_task.load(Ordering::Acquire) == current_epoch {
+                    if let Ok(mut guard) = mode_for_task.write() {
+                        *guard = LocalApiMode::Off;
+                    }
+                }
                 let _ = remove_discovery_if_matches(
                     &discovery_for_task,
                     std::process::id(),
@@ -194,10 +273,13 @@ impl LocalApiManager {
             }
         });
 
-        // 等待首个 Named Pipe 实例创建 / UnixListener::bind 完成后再发布 ipc.json，
-        // 消除启动瞬间读到未就绪端点的竞态，并让绑定失败能同步向上暴露。
-        let ready_result = match ready_rx.recv_timeout(STARTUP_READY_TIMEOUT) {
-            Ok(res) => res,
+        // 异步等待首个 Named Pipe 实例创建 / UnixListener::bind 完成后再发布 ipc.json，
+        // 消除启动瞬间读到未就绪端点的竞态，同时避免在 Tokio worker 上同步阻塞。
+        let ready_result = match tokio::time::timeout(STARTUP_READY_TIMEOUT, ready_rx).await {
+            Ok(Ok(res)) => res,
+            Ok(Err(_)) => Err(std::io::Error::other(
+                "Local API listener task exited before reporting readiness",
+            )),
             Err(_) => Err(std::io::Error::new(
                 std::io::ErrorKind::TimedOut,
                 "Timed out waiting for local API listener to bind",
@@ -207,6 +289,10 @@ impl LocalApiManager {
             let _ = shutdown_tx.send(true);
             task.abort();
             running.store(false, Ordering::Release);
+            // 此时无任何活跃监听器：如实置为 Off，不回退到可能同样已不存在的旧模式。
+            if let Ok(mut guard) = self.mode.write() {
+                *guard = LocalApiMode::Off;
+            }
             #[cfg(unix)]
             cleanup_unix_socket(&socket_path, owned_socket_dir.as_deref());
             return Err(e);
@@ -216,6 +302,9 @@ impl LocalApiManager {
             let _ = shutdown_tx.send(true);
             task.abort();
             running.store(false, Ordering::Release);
+            if let Ok(mut guard) = self.mode.write() {
+                *guard = LocalApiMode::Off;
+            }
             #[cfg(unix)]
             cleanup_unix_socket(&socket_path, owned_socket_dir.as_deref());
             return Err(e);
@@ -237,8 +326,10 @@ impl LocalApiManager {
     }
 
     pub async fn shutdown(&self) {
+        self.epoch.fetch_add(1, Ordering::AcqRel);
         let taken = {
-            let mut active_guard = self.active.lock().unwrap_or_else(|e| e.into_inner());
+            let mut active_guard = self.active.lock().await;
+            self.epoch.fetch_add(1, Ordering::AcqRel);
             if let Ok(mut guard) = self.mode.write() {
                 *guard = LocalApiMode::Off;
             }
@@ -247,6 +338,7 @@ impl LocalApiManager {
         if let Some(active) = taken {
             let _ = active.shutdown_tx.send(true);
             let _ = tokio::time::timeout(std::time::Duration::from_millis(500), active.task).await;
+            active.running.store(false, Ordering::Release);
             let _ = remove_discovery_if_matches(
                 &active.discovery_path,
                 std::process::id(),
@@ -255,6 +347,12 @@ impl LocalApiManager {
             #[cfg(unix)]
             cleanup_unix_socket(&active.socket_path, active.owned_socket_dir.as_deref());
         }
+    }
+
+    /// 应用退出专用关停：置位退出墓碑后关停活跃服务，防止尚未启动完成的后台任务在退出后残留 `ipc.json`。
+    pub async fn shutdown_for_exit(&self) {
+        self.shutting_down.store(true, Ordering::Release);
+        self.shutdown().await;
     }
 }
 
@@ -447,6 +545,7 @@ mod tests {
         // 1. ReadOnly 模式启动
         let info = manager
             .apply_mode_with_context(ctx.clone(), discovery_path.clone(), LocalApiMode::ReadOnly)
+            .await
             .unwrap()
             .expect("discovery created");
         assert!(discovery_path.exists());
@@ -549,6 +648,7 @@ mod tests {
         assert!(!discovery_path.exists());
         let info2 = manager
             .apply_mode_with_context(ctx.clone(), discovery_path.clone(), LocalApiMode::ReadWrite)
+            .await
             .unwrap()
             .unwrap();
         assert_eq!(info2.token, info.token);
@@ -680,9 +780,9 @@ mod tests {
     #[test]
     fn apply_mode_works_outside_tokio_runtime() {
         // 回归测试：Tauri v2 的 setup 钩子在无 Tokio context 的主线程中同步执行，
-        // 必须能正常启停控制面而不触发 "no reactor running / outside Tokio runtime" panic。
+        // 通过 tauri::async_runtime::spawn 调度异步启停必须正常工作而不 panic。
         let pool = init_memory_pool().expect("memory db");
-        let manager = LocalApiManager::new();
+        let manager = Arc::new(LocalApiManager::new());
         let ctx = Arc::new(HandlerContext {
             db: pool,
             next_poll_at: Arc::new(AtomicI64::new(0)),
@@ -703,18 +803,113 @@ mod tests {
         ));
         let discovery_path = test_dir.join("ipc.json");
 
-        let info = manager
-            .apply_mode_with_context(ctx.clone(), discovery_path.clone(), LocalApiMode::ReadOnly)
-            .expect("start without tokio context")
-            .expect("discovery written");
+        let info = tauri::async_runtime::block_on(manager.apply_mode_with_context(
+            ctx.clone(),
+            discovery_path.clone(),
+            LocalApiMode::ReadOnly,
+        ))
+        .expect("start without thread-local tokio context")
+        .expect("discovery written");
         assert!(discovery_path.exists());
         assert_eq!(info.protocol_version, PROTOCOL_VERSION);
 
-        let off = manager
-            .apply_mode_with_context(ctx, discovery_path.clone(), LocalApiMode::Off)
-            .expect("stop without tokio context");
+        let off = tauri::async_runtime::block_on(manager.apply_mode_with_context(
+            ctx,
+            discovery_path.clone(),
+            LocalApiMode::Off,
+        ))
+        .expect("stop without thread-local tokio context");
         assert!(off.is_none());
         assert!(!discovery_path.exists());
+        let _ = std::fs::remove_dir_all(&test_dir);
+    }
+
+    #[tokio::test]
+    async fn concurrent_connections_at_limit_do_not_kill_listener() {
+        // 回归测试：并发连接数达到/超过 MAX_CONCURRENT_CONNECTIONS (8) 时，
+        // Windows Named Pipe 创建下一个监听实例不得因 ERROR_PIPE_BUSY 永久退出监听循环。
+        let pool = init_memory_pool().unwrap();
+        let manager = LocalApiManager::new();
+        let ctx = Arc::new(HandlerContext {
+            db: pool,
+            next_poll_at: Arc::new(AtomicI64::new(0)),
+            deepseek_semaphore: Arc::new(tokio::sync::Semaphore::new(2)),
+            emitter: Arc::new(NoopEmitter::new()),
+            poll_runner: Arc::new(MockPollRunner {
+                in_progress: AtomicBool::new(false),
+                fail_in_progress: AtomicBool::new(false),
+            }),
+            source_locks: Arc::clone(&manager.source_locks),
+            translate_locks: Arc::clone(&manager.translate_locks),
+            app_version: "1.24.0".into(),
+        });
+        let test_dir = std::env::temp_dir().join(format!(
+            "relwatch-local-api-maxconn-{}-{}",
+            std::process::id(),
+            generate_hex_bytes(4)
+        ));
+        let discovery_path = test_dir.join("ipc.json");
+        let info = manager
+            .apply_mode_with_context(ctx, discovery_path.clone(), LocalApiMode::ReadOnly)
+            .await
+            .unwrap()
+            .unwrap();
+
+        // 打开 MAX_CONCURRENT_CONNECTIONS 个长连接占满全部并发槽（暂不发请求行）
+        let mut held = Vec::new();
+        for _ in 0..super::transport::MAX_CONCURRENT_CONNECTIONS {
+            #[cfg(windows)]
+            let stream = {
+                use tokio::net::windows::named_pipe::ClientOptions;
+                let mut s = None;
+                for _ in 0..20 {
+                    match ClientOptions::new().open(&info.endpoint) {
+                        Ok(c) => {
+                            s = Some(c);
+                            break;
+                        }
+                        Err(_) => tokio::time::sleep(std::time::Duration::from_millis(10)).await,
+                    }
+                }
+                s.expect("open pipe within concurrency limit")
+            };
+            #[cfg(unix)]
+            let stream = tokio::net::UnixStream::connect(&info.endpoint)
+                .await
+                .expect("open unix socket within concurrency limit");
+            held.push(stream);
+        }
+
+        // 让服务端 accept 完这 8 个连接并挂起第 9 个监听实例
+        tokio::time::sleep(std::time::Duration::from_millis(80)).await;
+
+        // 再发起第 9 个连接（会被信号量拒绝关闭，但不得打挂监听循环）
+        #[cfg(windows)]
+        let _extra = tokio::net::windows::named_pipe::ClientOptions::new().open(&info.endpoint);
+        #[cfg(unix)]
+        let _extra = tokio::net::UnixStream::connect(&info.endpoint).await;
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+
+        // 释放全部占位连接后，监听循环与 ipc.json 仍应健在并正常响应请求
+        drop(held);
+        tokio::time::sleep(std::time::Duration::from_millis(80)).await;
+        assert!(discovery_path.exists());
+
+        let ping = call_local_api(
+            &info,
+            &RpcRequest {
+                protocol_version: PROTOCOL_VERSION,
+                id: "after-burst".into(),
+                token: info.token.clone(),
+                method: "system.ping".into(),
+                params: json!({}),
+                client: ClientInfo::default(),
+            },
+        )
+        .await;
+        assert!(ping.ok, "listener died after hitting max concurrency: {:?}", ping.error);
+
+        manager.shutdown().await;
         let _ = std::fs::remove_dir_all(&test_dir);
     }
 
@@ -817,6 +1012,7 @@ mod tests {
         let discovery_path = test_dir.join("ipc.json");
         let info = manager
             .apply_mode_with_context(ctx, discovery_path.clone(), LocalApiMode::ReadWrite)
+            .await
             .unwrap()
             .unwrap();
 
@@ -1005,6 +1201,95 @@ mod tests {
         assert_eq!(missing_del.error.unwrap().code, error_codes::NOT_FOUND);
 
         manager.shutdown().await;
+        let _ = std::fs::remove_dir_all(&test_dir);
+    }
+
+    fn make_simple_ctx(pool: &DbPool, manager: &LocalApiManager) -> Arc<HandlerContext> {
+        Arc::new(HandlerContext {
+            db: pool.clone(),
+            next_poll_at: Arc::new(AtomicI64::new(chrono::Utc::now().timestamp() + 120)),
+            deepseek_semaphore: Arc::new(tokio::sync::Semaphore::new(2)),
+            emitter: Arc::new(NoopEmitter::new()),
+            poll_runner: Arc::new(MockPollRunner {
+                in_progress: AtomicBool::new(false),
+                fail_in_progress: AtomicBool::new(false),
+            }),
+            source_locks: Arc::clone(&manager.source_locks),
+            translate_locks: Arc::clone(&manager.translate_locks),
+            app_version: "1.24.0".into(),
+        })
+    }
+
+    #[tokio::test]
+    async fn stale_epoch_and_shutdown_for_exit_block_startup() {
+        let pool = init_memory_pool().unwrap();
+        let test_dir = std::env::temp_dir().join(format!(
+            "relwatch-epoch-exit-{}-{}",
+            std::process::id(),
+            generate_hex_bytes(4)
+        ));
+        let discovery = test_dir.join("ipc.json");
+        let manager = LocalApiManager::new();
+        let ctx = make_simple_ctx(&pool, &manager);
+
+        let initial_epoch = manager.epoch.load(Ordering::Acquire);
+        // 模拟在 setup 异步启动拿到锁之前发生了一次 shutdown（如备份导入）
+        manager.shutdown().await;
+        let skipped = manager
+            .apply_mode_with_context_inner(
+                Arc::clone(&ctx),
+                discovery.clone(),
+                LocalApiMode::ReadWrite,
+                Some(initial_epoch),
+            )
+            .await
+            .unwrap();
+        assert!(skipped.is_none(), "过期 epoch 启动任务必须被静默跳过");
+        assert_eq!(manager.current_mode(), LocalApiMode::Off);
+        assert!(!discovery.exists());
+
+        // 退出墓碑生效后，任何启用请求必须被拒绝且不写 ipc.json
+        manager.shutdown_for_exit().await;
+        let err = manager
+            .apply_mode_with_context(ctx, discovery.clone(), LocalApiMode::ReadOnly)
+            .await
+            .expect_err("shutdown_for_exit 后不得再启动控制面");
+        assert!(err.to_string().contains("shutting down"));
+        assert_eq!(manager.current_mode(), LocalApiMode::Off);
+        assert!(!discovery.exists());
+
+        let _ = std::fs::remove_dir_all(&test_dir);
+    }
+
+    #[tokio::test]
+    async fn startup_failure_leaves_runtime_mode_off() {
+        let pool = init_memory_pool().unwrap();
+        let test_dir = std::env::temp_dir().join(format!(
+            "relwatch-startup-fail-{}-{}",
+            std::process::id(),
+            generate_hex_bytes(4)
+        ));
+        // 将 discovery_path 指向一个已存在的目录，强制 write_discovery_atomic 失败
+        let bad_discovery_path = test_dir.join("dir_as_file");
+        std::fs::create_dir_all(&bad_discovery_path).unwrap();
+
+        let manager = LocalApiManager::new();
+        let ctx = make_simple_ctx(&pool, &manager);
+        // 模拟旧 mode 为 ReadWrite 但无活跃监听器的状态
+        if let Ok(mut g) = manager.mode.write() {
+            *g = LocalApiMode::ReadWrite;
+        }
+
+        let res = manager
+            .apply_mode_with_context(ctx, bad_discovery_path, LocalApiMode::ReadWrite)
+            .await;
+        assert!(res.is_err(), "写发现文件失败应返回 Err");
+        assert_eq!(
+            manager.current_mode(),
+            LocalApiMode::Off,
+            "启动失败且无活跃监听时，current_mode() 必须如实置为 Off"
+        );
+
         let _ = std::fs::remove_dir_all(&test_dir);
     }
 }
