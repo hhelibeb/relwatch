@@ -10,6 +10,7 @@ use super::handlers::{dispatch_authorized, write_audit_log, HandlerContext};
 
 const READ_LINE_TIMEOUT: Duration = Duration::from_secs(5);
 const WRITE_RESPONSE_TIMEOUT: Duration = Duration::from_secs(10);
+const ACCEPT_ERROR_BACKOFF: Duration = Duration::from_millis(50);
 pub(crate) const MAX_CONCURRENT_CONNECTIONS: usize = 8;
 // Windows CreateNamedPipeW 的 nMaxInstances 包含「已连接 + 监听中」的全部实例，
 // 设为允许上限 254 并由 Semaphore(MAX_CONCURRENT_CONNECTIONS) 精确限流，
@@ -362,6 +363,18 @@ fn create_named_pipe_instance(
     unsafe { opts.create_with_security_attributes_raw(endpoint, (&mut sa as *mut SECURITY_ATTRIBUTES).cast()) }
 }
 
+/// accept 异常后的可取消短暂退避：防止损坏句柄或 EMFILE 触发紧循环，同时不阻塞停机信号。
+/// 返回 `true` 表示已收到停机信号（或通道关闭），调用方应立即退出 accept 循环。
+async fn wait_accept_backoff(shutdown_rx: &mut watch::Receiver<bool>) -> bool {
+    if *shutdown_rx.borrow() {
+        return true;
+    }
+    tokio::select! {
+        changed = shutdown_rx.changed() => changed.is_err() || *shutdown_rx.borrow(),
+        _ = tokio::time::sleep(ACCEPT_ERROR_BACKOFF) => *shutdown_rx.borrow(),
+    }
+}
+
 #[cfg(windows)]
 pub async fn serve_endpoint(
     endpoint: String,
@@ -431,6 +444,27 @@ pub async fn serve_endpoint(
                     }
                     Err(e) => {
                         log::warn!("local_api: Named Pipe accept 失败: {}", e);
+                        if wait_accept_backoff(&mut shutdown_rx).await {
+                            break;
+                        }
+                        // 重建 Named Pipe 实例，防止已断开或异常态句柄在下次 connect() 持续报错引发忙等；
+                        // 先创建新实例再替换旧句柄以消除空窗，若失败再释放旧句柄兜底重试一次。
+                        match create_named_pipe_instance(&endpoint, false, &pipe_sd) {
+                            Ok(next) => server = next,
+                            Err(first_err) => {
+                                drop(server);
+                                server = match create_named_pipe_instance(&endpoint, false, &pipe_sd)
+                                {
+                                    Ok(next) => next,
+                                    Err(retry_err) => {
+                                        log::error!(
+                                            "local_api: accept 异常后重建 Named Pipe 实例失败: {first_err}; 释放旧实例重试仍失败: {retry_err}"
+                                        );
+                                        return Err(retry_err);
+                                    }
+                                };
+                            }
+                        }
                     }
                 }
             }
@@ -510,6 +544,9 @@ pub async fn serve_endpoint(
                     }
                     Err(e) => {
                         log::warn!("local_api: Unix socket accept 失败: {}", e);
+                        if wait_accept_backoff(&mut shutdown_rx).await {
+                            break;
+                        }
                     }
                 }
             }
@@ -523,4 +560,32 @@ pub async fn serve_endpoint(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn wait_accept_backoff_returns_false_after_delay_and_cancels_on_shutdown() {
+        let (tx, mut rx) = watch::channel(false);
+        let t0 = std::time::Instant::now();
+        assert!(!wait_accept_backoff(&mut rx).await);
+        assert!(t0.elapsed() >= Duration::from_millis(30));
+
+        // 退避期间收到停机信号应立即返回 true
+        let tx_clone = tx.clone();
+        let waiter = tokio::spawn(async move {
+            let mut rx_inner = rx;
+            wait_accept_backoff(&mut rx_inner).await
+        });
+        let _ = tx_clone.send(true);
+        assert!(waiter.await.unwrap());
+
+        // 停机状态已置位时立即返回 true，不额外等待
+        let mut rx_already = tx.subscribe();
+        let t1 = std::time::Instant::now();
+        assert!(wait_accept_backoff(&mut rx_already).await);
+        assert!(t1.elapsed() < Duration::from_millis(20));
+    }
 }
