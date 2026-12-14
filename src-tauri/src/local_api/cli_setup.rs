@@ -213,10 +213,10 @@ pub fn resolve_cli_info_from(
 }
 
 /// 轻量级解析当前应使用的伴生 `relwatch-cli` 路径（仅做 `fs::metadata` 存在性检查，
-/// 不执行 `files_differ` 整文件字节比对），适合在频繁 spawn 子进程的热路径调用。
+/// 不执行 `files_differ` 整文件字节比对），适合持久化外部配置场景（会过滤 AppImage 临时挂载路径）。
 pub fn resolve_preferred_cli_path() -> Option<PathBuf> {
     let platform = current_platform();
-    let is_appimage = std::env::var_os("APPIMAGE").is_some();
+    let is_appimage = is_appimage_env();
     let exe_path = std::env::current_exe().ok();
     let home_dir = dirs::home_dir();
     resolve_preferred_cli_path_from(platform, is_appimage, exe_path.as_deref(), home_dir.as_deref())
@@ -242,6 +242,35 @@ pub(crate) fn resolve_preferred_cli_path_from(
         return installed;
     }
     bundled.filter(|p| !is_transient_appimage_path(p, is_appimage))
+}
+
+/// 为当前进程拉起的子进程（如内置 `pi`）解析 `relwatch-cli` 路径。
+/// 子进程生命周期不超过当前主进程，因此在 Linux AppImage 未安装到 `~/.local/bin` 时允许使用
+/// 临时挂载目录中的同版本打包二进制；同目录存在打包二进制时亦优先于已安装副本，避免版本漂移。
+pub fn resolve_runtime_cli_path() -> Option<PathBuf> {
+    let platform = current_platform();
+    let exe_path = std::env::current_exe().ok();
+    let home_dir = dirs::home_dir();
+    resolve_runtime_cli_path_from(platform, exe_path.as_deref(), home_dir.as_deref())
+}
+
+pub(crate) fn resolve_runtime_cli_path_from(
+    platform: &str,
+    exe_path: Option<&Path>,
+    home_dir: Option<&Path>,
+) -> Option<PathBuf> {
+    if let Some(bundled) = detect_bundled_cli(exe_path, platform) {
+        return Some(bundled);
+    }
+    if platform == "windows" {
+        return None;
+    }
+    unix_default_install_path(home_dir).and_then(|target| {
+        fs::metadata(&target)
+            .ok()
+            .filter(|m| m.is_file())
+            .map(|_| target)
+    })
 }
 
 pub fn get_cli_info() -> LocalApiCliInfo {
@@ -625,6 +654,62 @@ mod tests {
         let content = fs::read_to_string(&dest).unwrap();
         assert!(content.contains("name: relwatch"));
         assert!(content.contains("relwatch-cli"));
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn resolve_runtime_and_preferred_cli_path_handle_appimage_appropriately() {
+        let tmp = make_temp_dir("runtime-cli");
+        let appdir = tmp.join("appdir");
+        let dev_dir = tmp.join("dev-target");
+        let home = tmp.join("home");
+        fs::create_dir_all(&appdir).unwrap();
+        fs::create_dir_all(&dev_dir).unwrap();
+        fs::create_dir_all(&home).unwrap();
+
+        let app_exe = appdir.join("relwatch");
+        let app_cli = appdir.join("relwatch-cli");
+        fs::write(&app_exe, b"exe").unwrap();
+        fs::write(&app_cli, b"cli-bundled").unwrap();
+
+        // Linux AppImage 未安装到 ~/.local/bin：
+        // 持久化首选路径必须过滤临时挂载点返回 None；运行期子进程路径应直接回退到同目录打包 CLI
+        assert_eq!(
+            resolve_preferred_cli_path_from("linux", true, Some(&app_exe), Some(&home)),
+            None
+        );
+        assert_eq!(
+            resolve_runtime_cli_path_from("linux", Some(&app_exe), Some(&home)),
+            Some(app_cli.clone())
+        );
+
+        // 安装到 ~/.local/bin 后：持久化首选路径指向已安装路径；运行期仍优先同目录打包 CLI 以保证同版本
+        let installed = unix_default_install_path(Some(&home)).unwrap();
+        fs::create_dir_all(installed.parent().unwrap()).unwrap();
+        fs::write(&installed, b"cli-installed").unwrap();
+        assert_eq!(
+            resolve_preferred_cli_path_from("linux", true, Some(&app_exe), Some(&home)),
+            Some(installed.clone())
+        );
+        assert_eq!(
+            resolve_runtime_cli_path_from("linux", Some(&app_exe), Some(&home)),
+            Some(app_cli)
+        );
+
+        // 开发环境（exe 同目录无打包 CLI）：运行期回退到 ~/.local/bin/relwatch-cli
+        let dev_exe = dev_dir.join("relwatch");
+        fs::write(&dev_exe, b"exe").unwrap();
+        assert_eq!(
+            resolve_runtime_cli_path_from("linux", Some(&dev_exe), Some(&home)),
+            Some(installed)
+        );
+
+        // Windows 无同目录 CLI 时不回退 Unix 路径
+        assert_eq!(
+            resolve_runtime_cli_path_from("windows", Some(&dev_exe), Some(&home)),
+            None
+        );
+
         let _ = fs::remove_dir_all(&tmp);
     }
 }

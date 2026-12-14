@@ -664,7 +664,7 @@ fn build_pi_command(
 /// 无需重启常驻进程，且 `relwatch-cli` 永远直连 `ipc-internal.json` 而非外部 `ipc.json`。
 fn configure_internal_local_api_env(cmd: &mut tokio::process::Command) {
     let discovery = relwatch_ipc::default_internal_discovery_path();
-    let cli_path = crate::local_api::cli_setup::resolve_preferred_cli_path();
+    let cli_path = crate::local_api::cli_setup::resolve_runtime_cli_path();
     apply_internal_local_api_env(cmd, discovery.as_deref(), cli_path.as_deref());
 }
 
