@@ -23,7 +23,10 @@
     "windows": {
         "nsis": {
             "template": "nsis/installer.nsi",
-            "installMode": "currentUser"
+            "installMode": "currentUser",
+            "customLanguageFiles": {
+                "English": "nsis/English.nsh"
+            }
         }
     },
     "icon": [
