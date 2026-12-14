@@ -87,11 +87,13 @@ git diff --stat "$latest"..HEAD
 
 ### 3.2 同步版本文件
 
-将以下三处的版本号统一改为 `<新版本>`：
+将以下五处的版本号统一改为 `<新版本>`：
 
 1. `package.json` — `"version": "<新版本>"`
 2. `src-tauri/Cargo.toml` — `version = "<新版本>"`
 3. `src-tauri/tauri.conf.json` — `"version": "<新版本>"`
+4. `src-tauri/crates/relwatch-ipc/Cargo.toml` — `version = "<新版本>"`
+5. `src-tauri/crates/relwatch-cli/Cargo.toml` — `version = "<新版本>"`
 
 如果本次发布同时改动了前端依赖，顺手同步锁文件：
 
@@ -99,7 +101,7 @@ git diff --stat "$latest"..HEAD
 pnpm install --lockfile-only
 ```
 
-运行与 CI 相同的脚本校验三处版本号一致：
+运行与 CI 相同的脚本校验全部版本清单一致：
 
 ```bash
 node scripts/check-version.mjs

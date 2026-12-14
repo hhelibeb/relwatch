@@ -28,6 +28,238 @@ ManifestDPIAwareness PerMonitorV2
 ${StrCase}
 ${StrLoc}
 
+; relwatch: 用户 PATH 注册与清理宏（AddDirToUserPath / RemoveDirFromUserPath）。
+; tauri-bundler 只渲染自定义模板里的 installer.nsi，模板目录中其它 .nsh 不会被复制到输出目录，
+; 且 utils.nsh 始终写入内置版本，模板目录里的同名文件永远不会被采用，
+; 所以这两个自定义宏必须内联在此，否则 makensis 报 macro named "RemoveDirFromUserPath" not found。
+!define /ifndef HWND_BROADCAST 0xffff
+!define /ifndef WM_WININICHANGE 0x001A
+
+; Safely add a directory to HKCU\Environment\Path without duplicating or
+!ifndef _RELWATCH_PATH_OP_OK_VAR
+  !define _RELWATCH_PATH_OP_OK_VAR
+  Var _RelWatchPathOpOk
+!endif
+
+; Safely add a directory to HKCU\Environment\Path using exact semicolon-delimited
+; segment matching (case-insensitive in NSIS).
+; Pre-checks exact registry value type and byte length via advapi32::RegGetValueW
+; (RRF_RT_ANY | RRF_NOEXPAND = 0x1000FFFF) so overlong PATH values, unsupported
+; types, or registry read errors can never truncate or overwrite the user's PATH.
+; Sets ${out_ok} to "1" when the directory is present/registered, or "0" if skipped.
+!macro AddDirToUserPath dir out_ok
+  Push $0
+  Push $1
+  Push $2
+  Push $3
+  Push $4
+  Push $5
+  Push $6
+  Push $7
+  Push $8
+  Push $R0
+  Push $R1
+  Push $R2
+  Push $R3
+  Push $R4
+
+  StrCpy $_RelWatchPathOpOk "0"
+  StrCpy $R0 "${dir}"
+  StrCpy $R1 $R0 "" -1
+  ${If} $R1 == "\"
+    StrCpy $R0 $R0 -1
+  ${EndIf}
+  StrLen $R2 $R0
+
+  ; Query HKCU\Environment\Path type ($1) and raw byte length ($2) without expanding env vars.
+  System::Call 'advapi32::RegGetValueW(i 0x80000001, w "Environment", w "Path", i 0x1000FFFF, *i 0 r1, i 0, *i 0 r2) i.r3'
+
+  ${If} $3 = 2
+    ; ERROR_FILE_NOT_FOUND: user Path value does not exist yet, safe to initialize.
+    WriteRegExpandStr HKCU "Environment" "Path" $R0
+    ${IfNot} ${Errors}
+      SendMessage ${HWND_BROADCAST} ${WM_WININICHANGE} 0 "STR:Environment" /TIMEOUT=5000
+      StrCpy $_RelWatchPathOpOk "1"
+    ${EndIf}
+  ${ElseIf} $3 <> 0
+    DetailPrint "Skipping user PATH registration: RegGetValueW failed with status $3."
+  ${ElseIf} $1 <> 1
+  ${AndIf} $1 <> 2
+    DetailPrint "Skipping user PATH registration: unsupported Path registry value type ($1)."
+  ${Else}
+    ; Convert UTF-16 byte count to characters and verify safe headroom below NSIS_MAX_STRLEN.
+    IntOp $4 $2 / 2
+    IntOp $5 $4 + $R2
+    IntOp $5 $5 + 8
+    ${If} $5 >= ${NSIS_MAX_STRLEN}
+      DetailPrint "Skipping user PATH registration: existing PATH ($4 chars) exceeds safe NSIS buffer."
+    ${Else}
+      ClearErrors
+      ReadRegStr $0 HKCU "Environment" "Path"
+      ${If} ${Errors}
+        DetailPrint "Skipping user PATH registration: ReadRegStr failed."
+      ${Else}
+        StrLen $3 $0
+        StrCpy $1 0
+        StrCpy $2 0
+        StrCpy $R3 0
+        StrCpy $R4 ""
+        ${DoWhile} $1 <= $3
+          ${If} $1 = $3
+            StrCpy $4 ";"
+          ${Else}
+            StrCpy $4 $0 1 $1
+          ${EndIf}
+          ${If} $4 == ";"
+            IntOp $5 $1 - $2
+            StrCpy $6 $0 $5 $2
+            StrCpy $7 $6
+            StrCpy $8 $7 "" -1
+            ${If} $8 == "\"
+              StrCpy $7 $7 -1
+            ${EndIf}
+            ${If} $7 == $R0
+              StrCpy $R3 1
+            ${ElseIf} $6 != ""
+              ${If} $R4 == ""
+                StrCpy $R4 $6
+              ${Else}
+                StrCpy $R4 "$R4;$6"
+              ${EndIf}
+            ${EndIf}
+            IntOp $2 $1 + 1
+          ${EndIf}
+          IntOp $1 $1 + 1
+        ${Loop}
+
+        ${If} $R3 = 1
+          StrCpy $_RelWatchPathOpOk "1"
+        ${Else}
+          ${If} $R4 == ""
+            StrCpy $R4 $R0
+          ${Else}
+            StrCpy $R4 "$R4;$R0"
+          ${EndIf}
+          ClearErrors
+          WriteRegExpandStr HKCU "Environment" "Path" $R4
+          ${IfNot} ${Errors}
+            SendMessage ${HWND_BROADCAST} ${WM_WININICHANGE} 0 "STR:Environment" /TIMEOUT=5000
+            StrCpy $_RelWatchPathOpOk "1"
+          ${EndIf}
+        ${EndIf}
+      ${EndIf}
+    ${EndIf}
+  ${EndIf}
+
+  Pop $R4
+  Pop $R3
+  Pop $R2
+  Pop $R1
+  Pop $R0
+  Pop $8
+  Pop $7
+  Pop $6
+  Pop $5
+  Pop $4
+  Pop $3
+  Pop $2
+  Pop $1
+  Pop $0
+  StrCpy ${out_ok} $_RelWatchPathOpOk
+!macroend
+
+; Safely remove exact matching directory segments from HKCU\Environment\Path.
+; Pre-checks value type and byte length via advapi32::RegGetValueW before reading.
+!macro RemoveDirFromUserPath dir
+  Push $0
+  Push $1
+  Push $2
+  Push $3
+  Push $4
+  Push $5
+  Push $6
+  Push $7
+  Push $8
+  Push $R0
+  Push $R1
+  Push $R3
+  Push $R4
+
+  StrCpy $R0 "${dir}"
+  StrCpy $R1 $R0 "" -1
+  ${If} $R1 == "\"
+    StrCpy $R0 $R0 -1
+  ${EndIf}
+
+  System::Call 'advapi32::RegGetValueW(i 0x80000001, w "Environment", w "Path", i 0x1000FFFF, *i 0 r1, i 0, *i 0 r2) i.r3'
+  ${If} $3 = 0
+  ${AndIf} $1 >= 1
+  ${AndIf} $1 <= 2
+    IntOp $4 $2 / 2
+    IntOp $5 $4 + 8
+    ${If} $5 >= ${NSIS_MAX_STRLEN}
+      DetailPrint "Skipping user PATH cleanup: existing PATH ($4 chars) exceeds safe NSIS buffer."
+    ${Else}
+      ClearErrors
+      ReadRegStr $0 HKCU "Environment" "Path"
+      ${IfNot} ${Errors}
+      ${AndIf} $0 != ""
+        StrLen $3 $0
+        StrCpy $1 0
+        StrCpy $2 0
+        StrCpy $R3 0
+        StrCpy $R4 ""
+        ${DoWhile} $1 <= $3
+          ${If} $1 = $3
+            StrCpy $4 ";"
+          ${Else}
+            StrCpy $4 $0 1 $1
+          ${EndIf}
+          ${If} $4 == ";"
+            IntOp $5 $1 - $2
+            StrCpy $6 $0 $5 $2
+            StrCpy $7 $6
+            StrCpy $8 $7 "" -1
+            ${If} $8 == "\"
+              StrCpy $7 $7 -1
+            ${EndIf}
+            ${If} $7 == $R0
+              StrCpy $R3 1
+            ${ElseIf} $6 != ""
+              ${If} $R4 == ""
+                StrCpy $R4 $6
+              ${Else}
+                StrCpy $R4 "$R4;$6"
+              ${EndIf}
+            ${EndIf}
+            IntOp $2 $1 + 1
+          ${EndIf}
+          IntOp $1 $1 + 1
+        ${Loop}
+
+        ${If} $R3 = 1
+          WriteRegExpandStr HKCU "Environment" "Path" $R4
+          SendMessage ${HWND_BROADCAST} ${WM_WININICHANGE} 0 "STR:Environment" /TIMEOUT=5000
+        ${EndIf}
+      ${EndIf}
+    ${EndIf}
+  ${EndIf}
+
+  Pop $R4
+  Pop $R3
+  Pop $R1
+  Pop $R0
+  Pop $8
+  Pop $7
+  Pop $6
+  Pop $5
+  Pop $4
+  Pop $3
+  Pop $2
+  Pop $1
+  Pop $0
+!macroend
+
 {{#if installer_hooks}}
 !include "{{installer_hooks}}"
 {{/if}}
@@ -70,6 +302,8 @@ Var UpdateMode
 Var NoShortcutMode
 Var WixMode
 Var OldMainBinaryName
+Var AddCliToPath
+Var AddCliToPathCheckbox
 
 Name "${PRODUCTNAME}"
 BrandingText "${COPYRIGHT}"
@@ -222,7 +456,7 @@ Function PageReinstall
     StrCpy $R1 "$(olderOrUnknownVersionInstalled)"
     StrCpy $R2 "$(uninstallBeforeInstalling)"
     StrCpy $R3 "$(dontUninstall)"
-    !insertmacro MUI_HEADER_TEXT "$(alreadyInstalled)" "$(choowHowToInstall)"
+    !insertmacro MUI_HEADER_TEXT "$(alreadyInstalled)" "$(chooseHowToInstall)"
   ; Downgrading
   ${ElseIf} $R0 = -1
     StrCpy $R1 "$(newerVersionInstalled)"
@@ -232,7 +466,7 @@ Function PageReinstall
     !else
       StrCpy $R3 "$(dontUninstallDowngrade)"
     !endif
-    !insertmacro MUI_HEADER_TEXT "$(alreadyInstalled)" "$(choowHowToInstall)"
+    !insertmacro MUI_HEADER_TEXT "$(alreadyInstalled)" "$(chooseHowToInstall)"
   ${Else}
     Abort
   ${EndIf}
@@ -369,6 +603,39 @@ FunctionEnd
 !define MUI_PAGE_CUSTOMFUNCTION_PRE SkipIfPassive
 !insertmacro MUI_PAGE_DIRECTORY
 
+; 5.5 Optional CLI PATH registration page
+Page custom PageCliOptions PageLeaveCliOptions
+Function PageCliOptions
+  ${If} $PassiveMode = 1
+  ${OrIf} $UpdateMode = 1
+    Abort
+  ${EndIf}
+
+  !insertmacro MUI_HEADER_TEXT "$(cliOptionsHeader)" "$(cliOptionsSubHeader)"
+  nsDialogs::Create 1018
+  Pop $0
+  ${IfThen} $(^RTL) = 1 ${|} nsDialogs::SetRTL $(^RTL) ${|}
+
+  ${NSD_CreateLabel} 0 0 100% 42u "$(cliOptionsDesc)"
+  Pop $0
+
+  ${NSD_CreateCheckbox} 0 54u 100% 12u "$(addCliToPath)"
+  Pop $AddCliToPathCheckbox
+  ${If} $AddCliToPath == "1"
+    ${NSD_Check} $AddCliToPathCheckbox
+  ${EndIf}
+
+  nsDialogs::Show
+FunctionEnd
+Function PageLeaveCliOptions
+  ${NSD_GetState} $AddCliToPathCheckbox $0
+  ${If} $0 == ${BST_CHECKED}
+    StrCpy $AddCliToPath "1"
+  ${Else}
+    StrCpy $AddCliToPath "0"
+  ${EndIf}
+FunctionEnd
+
 ; 6. Start menu shortcut page
 Var AppStartMenuFolder
 !if "${STARTMENUFOLDER}" != ""
@@ -476,6 +743,13 @@ Function .onInit
   !endif
 
   !insertmacro SetContext
+
+  ; Restore previous optional relwatch-cli PATH choice (stored in HKCU alongside HKCU\Environment\Path)
+  ReadRegStr $AddCliToPath HKCU "${MANUPRODUCTKEY}" "CliInPath"
+  ${GetOptions} $CMDLINE "/ADDPATH" $0
+  ${IfNot} ${Errors}
+    StrCpy $AddCliToPath "1"
+  ${EndIf}
 
   ${If} $INSTDIR == "${PLACEHOLDER_INSTALL_DIR}"
     ; Set default install location
@@ -711,6 +985,43 @@ Section Install
     Call CreateOrUpdateDesktopShortcut
   ${EndIf}
 
+  ; Optional user PATH registration for bundled relwatch-cli.exe
+  ReadRegStr $1 HKCU "${MANUPRODUCTKEY}" "CliPathDir"
+  ${If} $AddCliToPath == "1"
+  ${AndIf} ${FileExists} "$INSTDIR\relwatch-cli.exe"
+    ${If} $1 != ""
+    ${AndIf} $1 != "$INSTDIR"
+      !insertmacro RemoveDirFromUserPath "$1"
+    ${EndIf}
+    !insertmacro AddDirToUserPath "$INSTDIR" $0
+    ${If} $0 == "1"
+      WriteRegStr HKCU "${MANUPRODUCTKEY}" "CliInPath" "1"
+      WriteRegStr HKCU "${MANUPRODUCTKEY}" "CliPathDir" "$INSTDIR"
+    ${Else}
+      DeleteRegValue HKCU "${MANUPRODUCTKEY}" "CliInPath"
+      DeleteRegValue HKCU "${MANUPRODUCTKEY}" "CliPathDir"
+      ${IfNot} ${Silent}
+      ${AndIf} $PassiveMode <> 1
+      ${AndIf} $UpdateMode <> 1
+        nsis_tauri_utils::StrReplace "$(cliPathSkippedLong)" "@@INSTALL_DIR@@" "$INSTDIR"
+        Pop $R0
+        MessageBox MB_ICONINFORMATION|MB_OK "$R0"
+      ${EndIf}
+    ${EndIf}
+  ${ElseIf} $UpdateMode <> 1
+    ReadRegStr $0 HKCU "${MANUPRODUCTKEY}" "CliInPath"
+    ${If} $0 == "1"
+    ${OrIf} $1 != ""
+      ${If} $1 != ""
+      ${AndIf} $1 != "$INSTDIR"
+        !insertmacro RemoveDirFromUserPath "$1"
+      ${EndIf}
+      !insertmacro RemoveDirFromUserPath "$INSTDIR"
+      DeleteRegValue HKCU "${MANUPRODUCTKEY}" "CliInPath"
+      DeleteRegValue HKCU "${MANUPRODUCTKEY}" "CliPathDir"
+    ${EndIf}
+  ${EndIf}
+
   !ifmacrodef NSIS_HOOK_POSTINSTALL
     !insertmacro NSIS_HOOK_POSTINSTALL
   !endif
@@ -844,6 +1155,15 @@ Section Uninstall
   ; We do this when not updating (to preserve the registry value on updates)
   ${If} $UpdateMode <> 1
     DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "${PRODUCTNAME}"
+    ; Remove optional relwatch-cli user PATH entry on real uninstall
+    ReadRegStr $1 HKCU "${MANUPRODUCTKEY}" "CliPathDir"
+    ${If} $1 != ""
+    ${AndIf} $1 != "$INSTDIR"
+      !insertmacro RemoveDirFromUserPath "$1"
+    ${EndIf}
+    !insertmacro RemoveDirFromUserPath "$INSTDIR"
+    DeleteRegValue HKCU "${MANUPRODUCTKEY}" "CliInPath"
+    DeleteRegValue HKCU "${MANUPRODUCTKEY}" "CliPathDir"
   ${EndIf}
 
   ; Delete app data if the checkbox is selected

@@ -1,3 +1,8 @@
+[workspace]
+members = [".", "crates/relwatch-ipc", "crates/relwatch-cli"]
+default-members = ["."]
+resolver = "2"
+
 [package]
 name = "relwatch"
 version = "1.24.0"
@@ -17,6 +22,7 @@ crate-type = ["rlib"]
 tauri-build = { version = "~2.7.4", features = [] }
 
 [dependencies]
+relwatch-ipc = { path = "crates/relwatch-ipc" }
 serde_json = "1.0"
 serde = { version = "1.0", features = ["derive"] }
 thiserror = "2"
@@ -79,8 +85,10 @@ windows = { version = "0.61", features = [
     "Win32_System_Threading",
     "Win32_Foundation",
     # CreateJobObjectW 的 SECURITY_ATTRIBUTES 形参由 Win32_Security 提供，
-    # 未启用该 feature 时该函数被 cfg 掉（windows crate 的按依赖剪裁）
+    # 未启用该 feature 时该函数被 cfg 掉（windows crate 的按依赖剪裁）；
+    # Win32_Security_Authorization 用于为本地控制面 Named Pipe 构造仅限当前用户 SID 的 DACL。
     "Win32_Security",
+    "Win32_Security_Authorization",
     # SetCurrentProcessExplicitAppUserModelID：声明进程 AUMID，使 toast 通知归属于
     # RelWatch 而非 PowerShell（快捷方式 AUMID 已由 NSIS 安装器写入，此处对齐进程侧）
     "Win32_UI_Shell",

@@ -44,6 +44,7 @@
 
 - **事件自动化**：基于“发现新内容 / 摘要完成”等事件配置规则，内置去重、冷却、新鲜度与每日上限护栏，并支持规则试跑预览。
 - **本地 Agent 工作区（可选）**：右侧内置聊天面板（当前支持 [pi](https://github.com/earendil-works/pi)），支持拖入或 `[[` 引用监控源/版本、`@` 组合调用多个 Skill，让 Agent 直接完成解读、整理或本地升级等任务。
+- **外部 AI Agent 本地控制接口（可选）**：可在「设置 → 常规」按需开启只读或读写本地控制面（Named Pipe / Unix Socket + 会话令牌校验），供外部 Agent 通过轻量伴生工具 `relwatch-cli`（及配套 [SKILL.md](src-tauri/crates/relwatch-cli/SKILL.md)）查询与管理监控源/版本，并自动同步桌面界面。
 
 <p align="center">
   <img src="images/screenshot_automation.webp" alt="RelWatch 事件自动化规则" width="82%" />

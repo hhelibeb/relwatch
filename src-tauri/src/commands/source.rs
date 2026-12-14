@@ -30,13 +30,14 @@ pub fn list_source_types() -> Vec<SourceTypeInfo> {
 #[tauri::command]
 #[specta::specta]
 pub async fn add_source(
+    app: tauri::AppHandle,
     state: tauri::State<'_, AppState>,
     source_type: String,
     owner: String,
     repo: String,
     config: Option<String>,
 ) -> Result<i64, String> {
-    source_service::add_source(&state.db, source_type, owner, repo, config)
+    source_service::add_source(&state.db, source_type, owner, repo, config, &app)
         .await
         .map_err(|e| e.to_ipc_string())
 }

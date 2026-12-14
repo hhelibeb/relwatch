@@ -140,12 +140,16 @@ export const commands = {
 	listAutomationRuns: (filter: AutomationRunFilter) => __TAURI_INVOKE<AutomationRunsPage>("list_automation_runs", { filter }),
 	previewAutomationRule: (input: AutomationRuleInput, ruleId: number | null) => __TAURI_INVOKE<AutomationPreviewResult>("preview_automation_rule", { input, ruleId }),
 	testRunAutomationRule: (ruleId: number, releaseId: number) => __TAURI_INVOKE<AutomationTestRunResult>("test_run_automation_rule", { ruleId, releaseId }),
+	getLocalApiCliInfo: () => __TAURI_INVOKE<LocalApiCliInfo>("get_local_api_cli_info"),
+	installLocalApiCli: () => __TAURI_INVOKE<InstallCliResult>("install_local_api_cli"),
+	exportLocalApiSkill: () => __TAURI_INVOKE<string>("export_local_api_skill"),
 };
 
 /** Events */
 export const events = {
 	agentRpcStream: makeEvent<AgentRpcStream>("agent-rpc-stream"),
 	agentRunFinished: makeEvent<AgentRunFinished>("agent-run-finished"),
+	automationRulesChanged: makeEvent<AutomationRulesChanged>("automation-rules-changed"),
 	automationRunUpdated: makeEvent<AutomationRunUpdated>("automation-run-updated"),
 	focusAgentSession: makeEvent<FocusAgentSession>("focus-agent-session"),
 	focusRelease: makeEvent<FocusRelease>("focus-release"),
@@ -155,6 +159,7 @@ export const events = {
 	releaseStateChanged: makeEvent<ReleaseStateChanged>("release-state-changed"),
 	releaseTranslateChunk: makeEvent<ReleaseTranslateChunk>("release-translate-chunk"),
 	sourceAutoDisabled: makeEvent<SourceAutoDisabled>("source-auto-disabled"),
+	sourcesChanged: makeEvent<SourcesChanged>("sources-changed"),
 };
 
 /* Types */
@@ -232,6 +237,10 @@ export type AgentConfig = {
 	max_concurrency: number,
 	/**  全局 skill 备选列表（`@` 菜单数据源；运行前校验存在性）。 */
 	skills: string[],
+	/**  是否允许内置 Agent（pi）通过本地控制面只读反查 RelWatch 数据（默认关闭）。 */
+	local_api_read?: boolean,
+	/**  是否允许内置 Agent（pi）执行安全级写操作（翻译/标已读/旗标，须开启 `local_api_read`）。 */
+	local_api_write?: boolean,
 };
 
 /**  一次工作区提交引用的实体（拖拽 / `[[]]` 引用统一入口）。 */
@@ -489,6 +498,8 @@ export type AppSettings = {
 	 *  未到期的稍后提醒不动。
 	 */
 	auto_read_detail: string,
+	/**  本地外部 Agent 控制面模式：`off`（默认关闭）/ `read_only` / `read_write`。 */
+	local_api_mode: string,
 	github_token_set: boolean,
 	youtube_api_key_set: boolean,
 	bilibili_cookie_set: boolean,
@@ -558,6 +569,9 @@ export type AutomationRuleInput = {
 	action_config: RunAgentActionConfig,
 	guards: AutomationGuards,
 };
+
+/**  自动化规则或全局状态发生变更（创建/修改/开关/删除/暂停），前端据此刷新自动化页。 */
+export type AutomationRulesChanged = null;
 
 export type AutomationRun = {
 	id: number,
@@ -638,6 +652,24 @@ export type FocusAgentSession = {
  *  不代表已处理），因此不 emit ReleaseStateChanged，托盘红点与未读计数保持不变。
  */
 export type FocusRelease = number;
+
+export type InstallCliResult = {
+	installed_path: string,
+	mode: string,
+	in_path: boolean,
+};
+
+export type LocalApiCliInfo = {
+	platform: string,
+	is_appimage: boolean,
+	bundled_cli_path: string | null,
+	installed_cli_path: string | null,
+	preferred_cli_path: string,
+	preferred_cli_exists: boolean,
+	can_install_unix_cli: boolean,
+	installed_cli_outdated: boolean,
+	mcp_config_json: string,
+};
 
 /**
  *  日志表写入了新条目，前端据此刷新日志 tab。
@@ -782,6 +814,9 @@ export type SourceTypeInfo = {
 	always_fetch_history: boolean,
 	refresh_description_after_check: boolean,
 };
+
+/**  监控源列表发生变更（新增/更新/删除/批量操作），payload 为 source id（0 表示批量变更）。 */
+export type SourcesChanged = number;
 
 export type TestDeepseekPayload = {
 	model: string | null,

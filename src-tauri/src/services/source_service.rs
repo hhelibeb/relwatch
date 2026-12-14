@@ -42,6 +42,7 @@ pub async fn add_source(
     owner: String,
     repo: String,
     config: Option<String>,
+    emitter: &dyn Emitter,
 ) -> AppResult<i64> {
     let adapter = match source::get_adapter(&source_type) {
         Ok(a) => a,
@@ -51,7 +52,13 @@ pub async fn add_source(
             return Err(AppError::Source(e));
         }
     };
-    add_source_with_adapter(pool, adapter.as_ref(), &source_type, &owner, &repo, config).await
+    let id =
+        add_source_with_adapter(pool, adapter.as_ref(), &source_type, &owner, &repo, config).await?;
+    if id > 0 {
+        emitter.emit_sources_changed(id);
+        emitter.emit_log_appended();
+    }
+    Ok(id)
 }
 
 async fn add_source_with_adapter(
@@ -178,7 +185,9 @@ pub async fn remove_source(pool: &DbPool, id: i64, emitter: &dyn Emitter) -> App
         Ok(())
     })
     .await?;
+    emitter.emit_sources_changed(id);
     emitter.emit_release_state_changed(id);
+    emitter.emit_log_appended();
     Ok(())
 }
 
@@ -298,10 +307,99 @@ pub async fn update_source(
         update_source_conn(conn, id, enabled, poll_interval_minutes, muted, config)
     })
     .await?;
+    emitter.emit_sources_changed(id);
+    emitter.emit_log_appended();
     if muted_changed {
         emitter.emit_release_state_changed(id);
     }
     Ok(())
+}
+
+/// 原子局部更新监控源的 `enabled` / `muted` 开关（仅修改传入的非 `None` 字段），
+/// 避免先读整行再整行写回覆盖并发修改的 `poll_interval_minutes` 或其他字段。
+pub async fn patch_source_flags(
+    pool: &DbPool,
+    id: i64,
+    enabled: Option<bool>,
+    muted: Option<bool>,
+    emitter: &dyn Emitter,
+) -> AppResult<Option<db::sources::Source>> {
+    let outcome = db::run_blocking_mut(pool, move |conn| {
+        let tx = conn.transaction()?;
+        let Some(existing) = db::sources::get_source(&tx, id)? else {
+            return Ok(None);
+        };
+        let mut logged = false;
+        let mut muted_changed = false;
+        let (log_owner, log_repo) = source::source_log_ident(
+            &existing.source_type,
+            &existing.owner,
+            &existing.repo,
+            existing.description.as_deref(),
+        );
+
+        if let Some(en) = enabled {
+            db::sources::set_source_enabled(&tx, id, en)?;
+            if existing.enabled != en {
+                logged = true;
+                let key = if en {
+                    "source.log_resumed"
+                } else {
+                    "source.log_paused"
+                };
+                db::logs::write_log_key(
+                    &tx,
+                    "INFO",
+                    key,
+                    &json!({"owner": &log_owner, "repo": &log_repo, "id": id}).to_string(),
+                );
+            }
+        }
+
+        if let Some(m) = muted {
+            db::sources::set_source_muted(&tx, id, m)?;
+            if existing.muted != m {
+                logged = true;
+                muted_changed = true;
+                let key = if m {
+                    "source.log_muted"
+                } else {
+                    "source.log_unmuted"
+                };
+                db::logs::write_log_key(
+                    &tx,
+                    "INFO",
+                    key,
+                    &json!({"owner": &log_owner, "repo": &log_repo, "id": id}).to_string(),
+                );
+            }
+        }
+
+        if !logged {
+            db::logs::write_log_key(
+                &tx,
+                "INFO",
+                "source.updated",
+                &json!({"owner": &log_owner, "repo": &log_repo, "id": id}).to_string(),
+            );
+        }
+
+        let updated = db::sources::get_source(&tx, id)?;
+        tx.commit()?;
+        Ok(updated.map(|s| (s, muted_changed)))
+    })
+    .await?;
+
+    if let Some((source, muted_changed)) = outcome {
+        emitter.emit_sources_changed(id);
+        emitter.emit_log_appended();
+        if muted_changed {
+            emitter.emit_release_state_changed(id);
+        }
+        Ok(Some(source))
+    } else {
+        Ok(None)
+    }
 }
 
 pub async fn list_sources(pool: &DbPool) -> AppResult<Vec<db::sources::Source>> {
@@ -363,6 +461,10 @@ pub async fn batch_update_sources(
         batch_update_sources_conn(conn, &ids, enabled, muted)
     })
     .await?;
+    if updated > 0 {
+        emitter.emit_sources_changed(0);
+        emitter.emit_log_appended();
+    }
     if muted_changed {
         emitter.emit_release_state_changed(0);
     }
@@ -395,7 +497,9 @@ pub async fn batch_remove_sources(
     let removed =
         db::run_blocking_mut(pool, move |conn| batch_remove_sources_conn(conn, &ids)).await?;
     if removed > 0 {
+        emitter.emit_sources_changed(0);
         emitter.emit_release_state_changed(0);
+        emitter.emit_log_appended();
     }
     Ok(removed)
 }

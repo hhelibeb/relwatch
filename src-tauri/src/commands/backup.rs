@@ -56,13 +56,75 @@ pub async fn import_backup(app: tauri::AppHandle) -> Result<(), String> {
     let Some(src_path) = path.as_path().map(|p| p.to_path_buf()) else {
         return Err("err.backup_open_failed|path is not a filesystem path".to_string());
     };
+
+    // 在关停本地控制面之前先校验文件是否为合法 SQLite，避免选错文件时白白断开在途 IPC 客户端。
+    let precheck_path = src_path.to_string_lossy().to_string();
+    tokio::task::spawn_blocking(move || backup_service::validate_sqlite_file(&precheck_path))
+        .await
+        .map_err(|e| format!("err.backup_read_failed|{e}"))?
+        .map_err(|e| e.to_ipc_string())?;
+
     let state = app.state::<crate::types::AppState>();
-    backup_service::import_backup_from_path(
+    // 在替换数据库前先关停本地控制面并取消在途 IPC 请求，防止旧写请求落到新库，
+    // 同时也落实导入后 fail-closed（backup_service 事务内会同步把 DB 中的外部/内置控制面开关全部重置关闭）。
+    let prev_policy = state.local_api.current_policy();
+    state.local_api.shutdown().await;
+
+    let restore_attempted = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    if let Err(e) = backup_service::import_backup_from_path_tracked(
         &state.db,
         &state.agent_gate,
         &state.automation_gate,
         src_path,
+        std::sync::Arc::clone(&restore_attempted),
     )
     .await
-    .map_err(|e| e.to_ipc_string())
+    {
+        if !restore_attempted.load(std::sync::atomic::Ordering::Acquire) {
+            // 尚未开始页级替换（例如轮询忙或源文件打不开）：库原封不动，按导入前进程内快照恢复控制面，
+            // 绝不从数据库回读，避免误启用任何外部备份值。
+            if prev_policy.any_enabled() {
+                let _ = state
+                    .local_api
+                    .apply_policy_for_app(
+                        app.clone(),
+                        state.db.clone(),
+                        state.next_poll_at.clone(),
+                        state.deepseek_semaphore.clone(),
+                        state.agent_runtime.clone(),
+                        prev_policy,
+                    )
+                    .await;
+            }
+        } else {
+            // 页级替换已发生：严格 fail-closed，不重启控制面，并兜底确保 DB 中外部/内置控制面开关均已关闭。
+            if let Err(reset_err) = crate::db::run_blocking(&state.db, |conn| {
+                crate::db::settings::set_setting(
+                    conn,
+                    crate::db::settings::KEY_LOCAL_API_MODE,
+                    crate::db::settings::DEFAULT_LOCAL_API_MODE,
+                )?;
+                crate::db::settings::set_setting(
+                    conn,
+                    crate::db::settings::KEY_AGENT_LOCAL_API_READ,
+                    "false",
+                )?;
+                crate::db::settings::set_setting(
+                    conn,
+                    crate::db::settings::KEY_AGENT_LOCAL_API_WRITE,
+                    "false",
+                )?;
+                Ok(())
+            })
+            .await
+            {
+                log::warn!(
+                    "backup import: fail-closed 重置本地控制面开关失败: {}",
+                    reset_err
+                );
+            }
+        }
+        return Err(e.to_ipc_string());
+    }
+    Ok(())
 }

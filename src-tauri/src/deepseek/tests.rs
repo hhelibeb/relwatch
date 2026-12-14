@@ -1613,3 +1613,39 @@ async fn test_translation_local_verdict_with_english_target() {
         "唯一请求应是翻成 English"
     );
 }
+
+#[tokio::test]
+async fn test_generate_translations_skips_release_locked_by_another_entry() {
+    let mock = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(sample_translate_response()))
+        .mount(&mock)
+        .await;
+    let pool = crate::db::init::init_memory_pool().unwrap();
+    let body = "Release notes in English that need translation.".to_string();
+    let id = {
+        let conn = pool.get().unwrap();
+        enable_deepseek(&conn, &mock.uri());
+        db::settings::set_setting(&conn, KEY_DEEPSEEK_TRANSLATE_RELEASE, "true").unwrap();
+        insert_release_with_body(&conn, &body)
+    };
+    let sem = Arc::new(tokio::sync::Semaphore::new(2));
+    let locks = Arc::new(crate::local_api::guard::ReleaseTranslateLocks::default());
+    let _held = locks.try_acquire(id).expect("预占翻译锁应成功");
+
+    generate_translations_for_new_with_locks(
+        &pool,
+        &sem,
+        &[(id, Some(body))],
+        false,
+        Some(Arc::clone(&locks)),
+    )
+    .await;
+
+    let reqs = mock.received_requests().await.unwrap();
+    assert!(
+        reqs.is_empty(),
+        "其他入口持有翻译锁时，后台自动翻译批必须跳过而非重复请求模型"
+    );
+}

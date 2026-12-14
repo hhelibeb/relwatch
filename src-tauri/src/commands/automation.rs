@@ -21,10 +21,11 @@ pub async fn get_automation_settings(
 #[tauri::command]
 #[specta::specta]
 pub async fn save_automation_settings(
+    app: tauri::AppHandle,
     state: tauri::State<'_, AppState>,
     settings: AutomationSettings,
 ) -> Result<AutomationSettings, String> {
-    automation_service::save_automation_settings(&state.db, settings)
+    automation_service::save_automation_settings(&state.db, settings, &app)
         .await
         .map_err(|e| e.to_ipc_string())
 }
@@ -32,10 +33,11 @@ pub async fn save_automation_settings(
 #[tauri::command]
 #[specta::specta]
 pub async fn set_automation_paused(
+    app: tauri::AppHandle,
     state: tauri::State<'_, AppState>,
     paused: bool,
 ) -> Result<(), String> {
-    automation_service::set_automation_paused(&state.db, paused)
+    automation_service::set_automation_paused(&state.db, paused, &app)
         .await
         .map_err(|e| e.to_ipc_string())
 }
@@ -53,10 +55,11 @@ pub async fn list_automation_rules(
 #[tauri::command]
 #[specta::specta]
 pub async fn create_automation_rule(
+    app: tauri::AppHandle,
     state: tauri::State<'_, AppState>,
     input: AutomationRuleInput,
 ) -> Result<AutomationRule, String> {
-    automation_service::create_rule(&state.db, input)
+    automation_service::create_rule(&state.db, input, &app)
         .await
         .map_err(|e| e.to_ipc_string())
 }
@@ -64,11 +67,12 @@ pub async fn create_automation_rule(
 #[tauri::command]
 #[specta::specta]
 pub async fn update_automation_rule(
+    app: tauri::AppHandle,
     state: tauri::State<'_, AppState>,
     id: i64,
     input: AutomationRuleInput,
 ) -> Result<AutomationRule, String> {
-    automation_service::update_rule(&state.db, id, input)
+    automation_service::update_rule(&state.db, id, input, &app)
         .await
         .map_err(|e| e.to_ipc_string())
 }
@@ -76,11 +80,12 @@ pub async fn update_automation_rule(
 #[tauri::command]
 #[specta::specta]
 pub async fn set_automation_rule_enabled(
+    app: tauri::AppHandle,
     state: tauri::State<'_, AppState>,
     id: i64,
     enabled: bool,
 ) -> Result<(), String> {
-    automation_service::set_rule_enabled(&state.db, id, enabled)
+    automation_service::set_rule_enabled(&state.db, id, enabled, &app)
         .await
         .map_err(|e| e.to_ipc_string())
 }
@@ -88,10 +93,11 @@ pub async fn set_automation_rule_enabled(
 #[tauri::command]
 #[specta::specta]
 pub async fn delete_automation_rule(
+    app: tauri::AppHandle,
     state: tauri::State<'_, AppState>,
     id: i64,
 ) -> Result<(), String> {
-    automation_service::delete_rule(&state.db, id)
+    automation_service::delete_rule(&state.db, id, &app)
         .await
         .map_err(|e| e.to_ipc_string())
 }

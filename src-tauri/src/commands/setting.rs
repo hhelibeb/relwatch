@@ -1,8 +1,15 @@
+use std::sync::OnceLock;
+
 use tauri::Manager;
 
 use crate::services::setting_service;
 pub use crate::services::setting_service::TestDeepseekPayload;
 use crate::types::{AppSettings, AppState};
+
+fn settings_update_lock() -> &'static tokio::sync::Mutex<()> {
+    static LOCK: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
+    LOCK.get_or_init(|| tokio::sync::Mutex::new(()))
+}
 
 #[tauri::command]
 #[specta::specta]
@@ -18,10 +25,50 @@ pub async fn update_settings(
     app: tauri::AppHandle,
     payload: AppSettings,
 ) -> Result<(), String> {
+    // 串行化“读旧值 → 落库 → 切换本地控制面 → 失败回滚”，避免并发保存时旧请求的回滚覆盖新保存的模式。
+    let _update_guard = settings_update_lock().lock().await;
+    let next_local_api_mode = relwatch_ipc::LocalApiMode::parse_lossy(&payload.local_api_mode);
     let state = app.state::<AppState>();
+    let prev_local_api_mode = crate::db::run_blocking(&state.db, |conn| {
+        Ok(crate::db::settings::get_setting_str(
+            conn,
+            crate::db::settings::KEY_LOCAL_API_MODE,
+            crate::db::settings::DEFAULT_LOCAL_API_MODE,
+        )?)
+    })
+    .await
+    .unwrap_or_else(|_| crate::db::settings::DEFAULT_LOCAL_API_MODE.to_string());
+
     setting_service::update_settings(&state.db, &state.next_poll_at, payload)
         .await
-        .map_err(|e| e.to_ipc_string())
+        .map_err(|e| e.to_ipc_string())?;
+
+    if let Err(e) = state
+        .local_api
+        .apply_external_mode_for_app(
+            app.clone(),
+            state.db.clone(),
+            state.next_poll_at.clone(),
+            state.deepseek_semaphore.clone(),
+            state.agent_runtime.clone(),
+            next_local_api_mode,
+        )
+        .await
+    {
+        log::error!("local_api: 切换模式 {:?} 失败，回滚设置: {}", next_local_api_mode, e);
+        let rollback_val = prev_local_api_mode;
+        let _ = crate::db::run_blocking(&state.db, move |conn| {
+            crate::db::settings::set_setting(
+                conn,
+                crate::db::settings::KEY_LOCAL_API_MODE,
+                &rollback_val,
+            )?;
+            Ok(())
+        })
+        .await;
+        return Err(format!("err.local_api_apply_failed|{e}"));
+    }
+    Ok(())
 }
 
 #[tauri::command]

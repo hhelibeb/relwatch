@@ -3,6 +3,8 @@ pub enum PollTriggerKind {
     Scheduled,
     ManualAll,
     ManualSingle,
+    LocalApiAll,
+    LocalApiSingle,
 }
 
 impl PollTriggerKind {
@@ -11,6 +13,8 @@ impl PollTriggerKind {
             PollTriggerKind::Scheduled => "scheduled",
             PollTriggerKind::ManualAll => "manual_poll",
             PollTriggerKind::ManualSingle => "manual_source",
+            PollTriggerKind::LocalApiAll => "local_api_poll",
+            PollTriggerKind::LocalApiSingle => "local_api_source",
         }
     }
 }
@@ -30,8 +34,10 @@ pub enum DomainEvent {
     ReleaseDetected {
         poll_kind: PollTriggerKind,
         items: Vec<DetectedReleaseItem>,
+        suppress_automation: bool,
     },
     ReleaseAiAnalyzed {
         release_ids: Vec<i64>,
+        suppress_automation: bool,
     },
 }

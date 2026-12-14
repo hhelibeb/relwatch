@@ -3,7 +3,7 @@ use std::sync::Arc;
 use tauri::Manager;
 use tauri_specta::Event;
 
-use crate::agent_gate::ConcurrencyGate;
+use crate::agent_gate::{AgentRuntimeTracker, ConcurrencyGate};
 use crate::db::agent::{self, AgentConfig, AgentRun};
 use crate::events::AgentRunFinished;
 use crate::types::AppState;
@@ -20,6 +20,7 @@ pub struct AgentDispatchCtx {
     pub app: Option<tauri::AppHandle>,
     pub rpc: Arc<crate::agent_rpc::RpcManager>,
     pub cancelled: std::sync::Arc<std::sync::Mutex<std::collections::HashSet<i64>>>,
+    pub runtime: Arc<AgentRuntimeTracker>,
 }
 
 fn clear_cancel_marker(ctx: &AgentDispatchCtx, run_id: i64) {
@@ -143,6 +144,8 @@ pub async fn dispatch_run(ctx: &AgentDispatchCtx, run_id: i64) {
         return;
     }
 
+    let _active_run_guard = ctx.runtime.enter_agent_run();
+
     {
         let pool = ctx.db_pool.clone();
         let _ = tokio::task::spawn_blocking(move || {
@@ -182,6 +185,7 @@ pub async fn dispatch_run(ctx: &AgentDispatchCtx, run_id: i64) {
             instruction: &run.instruction,
             prompt_suffix: config.prompt_suffix.as_deref(),
             first_turn: is_first_turn,
+            allow_write_hint: !run.session_key.starts_with("auto-"),
             timeout_seconds: config.timeout_seconds as u64,
             on_stream: stream_target
                 .as_ref()
@@ -301,6 +305,7 @@ pub fn dispatch_ctx_from_app(app: &tauri::AppHandle) -> AgentDispatchCtx {
         app: Some(app.clone()),
         rpc: state.agent_rpc.clone(),
         cancelled: state.agent_cancelled.clone(),
+        runtime: state.agent_runtime.clone(),
     }
 }
 
@@ -324,6 +329,8 @@ mod tests {
             timeout_seconds: 300,
             max_concurrency: 1,
             skills: vec!["/tmp/skill".to_string()],
+            local_api_read: false,
+            local_api_write: false,
         }
     }
 
@@ -389,6 +396,7 @@ mod tests {
             app: None,
             rpc: Arc::new(crate::agent_rpc::RpcManager::new(pool)),
             cancelled: Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
+            runtime: Arc::new(AgentRuntimeTracker::new()),
         }
     }
 

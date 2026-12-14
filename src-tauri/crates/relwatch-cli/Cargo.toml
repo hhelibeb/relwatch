@@ -1,0 +1,11 @@
+[package]
+name = "relwatch-cli"
+version = "1.24.0"
+edition = "2021"
+rust-version = "1.90"
+description = "Lightweight JSON CLI client for RelWatch local control API"
+
+[dependencies]
+relwatch-ipc = { path = "../relwatch-ipc" }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"

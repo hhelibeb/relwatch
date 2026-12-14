@@ -9,7 +9,7 @@ use crate::error::SourceError;
 use crate::http;
 use crate::source;
 use crate::types::{AppState, PollResult};
-use super::ai_jobs::{filter_ai_eligible, schedule_translations_background};
+use super::ai_jobs::{filter_ai_eligible, schedule_translations_background_with_locks};
 use super::notify_flow::collect_pending_and_notify;
 use super::settings::{compute_fetch_plan, load_poll_settings, PollSettings};
 use super::{acquire_lock, MAX_CONCURRENCY, SOURCE_FETCH_TIMEOUT_SECS};
@@ -258,6 +258,35 @@ pub(super) async fn record_check_failure(
 }
 
 pub async fn check_single_source(app: tauri::AppHandle, id: i64) -> Result<PollResult, String> {
+    check_single_source_inner(
+        app,
+        id,
+        crate::automation::PollTriggerKind::ManualSingle,
+        false,
+    )
+    .await
+}
+
+pub async fn check_single_source_from_local_api(
+    app: tauri::AppHandle,
+    id: i64,
+    suppress_automation: bool,
+) -> Result<PollResult, String> {
+    check_single_source_inner(
+        app,
+        id,
+        crate::automation::PollTriggerKind::LocalApiSingle,
+        suppress_automation,
+    )
+    .await
+}
+
+async fn check_single_source_inner(
+    app: tauri::AppHandle,
+    id: i64,
+    poll_kind: crate::automation::PollTriggerKind,
+    suppress_automation: bool,
+) -> Result<PollResult, String> {
     let _guard = acquire_lock()?;
 
     let (source_obj, settings);
@@ -289,9 +318,13 @@ pub async fn check_single_source(app: tauri::AppHandle, id: i64) -> Result<PollR
     let token = settings.credentials.token_for(adapter.as_ref());
 
     // 从 AppHandle 提取依赖，注入提纯后的核心函数
-    let (db_pool, deepseek_semaphore) = {
+    let (db_pool, deepseek_semaphore, translate_locks) = {
         let state = app.state::<AppState>();
-        (state.db.clone(), state.deepseek_semaphore.clone())
+        (
+            state.db.clone(),
+            state.deepseek_semaphore.clone(),
+            state.local_api.translate_locks(),
+        )
     };
     let emitter: std::sync::Arc<dyn crate::types::Emitter> =
         std::sync::Arc::new(app.clone());
@@ -365,7 +398,12 @@ pub async fn check_single_source(app: tauri::AppHandle, id: i64) -> Result<PollR
         Ok(_) => {}
         Err(e) => log::error!("err.filter_ai_eligible|{}", e),
     }
-    schedule_translations_background(&db_pool, &deepseek_semaphore, &emitter);
+    schedule_translations_background_with_locks(
+        &db_pool,
+        &deepseek_semaphore,
+        &emitter,
+        Some(translate_locks),
+    );
 
     let (_, new_releases) = collect_pending_and_notify(&db_pool, &*emitter, &new_ids, false).await;
 
@@ -381,8 +419,9 @@ pub async fn check_single_source(app: tauri::AppHandle, id: i64) -> Result<PollR
             })
             .collect();
         emitter.emit_automation_event(crate::automation::DomainEvent::ReleaseDetected {
-            poll_kind: crate::automation::PollTriggerKind::ManualSingle,
+            poll_kind,
             items,
+            suppress_automation,
         });
     }
 

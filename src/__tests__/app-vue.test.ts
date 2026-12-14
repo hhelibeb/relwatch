@@ -307,9 +307,9 @@ describe('App.vue — 挂载初始化', () => {
     await flushPromises()
     wrapper2.unmount()
 
-    // 两次挂载共 22 次 listen（event-bridge 统一注册全部 11 个事件 × 2），全部 unlisten 都被调用（无泄漏）
-    expect(mockListen).toHaveBeenCalledTimes(22)
-    expect(mockUnlisten).toHaveBeenCalledTimes(22)
+    // 两次挂载共 26 次 listen（event-bridge 统一注册全部 13 个事件 × 2），全部 unlisten 都被调用（无泄漏）
+    expect(mockListen).toHaveBeenCalledTimes(26)
+    expect(mockUnlisten).toHaveBeenCalledTimes(26)
   })
 })
 

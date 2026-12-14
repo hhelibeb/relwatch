@@ -172,6 +172,20 @@ export async function mountEventBridge(): Promise<() => void> {
         void agent.focusSessionByKey(event.payload.session_key)
       }),
     )
+
+    await register(
+      events.sourcesChanged.listen(() => {
+        catalog.scheduleLoadSources()
+        ui.scheduleRefreshLogs()
+      }),
+    )
+
+    await register(
+      events.automationRulesChanged.listen(() => {
+        automation.scheduleRefresh()
+        ui.scheduleRefreshLogs()
+      }),
+    )
   } catch (err) {
     unmount()
     throw err

@@ -90,6 +90,14 @@ pub struct FocusAgentSession {
     pub session_key: String,
 }
 
+/// 监控源列表发生变更（新增/更新/删除/批量操作），payload 为 source id（0 表示批量变更）。
+#[derive(Debug, Clone, Serialize, Type, Event)]
+pub struct SourcesChanged(pub i64);
+
+/// 自动化规则或全局状态发生变更（创建/修改/开关/删除/暂停），前端据此刷新自动化页。
+#[derive(Debug, Clone, Serialize, Type, Event)]
+pub struct AutomationRulesChanged;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -113,6 +121,15 @@ mod tests {
         assert_eq!(
             <ReleaseTranslateChunk as tauri_specta::Event>::NAME,
             "release-translate-chunk"
+        );
+    }
+
+    #[test]
+    fn sources_and_automation_changed_event_names_are_kebab_case() {
+        assert_eq!(<SourcesChanged as tauri_specta::Event>::NAME, "sources-changed");
+        assert_eq!(
+            <AutomationRulesChanged as tauri_specta::Event>::NAME,
+            "automation-rules-changed"
         );
     }
 }

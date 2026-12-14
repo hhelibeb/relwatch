@@ -108,6 +108,15 @@ export const useCatalogStore = defineStore('catalog', () => {
     await Promise.allSettled([loadSources(), loadReleases(), loadAgentConfig()])
   }
 
+  let sourcesRefreshTimer: ReturnType<typeof setTimeout> | null = null
+  function scheduleLoadSources(): void {
+    if (sourcesRefreshTimer !== null) return
+    sourcesRefreshTimer = setTimeout(() => {
+      sourcesRefreshTimer = null
+      void loadSources()
+    }, REFRESH_DEBOUNCE_MS)
+  }
+
   let releasesRefreshTimer: ReturnType<typeof setTimeout> | null = null
   function scheduleLoadReleases(): void {
     if (releasesRefreshTimer !== null) return
@@ -127,6 +136,10 @@ export const useCatalogStore = defineStore('catalog', () => {
   }
 
   function cancelScheduled(): void {
+    if (sourcesRefreshTimer !== null) {
+      clearTimeout(sourcesRefreshTimer)
+      sourcesRefreshTimer = null
+    }
     if (releasesRefreshTimer !== null) {
       clearTimeout(releasesRefreshTimer)
       releasesRefreshTimer = null
@@ -191,6 +204,7 @@ export const useCatalogStore = defineStore('catalog', () => {
     loadReleases,
     loadAgentConfig,
     loadAllCatalog,
+    scheduleLoadSources,
     scheduleLoadReleases,
     scheduleRefreshCatalog,
     cancelScheduled,

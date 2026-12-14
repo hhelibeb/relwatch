@@ -32,6 +32,8 @@ pub const KEY_SHOW_IMPORTANCE: &str = "show_importance";
 pub const KEY_ENABLE_USAGE_STATS: &str = "enable_usage_stats";
 /// 打开版本详情时自动标为已读的模式：off / open / navigate（见 `normalize_auto_read_detail`）。
 pub const KEY_AUTO_READ_DETAIL: &str = "auto_read_detail";
+/// 本地外部 Agent 控制面模式：off / read_only / read_write（默认 off，fail-closed）。
+pub const KEY_LOCAL_API_MODE: &str = "local_api_mode";
 pub const KEY_AUTO_START: &str = "auto_start";
 pub const KEY_GITHUB_TOKEN: &str = "github_token";
 pub const KEY_YOUTUBE_API_KEY: &str = "youtube_api_key";
@@ -54,6 +56,10 @@ pub const KEY_AGENT_SKILLS: &str = "agent_skills";
 pub const KEY_AGENT_MAX_CONCURRENCY: &str = "agent_max_concurrency";
 /// Agent 工作区面板宽度（逻辑 px；未设置时前端回退默认 440）。
 pub const KEY_AGENT_WS_WIDTH: &str = "agent_ws_width";
+/// 是否允许内置 Agent（pi）通过本地控制面只读反查 RelWatch 数据（默认关闭）。
+pub const KEY_AGENT_LOCAL_API_READ: &str = "agent_local_api_read";
+/// 是否允许内置 Agent（pi）执行安全级写操作（翻译/标记已读/旗标，须开启反查，默认关闭）。
+pub const KEY_AGENT_LOCAL_API_WRITE: &str = "agent_local_api_write";
 
 pub const KEY_AUTOMATION_ENABLED: &str = "automation_enabled";
 pub const KEY_AUTOMATION_PAUSED: &str = "automation_paused";
@@ -145,6 +151,7 @@ pub const DEFAULT_SHOW_SOURCE_TYPE_ICONS: &str = "true";
 pub const DEFAULT_SHOW_IMPORTANCE: &str = "false";
 pub const DEFAULT_ENABLE_USAGE_STATS: &str = "true";
 pub const DEFAULT_AUTO_READ_DETAIL: &str = "open";
+pub const DEFAULT_LOCAL_API_MODE: &str = "off";
 
 /// 界面缩放百分比边界（get/update 两侧共用同一 clamp，防止越界值入库/应用）。
 pub const FONT_SCALE_MIN: i64 = 80;
@@ -160,6 +167,13 @@ pub fn normalize_auto_read_detail(value: &str) -> String {
         "open" | "navigate" => value.to_string(),
         _ => "off".to_string(),
     }
+}
+
+/// 归一化 `local_api_mode`：只认 `read_only` / `read_write`，其余（含空值/脏值）一律回落 `off`。
+pub fn normalize_local_api_mode(value: &str) -> String {
+    relwatch_ipc::LocalApiMode::parse_lossy(value)
+        .as_str()
+        .to_string()
 }
 
 // ── 语言检测 ────────────────────────────────────────
@@ -271,6 +285,7 @@ pub const SETTING_SPECS: &[SettingSpec] = &[
     SettingSpec { key: KEY_SHOW_IMPORTANCE, default: DEFAULT_SHOW_IMPORTANCE, label: "setting.show_importance" },
     SettingSpec { key: KEY_ENABLE_USAGE_STATS, default: DEFAULT_ENABLE_USAGE_STATS, label: "setting.enable_usage_stats" },
     SettingSpec { key: KEY_AUTO_READ_DETAIL, default: DEFAULT_AUTO_READ_DETAIL, label: "setting.auto_read_detail" },
+    SettingSpec { key: KEY_LOCAL_API_MODE, default: DEFAULT_LOCAL_API_MODE, label: "setting.local_api_mode" },
 ];
 
 // ── 批量应用（仅写入变化的项）───────────────────────

@@ -27,6 +27,8 @@ pub struct AgentContext<'a> {
     pub prompt_suffix: Option<&'a str>,
     pub model: Option<&'a crate::db::agent::AgentModelRef>,
     pub first_turn: bool,
+    /// 是否允许在首轮提示词中主动告知安全级写能力（仅交互式工作区为 true；无人值守自动化为 false，降低提示词注入收益面）。
+    pub allow_write_hint: bool,
     pub timeout_seconds: u64,
     pub on_stream: Option<&'a (dyn Fn(&serde_json::Value) + Send + Sync)>,
     /// 查询该 run 是否已被用户取消。
@@ -90,6 +92,8 @@ mod tests {
             timeout_seconds: 300,
             max_concurrency: 1,
             skills: vec!["/tmp/skill".to_string()],
+            local_api_read: false,
+            local_api_write: false,
         }
     }
 

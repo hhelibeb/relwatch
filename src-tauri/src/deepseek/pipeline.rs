@@ -116,6 +116,7 @@ pub(super) async fn run_ai_job<T, F, Fut>(
     truncate_chars: usize,
     timeout_secs: u64,
     on_chunk: Option<ChunkSink>,
+    translate_locks: Option<std::sync::Arc<crate::local_api::guard::ReleaseTranslateLocks>>,
     extra_ready: impl Fn(&Connection) -> bool,
     already_done: impl Fn(&Connection, i64) -> bool + Send + Sync + 'static,
     call: F,
@@ -205,6 +206,7 @@ pub(super) async fn run_ai_job<T, F, Fut>(
         let on_ok = on_ok.clone();
         let on_err = on_err.clone();
         let already_done = already_done.clone();
+        let translate_locks = translate_locks.clone();
         // 分片出口绑定本条 release：批内可能多条并行出字，前端按 id 只接自己那条
         let on_chunk: Option<DeltaSink> = on_chunk.clone().map(|sink| {
             let bound: DeltaSink = std::sync::Arc::new(move |delta: &str| sink(release_id, delta));
@@ -218,6 +220,23 @@ pub(super) async fn run_ai_job<T, F, Fut>(
                     log::error!("信号量获取失败: {}", e);
                     return;
                 }
+            };
+            // 后台自动翻译与手动/外部 Agent 翻译共用同一把 release_id 去重锁：
+            // 若手动或外部 Agent 正在翻译该条目则直接跳过（不记失败、不增 retry），
+            // 反之在拿到锁后持有至落库完成，避免双重模型调用与计费。
+            let _translate_guard = match translate_locks.as_ref() {
+                Some(locks) => match locks.try_acquire(release_id) {
+                    Some(g) => Some(g),
+                    None => {
+                        log::info!(
+                            "跳过{} id={}：其他入口正在翻译中",
+                            job,
+                            release_id
+                        );
+                        return;
+                    }
+                },
+                None => None,
             };
             // 抢到信号量后才复查：此时才是真正要发请求的时刻。远离批启动
             // 快照越久（长批尾部的任务），越可能有别的路径已写入结果。
@@ -293,6 +312,7 @@ pub async fn generate_summaries_for_new(
         DEEPSEEK_TIMEOUT_SECS_SUMMARY,
         // 摘要不走流式（无人逐片展示，卡片只显示最终摘要）
         None,
+        None,
         |_| true,
         has_ai_summary,
         |client, model, base_url, prompt, text, _sink| async move {
@@ -327,13 +347,34 @@ pub async fn generate_summaries_for_new(
 ///
 /// 无流式出口：这里都是后台/无观察者的批，逐片发事件无人消费（需要流式分片的手动
 /// 单条翻译走 `translate_single_release`）。
+#[cfg(test)]
 pub async fn generate_translations_for_new(
     db_pool: &r2d2::Pool<crate::db::SqliteConnectionManager>,
     deepseek_semaphore: &std::sync::Arc<tokio::sync::Semaphore>,
     saved: &[(i64, Option<String>)],
     force: bool,
 ) {
-    run_translate_job(db_pool, deepseek_semaphore, saved, force, None).await;
+    run_translate_job(db_pool, deepseek_semaphore, saved, force, None, None).await;
+}
+
+/// 与 `generate_translations_for_new` 相同，但注入全局翻译去重锁，
+/// 使后台自动翻译批与 UI 手动翻译 / 外部 Agent `releases.translate` 互斥。
+pub async fn generate_translations_for_new_with_locks(
+    db_pool: &r2d2::Pool<crate::db::SqliteConnectionManager>,
+    deepseek_semaphore: &std::sync::Arc<tokio::sync::Semaphore>,
+    saved: &[(i64, Option<String>)],
+    force: bool,
+    translate_locks: Option<std::sync::Arc<crate::local_api::guard::ReleaseTranslateLocks>>,
+) {
+    run_translate_job(
+        db_pool,
+        deepseek_semaphore,
+        saved,
+        force,
+        None,
+        translate_locks,
+    )
+    .await;
 }
 
 /// 用户在弹窗里点「翻译」的单条翻译：force 语义（绕过开关与「已有译文」复查）+
@@ -354,6 +395,7 @@ pub async fn translate_single_release(
         &[(release_id, Some(body))],
         true,
         on_chunk,
+        None,
     )
     .await;
 }
@@ -364,6 +406,7 @@ pub(super) async fn run_translate_job(
     saved: &[(i64, Option<String>)],
     force: bool,
     on_chunk: Option<ChunkSink>,
+    translate_locks: Option<std::sync::Arc<crate::local_api::guard::ReleaseTranslateLocks>>,
 ) {
     // 目标语言供 call 闭包（语言检测短路）与 on_ok（短路日志）使用，提前读取。
     let target_lang = {
@@ -391,6 +434,7 @@ pub(super) async fn run_translate_job(
         DEEPSEEK_TIMEOUT_SECS_TRANSLATE,
         // 流式出口：仅手动单条翻译注入
         on_chunk,
+        translate_locks,
         // 翻译开关：force 绕过 translate_enabled（手动单条场景）
         move |conn| read_translate_config(conn).0 || force,
         // 复查跳过：仅对自动批（force=false）生效。手动单条翻译（force=true）

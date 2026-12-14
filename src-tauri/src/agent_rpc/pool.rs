@@ -656,7 +656,44 @@ fn build_pi_command(
     {
         cmd.current_dir(wd);
     }
+    configure_internal_local_api_env(&mut cmd);
     Ok(cmd)
+}
+
+/// 为内置 pi 注入内部发现文件路径、嵌套深度与伴生 CLI 位置，确保热切换 `agent_local_api_read/write`
+/// 无需重启常驻进程，且 `relwatch-cli` 永远直连 `ipc-internal.json` 而非外部 `ipc.json`。
+fn configure_internal_local_api_env(cmd: &mut tokio::process::Command) {
+    let discovery = relwatch_ipc::default_internal_discovery_path();
+    let cli_path = crate::local_api::cli_setup::resolve_runtime_cli_path();
+    apply_internal_local_api_env(cmd, discovery.as_deref(), cli_path.as_deref());
+}
+
+fn apply_internal_local_api_env(
+    cmd: &mut tokio::process::Command,
+    internal_discovery: Option<&std::path::Path>,
+    cli_path: Option<&std::path::Path>,
+) {
+    cmd.env("RELWATCH_AGENT_DEPTH", "1");
+    if let Some(discovery) = internal_discovery {
+        cmd.env(relwatch_ipc::ENV_IPC_DISCOVERY, discovery);
+    }
+
+    let Some(cli_path) = cli_path else {
+        return;
+    };
+    cmd.env("RELWATCH_CLI_PATH", cli_path);
+    if let Some(dir) = cli_path.parent() {
+        let mut paths: Vec<std::path::PathBuf> = std::env::var_os("PATH")
+            .map(|p| std::env::split_paths(&p).collect())
+            .unwrap_or_default();
+        // 前置伴生 CLI 目录，确保模型直接执行 `relwatch-cli` 时命中与主程序同版本的二进制，
+        // 避免被系统 PATH 中较旧版本抢占导致 PROTOCOL_MISMATCH。
+        paths.retain(|existing| existing != dir);
+        paths.insert(0, dir.to_path_buf());
+        if let Ok(joined) = std::env::join_paths(paths) {
+            cmd.env("PATH", joined);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -682,6 +719,8 @@ mod tests {
             timeout_seconds: 60,
             working_dir: None,
             max_concurrency: 3,
+            local_api_read: false,
+            local_api_write: false,
         }
     }
 
@@ -921,5 +960,59 @@ rl.on('line', (line) => {
         assert!(!rpc.is_running().await);
         assert!(t0.elapsed() >= std::time::Duration::from_millis(450));
         assert!(t0.elapsed() < std::time::Duration::from_secs(4));
+    }
+
+    #[test]
+    fn apply_internal_local_api_env_sets_depth_discovery_cli_and_prepends_path() {
+        let mut cmd = tokio::process::Command::new("pi");
+        let fake_disc = std::path::PathBuf::from("relwatch-test-data")
+            .join(relwatch_ipc::DEFAULT_INTERNAL_DISCOVERY_FILENAME);
+        let fake_cli_dir = std::env::temp_dir().join("relwatch-fake-cli-bin");
+        let fake_cli = fake_cli_dir.join("relwatch-cli");
+
+        apply_internal_local_api_env(&mut cmd, Some(&fake_disc), Some(&fake_cli));
+
+        let envs: Vec<(String, Option<std::ffi::OsString>)> = cmd
+            .as_std()
+            .get_envs()
+            .map(|(k, v)| (k.to_string_lossy().to_string(), v.map(|s| s.to_os_string())))
+            .collect();
+        let find_str = |key: &str| {
+            envs.iter()
+                .find(|(k, _)| k == key)
+                .and_then(|(_, v)| v.as_ref())
+                .map(|v| v.to_string_lossy().to_string())
+        };
+
+        assert_eq!(find_str("RELWATCH_AGENT_DEPTH").as_deref(), Some("1"));
+        assert!(find_str(relwatch_ipc::ENV_IPC_DISCOVERY)
+            .expect("RELWATCH_IPC_DISCOVERY should be set")
+            .ends_with(relwatch_ipc::DEFAULT_INTERNAL_DISCOVERY_FILENAME));
+        assert_eq!(
+            find_str("RELWATCH_CLI_PATH").as_deref(),
+            Some(fake_cli.to_string_lossy().as_ref())
+        );
+
+        let path_val = envs
+            .iter()
+            .find(|(k, _)| k == "PATH")
+            .and_then(|(_, v)| v.as_ref())
+            .expect("PATH should be updated when cli_path is present");
+        let first_dir = std::env::split_paths(path_val).next().unwrap();
+        assert_eq!(first_dir, fake_cli_dir);
+
+        // 无伴生 CLI 时，仍注入深度与发现路径，且不注入空的 RELWATCH_CLI_PATH
+        let mut cmd_no_cli = tokio::process::Command::new("pi");
+        apply_internal_local_api_env(&mut cmd_no_cli, Some(&fake_disc), None);
+        let has_cli_env = cmd_no_cli
+            .as_std()
+            .get_envs()
+            .any(|(k, _)| k == "RELWATCH_CLI_PATH");
+        assert!(!has_cli_env);
+        let has_depth = cmd_no_cli
+            .as_std()
+            .get_envs()
+            .any(|(k, v)| k == "RELWATCH_AGENT_DEPTH" && v == Some(std::ffi::OsStr::new("1")));
+        assert!(has_depth);
     }
 }

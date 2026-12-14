@@ -28,6 +28,7 @@ pub mod agent_gate;
 pub mod agent_rpc;
 pub mod agent_session;
 pub mod automation;
+pub mod local_api;
 
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::Arc;
@@ -35,7 +36,7 @@ use tauri::Manager;
 use tauri_specta::{Builder, collect_commands};
 
 use types::AppState;
-use db::settings::{KEY_POLL_INTERVAL, KEY_NEXT_POLL_AT, KEY_MINIMIZE_TO_TRAY};
+use db::settings::{KEY_POLL_INTERVAL, KEY_NEXT_POLL_AT, KEY_MINIMIZE_TO_TRAY, KEY_LOCAL_API_MODE};
 
 /// tauri-specta Builder：为全部命令收集类型信息，供生成前端 TS 绑定。
 /// 单独提取为函数，便于 `cargo test` 触发导出（CI 可复现生成）；
@@ -58,6 +59,8 @@ fn specta_builder() -> Builder<tauri::Wry> {
             events::ReleaseTranslateChunk,
             events::AutomationRunUpdated,
             events::FocusAgentSession,
+            events::SourcesChanged,
+            events::AutomationRulesChanged,
         ])
         .commands(collect_commands![
         commands::add_source,
@@ -138,6 +141,9 @@ fn specta_builder() -> Builder<tauri::Wry> {
         commands::list_automation_runs,
         commands::preview_automation_rule,
         commands::test_run_automation_rule,
+        commands::get_local_api_cli_info,
+        commands::install_local_api_cli,
+        commands::export_local_api_skill,
     ])
 }
 
@@ -313,11 +319,13 @@ pub fn run() {
         .manage(AppState {
             agent_rpc: std::sync::Arc::new(crate::agent_rpc::RpcManager::new(pool.clone())),
             agent_cancelled: std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
+            agent_runtime: std::sync::Arc::new(crate::agent_gate::AgentRuntimeTracker::new()),
             db: pool,
             next_poll_at: next_poll.clone(),
             deepseek_semaphore,
             agent_gate,
             automation_gate,
+            local_api: std::sync::Arc::new(crate::local_api::LocalApiManager::new()),
         })
         // 命令清单单一来源：invoke_handler 从同一个 specta Builder 生成，与 collect_commands! 共用一份清单。
         .invoke_handler(specta_builder().invoke_handler())
@@ -470,7 +478,36 @@ pub fn run() {
             }
 
             let app_handle = app.handle().clone();
-            poll::start_poll_thread(app_handle, next_poll);
+            poll::start_poll_thread(app_handle, next_poll.clone());
+
+            // 按已保存设置启动本地控制面（外部通道与内置 Agent 通道独立，全 off 时不监听也不写发现文件）
+            {
+                let state = app.state::<AppState>();
+                let policy = state
+                    .db
+                    .get()
+                    .ok()
+                    .map(|conn| {
+                        let external = db::settings::get_setting(&conn, KEY_LOCAL_API_MODE)
+                            .ok()
+                            .flatten()
+                            .map(|raw| relwatch_ipc::LocalApiMode::parse_lossy(&raw))
+                            .unwrap_or(relwatch_ipc::LocalApiMode::Off);
+                        let internal = db::agent::load_agent_config(&conn)
+                            .map(|cfg| cfg.effective_internal_local_api_mode())
+                            .unwrap_or(relwatch_ipc::LocalApiMode::Off);
+                        crate::local_api::guard::LocalApiPolicy { external, internal }
+                    })
+                    .unwrap_or_default();
+                state.local_api.spawn_apply_policy_for_app(
+                    app.handle().clone(),
+                    state.db.clone(),
+                    next_poll,
+                    state.deepseek_semaphore.clone(),
+                    state.agent_runtime.clone(),
+                    policy,
+                );
+            }
 
             Ok(())
         })
@@ -486,8 +523,16 @@ pub fn run() {
             // 只能去任务管理器强杀」（1.17.2 / Windows 11 实测发生过：长休眠唤醒后
             // 点退出，`Responding=False` 持续悬挂，WER 记 AppHangTransient）。
             if let tauri::RunEvent::Exit = event {
-                let rpc = app_handle.state::<AppState>().agent_rpc.clone();
-                let closed = await_bounded(async move { rpc.shutdown().await }, EXIT_SHUTDOWN_BUDGET);
+                let state = app_handle.state::<AppState>();
+                let rpc = state.agent_rpc.clone();
+                let local_api = state.local_api.clone();
+                let closed = await_bounded(
+                    async move {
+                        local_api.shutdown_for_exit().await;
+                        rpc.shutdown().await;
+                    },
+                    EXIT_SHUTDOWN_BUDGET,
+                );
                 if !closed {
                     // 放弃等待是安全兜底，不需要重试也不该 panic：
                     // Windows 侧 pi 由 JobObject 兜着（ProcessScope 的

@@ -12,9 +12,9 @@ jobs:
       matrix:
         include:
           - platform: windows-latest
-            args: ''
+            args: '--config src-tauri/tauri.bundle-cli.conf.json'
           - platform: ubuntu-latest
-            args: ''
+            args: '--config src-tauri/tauri.bundle-cli.conf.json'
     runs-on: ${{ matrix.platform }}
     steps:
       - uses: actions/checkout@v7
@@ -46,6 +46,35 @@ jobs:
       - name: install frontend dependencies
         run: pnpm install --frozen-lockfile
 
+      - name: build and stage relwatch-cli (windows)
+        if: matrix.platform == 'windows-latest'
+        shell: pwsh
+        run: |
+          if (-not (Test-Path "src-tauri/tauri.bundle-cli.conf.json")) {
+            throw "Missing src-tauri/tauri.bundle-cli.conf.json"
+          }
+          cargo build --manifest-path src-tauri/Cargo.toml --release -p relwatch-cli
+          $triple = (rustc -vV | Select-String '^host:\s+(.+)$').Matches[0].Groups[1].Value.Trim()
+          New-Item -ItemType Directory -Force -Path src-tauri/binaries | Out-Null
+          $staged = "src-tauri/binaries/relwatch-cli-$triple.exe"
+          Copy-Item "src-tauri/target/release/relwatch-cli.exe" $staged -Force
+          if (-not (Test-Path $staged)) {
+            throw "Failed to stage relwatch-cli sidecar at $staged"
+          }
+
+      - name: build and stage relwatch-cli (linux)
+        if: matrix.platform == 'ubuntu-latest'
+        shell: bash
+        run: |
+          test -f src-tauri/tauri.bundle-cli.conf.json
+          cargo build --manifest-path src-tauri/Cargo.toml --release -p relwatch-cli
+          TRIPLE="$(rustc -vV | sed -n 's/^host: //p' | tr -d '\r')"
+          mkdir -p src-tauri/binaries
+          STAGED="src-tauri/binaries/relwatch-cli-${TRIPLE}"
+          cp "src-tauri/target/release/relwatch-cli" "${STAGED}"
+          chmod 755 "${STAGED}"
+          test -x "${STAGED}"
+
       - uses: tauri-apps/tauri-action@v1
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -62,3 +91,28 @@ jobs:
           # 自动生成并上传 latest.json（updater 静态 JSON；显式写出防上游默认值变化）
           uploadUpdaterJson: true
           args: ${{ matrix.args }}
+
+      - name: verify relwatch-cli bundled in Linux packages
+        if: matrix.platform == 'ubuntu-latest'
+        shell: bash
+        run: |
+          DEB_FILE="$(ls src-tauri/target/release/bundle/deb/*.deb | head -n 1)"
+          test -n "${DEB_FILE}"
+          dpkg -c "${DEB_FILE}" | grep -q 'usr/bin/relwatch-cli'
+          APPIMAGE_FILE="$(ls src-tauri/target/release/bundle/appimage/*.AppImage | head -n 1)"
+          test -n "${APPIMAGE_FILE}"
+          TMP_EXTRACT="$(mktemp -d)"
+          (cd "${TMP_EXTRACT}" && "${GITHUB_WORKSPACE}/${APPIMAGE_FILE}" --appimage-extract 'usr/bin/relwatch-cli*' >/dev/null)
+          test -x "${TMP_EXTRACT}/squashfs-root/usr/bin/relwatch-cli"
+          rm -rf "${TMP_EXTRACT}"
+
+      - name: verify relwatch-cli bundled in Windows installer
+        if: matrix.platform == 'windows-latest'
+        shell: pwsh
+        run: |
+          $setup = Get-ChildItem "src-tauri/target/release/bundle/nsis/*-setup.exe" | Select-Object -First 1
+          if (-not $setup) { throw "Missing NSIS setup installer" }
+          $listing = & 7z l $setup.FullName
+          if (-not ($listing | Select-String -SimpleMatch "relwatch-cli.exe")) {
+            throw "relwatch-cli.exe was not bundled inside $($setup.Name)"
+          }

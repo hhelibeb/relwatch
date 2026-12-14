@@ -1,0 +1,11 @@
+[package]
+name = "relwatch-ipc"
+version = "1.24.0"
+edition = "2021"
+rust-version = "1.90"
+description = "Shared IPC protocol DTOs and discovery helpers for RelWatch local control API"
+
+[dependencies]
+dirs = "7"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"

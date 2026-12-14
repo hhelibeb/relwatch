@@ -9,6 +9,7 @@ dist/
 
 # Build artifacts
 src-tauri/WebView2Loader.dll
+src-tauri/binaries/
 
 # IDE
 .vscode/
