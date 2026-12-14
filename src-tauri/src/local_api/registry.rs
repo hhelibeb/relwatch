@@ -194,8 +194,14 @@ fn automation_conditions_schema(allow_null_clear: bool) -> Value {
     } else {
         json!({ "type": "string", "enum": ["大", "中", "小"] })
     };
+    let description = if allow_null_clear {
+        "Partial update to release matching criteria (resulting conditions must still specify at least one source_type in source_types or source_id in source_ids)"
+    } else {
+        "Filter criteria for matching releases (must specify at least one source_type in source_types or source_id in source_ids)"
+    };
     json!({
         "type": "object",
+        "description": description,
         "properties": {
             "source_types": { "type": "array", "items": { "type": "string" } },
             "source_ids": { "type": "array", "items": { "type": "integer" } },
@@ -304,12 +310,7 @@ fn schema_automation_create() -> Value {
             "name": { "type": "string", "minLength": 1 },
             "enabled": { "type": "boolean" },
             "trigger_type": { "type": "string", "enum": ["release.detected"] },
-            "conditions": {
-                "type": "object",
-                "description": "Filter criteria for matching releases (specify source_types and/or source_ids to narrow scope; leaving both empty matches all sources)",
-                "properties": automation_conditions_schema(false)["properties"],
-                "additionalProperties": false
-            },
+            "conditions": automation_conditions_schema(false),
             "action_type": { "type": "string", "enum": ["run_agent"] },
             "action_config": automation_action_config_schema(true),
             "guards": automation_guards_schema()
@@ -557,5 +558,23 @@ mod tests {
         assert!(!find_capability("automation.create").unwrap().allow_internal_agent);
         assert!(!find_capability("automation.update").unwrap().allow_internal_agent);
         assert!(!find_capability("automation.delete").unwrap().allow_internal_agent);
+        // automation.create/update 的 conditions 描述必须与服务端 scope 校验一致
+        let create_schema = find_capability("automation.create")
+            .unwrap()
+            .input_schema
+            .unwrap();
+        let create_desc = create_schema["properties"]["conditions"]["description"]
+            .as_str()
+            .unwrap();
+        assert!(!create_desc.contains("leaving both empty"));
+        assert!(create_desc.contains("at least one"));
+        let update_schema = find_capability("automation.update")
+            .unwrap()
+            .input_schema
+            .unwrap();
+        let update_desc = update_schema["properties"]["conditions"]["description"]
+            .as_str()
+            .unwrap();
+        assert!(update_desc.contains("at least one"));
     }
 }
