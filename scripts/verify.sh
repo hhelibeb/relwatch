@@ -17,13 +17,13 @@ pnpm run lint
 echo "==> [4/7] bindings.ts 同步校验 (scripts/check-bindings.sh)"
 bash scripts/check-bindings.sh
 
-echo "==> [5/7] Rust 编译检查 (cargo check)"
-(cd src-tauri && cargo check)
+echo "==> [5/7] Rust 编译检查 (cargo check --workspace)"
+(cd src-tauri && cargo check --workspace)
 
-echo "==> [6/7] Rust 单测 (cargo test)"
-(cd src-tauri && cargo test)
+echo "==> [6/7] Rust 单测 (cargo test --workspace)"
+(cd src-tauri && cargo test --workspace)
 
-echo "==> [7/7] Rust Clippy (cargo clippy -- -D warnings)"
-(cd src-tauri && cargo clippy -- -D warnings)
+echo "==> [7/7] Rust Clippy (cargo clippy --workspace -- -D warnings)"
+(cd src-tauri && cargo clippy --workspace -- -D warnings)
 
 echo "✅ 本地验证全部通过"

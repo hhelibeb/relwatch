@@ -13,7 +13,7 @@ jobs:
         with:
           toolchain: stable
           components: clippy
-      - run: cargo clippy -- -D warnings
+      - run: cargo clippy --workspace -- -D warnings
         working-directory: src-tauri
   frontend:
     runs-on: ubuntu-latest

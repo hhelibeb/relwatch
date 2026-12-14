@@ -49,8 +49,11 @@ jobs:
         with:
           tool: cargo-llvm-cov
       - run: rustup component add llvm-tools-preview
-      # 覆盖率插桩运行全部测试；低于 70% 行覆盖率时非零退出
+      # 覆盖率插桩运行主包测试；低于 70% 行覆盖率时非零退出
       - run: cargo llvm-cov --all-features --fail-under-lines 70
+        working-directory: src-tauri
+      # workspace 默认仅含主包，显式跑通共享协议与伴生 CLI 子 crate 单测
+      - run: cargo test -p relwatch-ipc -p relwatch-cli
         working-directory: src-tauri
       # bindings.ts 同步校验：Rust 侧命令/类型/事件变更后必须重新生成并提交
       - name: check bindings.ts in sync
@@ -68,7 +71,7 @@ jobs:
         with:
           toolchain: stable
           cache: false
-      - run: cargo test
+      - run: cargo test --workspace
         working-directory: src-tauri
 
   backend-macos:
@@ -79,5 +82,5 @@ jobs:
         with:
           toolchain: stable
           cache: false
-      - run: cargo check
+      - run: cargo check --workspace
         working-directory: src-tauri
