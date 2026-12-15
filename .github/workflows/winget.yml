@@ -17,14 +17,21 @@ jobs:
   publish:
     runs-on: windows-latest
     steps:
-      - name: Skip when WINGET_TOKEN is not configured
-        if: ${{ secrets.WINGET_TOKEN == '' }}
+      - name: Check WINGET_TOKEN
+        id: check
         shell: pwsh
+        env:
+          WINGET_TOKEN: ${{ secrets.WINGET_TOKEN }}
         run: |
-          Write-Host "::notice::未配置仓库 Secret WINGET_TOKEN，跳过自动提交 microsoft/winget-pkgs。如需开启，请先完成首次上架并添加具备 public_repo 权限的 Classic PAT。"
+          if ([string]::IsNullOrWhiteSpace($env:WINGET_TOKEN)) {
+            Write-Host "::notice::未配置仓库 Secret WINGET_TOKEN，跳过自动提交 microsoft/winget-pkgs。如需开启，请先完成首次上架并添加具备 public_repo 权限的 Classic PAT。"
+            "has_token=false" >> $env:GITHUB_OUTPUT
+          } else {
+            "has_token=true" >> $env:GITHUB_OUTPUT
+          }
 
       - name: Publish to microsoft/winget-pkgs
-        if: ${{ secrets.WINGET_TOKEN != '' }}
+        if: steps.check.outputs.has_token == 'true'
         uses: vedantmgoyal9/winget-releaser@v2
         with:
           identifier: hhelibeb.RelWatch

@@ -10,7 +10,6 @@ description = "RelWatch - Monitor GitHub releases"
 authors = ["hhelibeb <hhelibeb@foxmail.com>"]
 license = "MIT"
 repository = "https://github.com/hhelibeb/relwatch"
-homepage = "https://github.com/hhelibeb/relwatch"
 edition = "2021"
 rust-version = "1.90"
 
