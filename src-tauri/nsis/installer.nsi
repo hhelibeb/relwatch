@@ -568,6 +568,10 @@ Function PageLeaveReinstall
       ExecWait '$R1' $0
     ${Else}
       ReadRegStr $4 SHCTX "${MANUPRODUCTKEY}" ""
+      ${If} $4 == ""
+        ; <= v1.24.0 未配置 bundle.publisher，旧安装路径落在 Software\relwatch\RelWatch
+        ReadRegStr $4 SHCTX "Software\relwatch\${PRODUCTNAME}" ""
+      ${EndIf}
       ReadRegStr $R1 SHCTX "${UNINSTKEY}" "UninstallString"
       ${IfThen} $UpdateMode = 1 ${|} StrCpy $R1 "$R1 /UPDATE" ${|} ; append /UPDATE
       ${IfThen} $PassiveMode = 1 ${|} StrCpy $R1 "$R1 /P" ${|} ; append /P
@@ -1197,6 +1201,10 @@ SectionEnd
 
 Function RestorePreviousInstallLocation
   ReadRegStr $4 SHCTX "${MANUPRODUCTKEY}" ""
+  ${If} $4 == ""
+    ; <= v1.24.0 未配置 bundle.publisher，兼容继承旧版自定义安装目录
+    ReadRegStr $4 SHCTX "Software\relwatch\${PRODUCTNAME}" ""
+  ${EndIf}
   StrCmp $4 "" +2 0
     StrCpy $INSTDIR $4
 FunctionEnd

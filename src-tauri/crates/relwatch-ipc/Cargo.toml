@@ -3,6 +3,8 @@ name = "relwatch-ipc"
 version = "1.24.0"
 edition = "2021"
 rust-version = "1.90"
+license = "MIT"
+repository = "https://github.com/hhelibeb/relwatch"
 description = "Shared IPC protocol DTOs and discovery helpers for RelWatch local control API"
 
 [dependencies]

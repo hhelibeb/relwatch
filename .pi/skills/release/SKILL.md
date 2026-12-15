@@ -187,7 +187,8 @@ bash scripts/verify.sh
 Step 5 执行 `cargo check` 后会自动更新 `src-tauri/Cargo.lock` 的包版本，需一并暂存：
 
 ```bash
-git add package.json src-tauri/Cargo.toml src-tauri/Cargo.lock src-tauri/tauri.conf.json CHANGELOG.md
+git add package.json src-tauri/Cargo.toml src-tauri/Cargo.lock src-tauri/tauri.conf.json \
+  src-tauri/crates/relwatch-ipc/Cargo.toml src-tauri/crates/relwatch-cli/Cargo.toml CHANGELOG.md
 
 # 若本次修改了前端依赖，一并暂存 pnpm-lock.yaml
 git diff --name-only | grep -qx 'pnpm-lock.yaml' && git add pnpm-lock.yaml || true
@@ -473,6 +474,18 @@ VERSION="<新版本>" curl -sL https://github.com/hhelibeb/relwatch/releases/lat
       console.log('✅ 发布生效 | version:', j.version, '| platforms:', Object.keys(j.platforms).length, '| notes 首行:', j.notes.split('\n')[0]);
     });
   "
+```
+
+### 11.2 确认 WinGet 自动发版
+
+正式发布（`release: types: [released]`）会自动触发 `.github/workflows/winget.yml`，通过 `vedantmgoyal9/winget-releaser` 向 `microsoft/winget-pkgs` 提交 `hhelibeb.RelWatch` 的版本更新 PR（前提：已完成首次上架并在仓库 Secrets 中配置了含 `public_repo` 权限的 Classic PAT `WINGET_TOKEN`，未配置时会优雅跳过）。
+
+可查看本次触发状态，或在补配 Secret 后手动补跑：
+
+```bash
+gh run list --workflow winget.yml --limit 3
+# 如需手动补提指定版本：
+# gh workflow run winget.yml -f release_tag="v<新版本>"
 ```
 
 ---

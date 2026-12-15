@@ -3,6 +3,8 @@ name = "relwatch-cli"
 version = "1.24.0"
 edition = "2021"
 rust-version = "1.90"
+license = "MIT"
+repository = "https://github.com/hhelibeb/relwatch"
 description = "Lightweight JSON CLI client for RelWatch local control API"
 
 [dependencies]

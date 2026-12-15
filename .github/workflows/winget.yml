@@ -1,0 +1,33 @@
+name: Publish to WinGet
+on:
+  release:
+    # 仅在正式发布（非 draft / 非 prerelease）时触发，避免把尚未公开的 Draft Release URL 提交到 winget-pkgs
+    types: [released]
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'Release tag to submit (e.g. v1.25.0)'
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    runs-on: windows-latest
+    steps:
+      - name: Skip when WINGET_TOKEN is not configured
+        if: ${{ secrets.WINGET_TOKEN == '' }}
+        shell: pwsh
+        run: |
+          Write-Host "::notice::未配置仓库 Secret WINGET_TOKEN，跳过自动提交 microsoft/winget-pkgs。如需开启，请先完成首次上架并添加具备 public_repo 权限的 Classic PAT。"
+
+      - name: Publish to microsoft/winget-pkgs
+        if: ${{ secrets.WINGET_TOKEN != '' }}
+        uses: vedantmgoyal9/winget-releaser@v2
+        with:
+          identifier: hhelibeb.RelWatch
+          installers-regex: '_x64-setup\.exe$'
+          release-tag: ${{ inputs.release_tag || github.event.release.tag_name }}
+          token: ${{ secrets.WINGET_TOKEN }}
