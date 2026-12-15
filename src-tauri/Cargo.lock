@@ -3611,7 +3611,7 @@ checksum = "d6f6ff9a378485b298a5286656da665ba74413d36db0979633275d2e708145d4"
 
 [[package]]
 name = "relwatch"
-version = "1.24.0"
+version = "1.25.0"
 dependencies = [
  "aes-gcm",
  "arboard",
@@ -3658,7 +3658,7 @@ dependencies = [
 
 [[package]]
 name = "relwatch-cli"
-version = "1.24.0"
+version = "1.25.0"
 dependencies = [
  "relwatch-ipc",
  "serde",
@@ -3667,7 +3667,7 @@ dependencies = [
 
 [[package]]
 name = "relwatch-ipc"
-version = "1.24.0"
+version = "1.25.0"
 dependencies = [
  "dirs",
  "serde",

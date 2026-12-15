@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.25.0] - 2026-12-15
+
+### Added
+- 新增外部 Agent 本地控制接口与随包伴生工具 `relwatch-cli`（支持 CLI 与 MCP Server），可在设置页切换权限、复制 MCP 配置或导出 Skill。(`83858a6`, `1d925c8`, `439c4e1`, `ae0918f`)
+- 内置 Agent 面板新增本地控制面反查与安全写开关，允许 Agent 直接查询应用内数据并带防递归保护。(`3059ac4`, `125c403`)
+- 设置页新增全局搜索（支持 Ctrl+F 跨面板定位高亮），并支持一键清除已存的平台凭据。(`cfc1f1f`)
+- Agent 工作区工具调用与输出卡片支持折叠摘要，消息正文、参数与输出均支持一键复制。(`1bfa86a`)
+
+### Changed
+- 设置页按功能重新分组，侧栏与字段级标示未保存改动。(`cfc1f1f`)
+
+### Fixed
+- 修复应用内检查更新下载安装包时，匿名配额耗尽触发 403 失败的问题。(`0ef445c`)
+
 ## [1.24.0] - 2026-12-07
 
 ### Added
@@ -627,7 +641,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 - Tab styling optimization and spacing unification.
 
-[Unreleased]: https://github.com/hhelibeb/relwatch/compare/v1.24.0...HEAD
+[Unreleased]: https://github.com/hhelibeb/relwatch/compare/v1.25.0...HEAD
+[1.25.0]: https://github.com/hhelibeb/relwatch/compare/v1.24.0...v1.25.0
 [1.24.0]: https://github.com/hhelibeb/relwatch/compare/v1.23.0...v1.24.0
 [1.23.0]: https://github.com/hhelibeb/relwatch/compare/v1.22.0...v1.23.0
 [1.22.0]: https://github.com/hhelibeb/relwatch/compare/v1.21.0...v1.22.0

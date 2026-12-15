@@ -1,6 +1,6 @@
 [package]
 name = "relwatch-cli"
-version = "1.24.0"
+version = "1.25.0"
 edition = "2021"
 rust-version = "1.90"
 license = "MIT"
