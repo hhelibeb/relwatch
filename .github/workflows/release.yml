@@ -96,10 +96,15 @@ jobs:
         if: matrix.platform == 'ubuntu-latest'
         shell: bash
         run: |
-          DEB_FILE="$(ls src-tauri/target/release/bundle/deb/*.deb | head -n 1)"
+          shopt -s nullglob
+          DEB_FILES=(src-tauri/target/release/bundle/deb/*.deb)
+          DEB_FILE="${DEB_FILES[0]:-}"
           test -n "${DEB_FILE}"
-          dpkg -c "${DEB_FILE}" | grep -q 'usr/bin/relwatch-cli'
-          APPIMAGE_FILE="$(ls src-tauri/target/release/bundle/appimage/*.AppImage | head -n 1)"
+          # 先落变量再 grep -q，避免 grep -q 命中即关闭管道在 bash -o pipefail 下令 dpkg-deb/tar 报 SIGPIPE
+          DEB_LISTING="$(dpkg -c "${DEB_FILE}")"
+          grep -q 'usr/bin/relwatch-cli' <<< "${DEB_LISTING}"
+          APPIMAGE_FILES=(src-tauri/target/release/bundle/appimage/*.AppImage)
+          APPIMAGE_FILE="${APPIMAGE_FILES[0]:-}"
           test -n "${APPIMAGE_FILE}"
           TMP_EXTRACT="$(mktemp -d)"
           (cd "${TMP_EXTRACT}" && "${GITHUB_WORKSPACE}/${APPIMAGE_FILE}" --appimage-extract 'usr/bin/relwatch-cli*' >/dev/null)
