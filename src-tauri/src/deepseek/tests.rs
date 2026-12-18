@@ -32,7 +32,7 @@ async fn test_call_summary_200_success() {
         .mount(&mock)
         .await;
 
-    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let client = crate::http::test_client();
     let result = call_summary(&client, "test-model", &mock.uri(), DEFAULT_DEEPSEEK_PROMPT_EDITABLE, "Some release body").await;
     assert!(result.is_ok());
     let ((summary, importance), _) = result.unwrap();
@@ -55,7 +55,7 @@ async fn test_call_summary_429_then_200() {
         .mount(&mock)
         .await;
 
-    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let client = crate::http::test_client();
     let result = call_summary(&client, "test-model", &mock.uri(), DEFAULT_DEEPSEEK_PROMPT_EDITABLE, "Some release body").await;
     assert!(result.is_ok());
 }
@@ -69,7 +69,7 @@ async fn test_call_summary_429_exhausted() {
         .mount(&mock)
         .await;
 
-    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let client = crate::http::test_client();
     let result = call_summary(&client, "test-model", &mock.uri(), DEFAULT_DEEPSEEK_PROMPT_EDITABLE, "Some release body").await;
     assert!(result.is_err());
     assert!(result.unwrap_err().0.contains("429"));
@@ -84,7 +84,7 @@ async fn test_call_summary_400_no_retry() {
         .mount(&mock)
         .await;
 
-    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let client = crate::http::test_client();
     let result = call_summary(&client, "test-model", &mock.uri(), DEFAULT_DEEPSEEK_PROMPT_EDITABLE, "Some release body").await;
     assert!(result.is_err());
     // 非429不重试，错误不应包含"重试"
@@ -112,7 +112,7 @@ async fn test_call_translate_200_success() {
         .mount(&mock)
         .await;
 
-    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let client = crate::http::test_client();
     let result = call_translate(&client, "test-model", &mock.uri(), "中文", "Some release body").await;
     assert!(result.is_ok());
     assert_eq!(result.unwrap().0, "这是译文内容");
@@ -133,7 +133,7 @@ async fn test_call_translate_429_then_200() {
         .mount(&mock)
         .await;
 
-    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let client = crate::http::test_client();
     let result = call_translate(&client, "test-model", &mock.uri(), "中文", "body").await;
     assert!(result.is_ok());
 }
@@ -150,7 +150,7 @@ async fn test_call_translate_empty_content_errors() {
         .mount(&mock)
         .await;
 
-    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let client = crate::http::test_client();
     let result = call_translate(&client, "test-model", &mock.uri(), "中文", "body").await;
     assert!(result.is_err());
     assert!(result.unwrap_err().0.contains("为空"));
@@ -199,7 +199,7 @@ async fn test_call_detect_language_english() {
         .mount(&mock)
         .await;
 
-    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let client = crate::http::test_client();
     let result = call_detect_language(&client, "test-model", &mock.uri(), "Fixed a bug").await;
     assert!(result.is_ok());
     assert_eq!(result.unwrap().0, "English");
@@ -214,7 +214,7 @@ async fn test_call_detect_language_chinese() {
         .mount(&mock)
         .await;
 
-    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let client = crate::http::test_client();
     let result = call_detect_language(&client, "test-model", &mock.uri(), "修复了一个问题").await;
     assert!(result.is_ok());
     assert_eq!(result.unwrap().0, "中文");
@@ -232,7 +232,7 @@ async fn test_call_detect_language_empty_content_errors() {
         .mount(&mock)
         .await;
 
-    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let client = crate::http::test_client();
     let result = call_detect_language(&client, "test-model", &mock.uri(), "some text").await;
     assert!(result.is_err());
     assert!(result.unwrap_err().0.contains("为空"));
@@ -363,7 +363,7 @@ async fn test_chat_completion_stream_accumulates_deltas_and_usage() {
         .mount(&mock)
         .await;
 
-    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let client = crate::http::test_client();
     let (chunks, sink) = chunk_collector();
     let body = serde_json::json!({"model": "m", "messages": []});
     let out = chat_completion_stream(&client, &mock.uri(), &body, &sink)
@@ -403,7 +403,7 @@ async fn test_chat_completion_stream_truncated_is_error() {
         .mount(&mock)
         .await;
 
-    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let client = crate::http::test_client();
     let (chunks, sink) = chunk_collector();
     let body = serde_json::json!({"model": "m", "messages": []});
     let out = chat_completion_stream(&client, &mock.uri(), &body, &sink).await;
@@ -437,7 +437,7 @@ async fn test_chat_completion_stream_finish_reason_without_done_is_ok() {
         .mount(&mock)
         .await;
 
-    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let client = crate::http::test_client();
     let (chunks, sink) = chunk_collector();
     let body = serde_json::json!({"model": "m", "messages": []});
     let out = chat_completion_stream(&client, &mock.uri(), &body, &sink)
@@ -459,7 +459,7 @@ async fn test_chat_completion_stream_falls_back_to_plain_json() {
         .mount(&mock)
         .await;
 
-    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let client = crate::http::test_client();
     let (chunks, sink) = chunk_collector();
     let body = serde_json::json!({"model": "m", "messages": []});
     let out = chat_completion_stream(&client, &mock.uri(), &body, &sink)
@@ -490,7 +490,7 @@ async fn test_chat_completion_stream_reposts_without_stream_options_on_400() {
         .mount(&mock)
         .await;
 
-    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let client = crate::http::test_client();
     let (chunks, sink) = chunk_collector();
     let body = serde_json::json!({"model": "m", "messages": []});
     let out = chat_completion_stream(&client, &mock.uri(), &body, &sink)
@@ -525,7 +525,7 @@ async fn test_call_translate_streaming_retries_before_first_delta() {
         .mount(&mock)
         .await;
 
-    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let client = crate::http::test_client();
     let (chunks, sink) = chunk_collector();
     let out = call_translate_streaming(&client, "m", &mock.uri(), "中文", "body", &sink).await;
 
@@ -553,7 +553,7 @@ async fn test_call_translate_streaming_does_not_retry_after_first_delta() {
         .mount(&mock)
         .await;
 
-    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let client = crate::http::test_client();
     let (chunks, sink) = chunk_collector();
     let out = call_translate_streaming(&client, "m", &mock.uri(), "中文", "body", &sink).await;
 
@@ -711,7 +711,7 @@ async fn test_chat_completion_reposts_without_optional_fields_on_400() {
         .mount(&mock)
         .await;
 
-    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let client = crate::http::test_client();
     // 与 call_translate 同形：带 thinking 的非标准字段
     let mut body = serde_json::json!({"model": "m", "messages": []});
     disable_thinking(&mut body);
@@ -739,7 +739,7 @@ async fn test_translate_requests_disable_thinking() {
         .mount(&mock)
         .await;
 
-    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let client = crate::http::test_client();
     let (_, sink) = chunk_collector();
     call_translate_streaming(&client, "m", &mock.uri(), "中文", "body", &sink)
         .await

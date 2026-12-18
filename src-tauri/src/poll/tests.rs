@@ -466,7 +466,7 @@ async fn check_one_source_backfills_releases_published_in_same_interval() {
             ],
         ]),
     };
-    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let client = crate::http::test_client();
 
     let expected_new = [1usize, 2usize];
     for (round, expect_new) in expected_new.iter().enumerate() {

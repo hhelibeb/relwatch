@@ -224,6 +224,8 @@ fn log_line(now: chrono::DateTime<chrono::Utc>, target: &str, level: &str, messa
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    http::ensure_rustls_crypto_provider();
+
     // 先声明 AUMID 再建窗口（Windows 要求在任何 UI 创建前设置）
     #[cfg(windows)]
     declare_app_user_model_id();

@@ -536,7 +536,7 @@ mod tests {
             .mount(&mock)
             .await;
 
-        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let client = crate::http::test_client();
         let xml = fetch_feed_with_retry(
             &client,
             &format!("{}/feeds/videos.xml?playlist_id=UULFabcdefghijklmnopqrst", mock.uri()),

@@ -7,11 +7,4 @@
 #     `--deny warnings` 时对 warning 失败），因此无需在此列出。
 
 [advisories]
-ignore = [
-    # rkyv 0.7.46 — RUSTSEC-2026-0235（归档校验不足可致 Rc/Arc 归档越界读）
-    # 理由：**不可达**。rkyv 仅由 rust_decimal 的可选 feature 引入，当前 feature 解析下
-    #       未被任何编入二进制的 crate 使用（`cargo tree -i rkyv --target all` 无输出）。
-    # 解除条件：rust_decimal 放开 rkyv 版本约束（>= 0.8.17）后随 cargo update 自然消除，
-    #           届时请删除本行。
-    "RUSTSEC-2026-0235",
-]
+ignore = []

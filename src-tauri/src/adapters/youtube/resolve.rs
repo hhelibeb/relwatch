@@ -246,7 +246,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_resolve_channel_id_direct_no_http() {
-        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let client = crate::http::test_client();
         let id = resolve_channel_id(&client, "UCabcdefghijklmnopqrst")
             .await
             .unwrap();
@@ -263,7 +263,7 @@ mod tests {
             .mount(&mock)
             .await;
 
-        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let client = crate::http::test_client();
         let resp = client.get(format!("{}/@somehandle", mock.uri())).send().await.unwrap();
         assert!(resp.status().is_success());
         let body = resp.text().await.unwrap();
