@@ -1122,7 +1122,7 @@ mod tests {
             .mount(&mock)
             .await;
 
-        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let client = crate::http::test_client();
         let body = client
             .get(format!("{}/x/web-interface/nav", mock.uri()))
             .header("User-Agent", BILI_UA)

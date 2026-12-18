@@ -585,7 +585,7 @@ mod tests {
             })))
             .mount(&mock)
             .await;
-        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let client = crate::http::test_client();
         let id = resolve_channel_id_via_api(&client, "@somehandle", "test-key", &mock.uri())
             .await
             .unwrap();
@@ -594,7 +594,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_resolve_channel_id_via_api_direct_id_no_http() {
-        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let client = crate::http::test_client();
         let id = resolve_channel_id_via_api(&client, "UCabcdefghijklmnopqrst", "k", "http://unused")
             .await
             .unwrap();
@@ -612,7 +612,7 @@ mod tests {
             })))
             .mount(&mock)
             .await;
-        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let client = crate::http::test_client();
         let title = verify_and_describe_channel_via_api(&client, "UCabc123", "k", &mock.uri())
             .await
             .unwrap();
@@ -629,7 +629,7 @@ mod tests {
             })))
             .mount(&mock)
             .await;
-        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let client = crate::http::test_client();
         let err = verify_and_describe_channel_via_api(&client, "UCabc123", "k", &mock.uri())
             .await
             .unwrap_err();
@@ -669,7 +669,7 @@ mod tests {
             })))
             .mount(&mock)
             .await;
-        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let client = crate::http::test_client();
         let source = make_source(Some(r#"{"videos":true,"live":true,"posts":false}"#));
         let entries = fetch_via_api(&client, &source, "test-key", Some(10), &mock.uri())
             .await
@@ -732,7 +732,7 @@ mod tests {
             })))
             .mount(&mock)
             .await;
-        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let client = crate::http::test_client();
         let source = make_source(Some(r#"{"videos":true,"live":false,"posts":false}"#));
         let entries = fetch_via_api(&client, &source, "k", Some(10), &mock.uri())
             .await
@@ -773,7 +773,7 @@ mod tests {
             })))
             .mount(&mock)
             .await;
-        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let client = crate::http::test_client();
         let source = make_source(Some(r#"{"videos":false,"live":true,"posts":false}"#));
         let entries = fetch_via_api(&client, &source, "k", Some(10), &mock.uri())
             .await

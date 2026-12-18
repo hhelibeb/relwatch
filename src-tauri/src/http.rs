@@ -45,6 +45,26 @@ impl<'a> Default for HttpClientConfig<'a> {
 /// **注意**：当 `set_default_auth=false`（默认）时，`bearer_token` **不会**被设为
 /// default header；调用方必须在每个需要鉴权的请求上通过 `bearer_auth` 单独设置，
 /// 避免共享 client 时 token 被发给无关域名。
+/// 幂等安装 rustls 全局 CryptoProvider（ring）。
+///
+/// reqwest 0.13 启用 `rustls-no-provider` 以复用 tauri-plugin-updater 的 ring 依赖
+/// 并避开 aws-lc-sys（需 CMake），因此必须在首次构造 `reqwest::Client` 前显式安装。
+pub fn ensure_rustls_crypto_provider() {
+    static INIT: std::sync::Once = std::sync::Once::new();
+    INIT.call_once(|| {
+        // rustls 0.23 将 ring::default_provider 标为 deprecated（缺少后量子算法支持），
+        // 但 tauri-plugin-updater 仍绑定 ring；此处继续复用以避免引入 aws-lc-sys/CMake 构建链。
+        #[allow(deprecated)]
+        let _ = rustls::crypto::ring::default_provider().install_default();
+    });
+}
+
+#[cfg(test)]
+pub(crate) fn test_client() -> reqwest::Client {
+    ensure_rustls_crypto_provider();
+    reqwest::Client::builder().no_proxy().build().unwrap()
+}
+
 pub fn build_http_client(config: HttpClientConfig) -> Result<reqwest::Client, String> {
     build_http_client_with_dns(config, &[])
 }
@@ -62,6 +82,7 @@ fn build_http_client_with_dns(
     config: HttpClientConfig,
     overrides: &[(&str, &[std::net::IpAddr])],
 ) -> Result<reqwest::Client, String> {
+    ensure_rustls_crypto_provider();
     let mut headers = reqwest::header::HeaderMap::new();
     if config.set_default_auth {
         if let Some(token) = config.bearer_token {
@@ -913,7 +934,7 @@ mod tests {
             .mount(&mock)
             .await;
 
-        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let client = super::test_client();
         let url = format!("{}/api/models", mock.uri());
         let result = fetch_page_with_retry(&client, &url, None).await;
         assert!(result.is_err(), "token=None 不应携带 Authorization，故不应命中要求该 header 的 mock");
@@ -991,7 +1012,7 @@ mod tests {
             .mount(&mock)
             .await;
 
-        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let client = super::test_client();
         let url = format!("{}/repos/o/r/releases", mock.uri());
         let err = fetch_page_with_retry(&client, &url, Some("t"))
             .await
@@ -1008,7 +1029,7 @@ mod tests {
             .mount(&mock)
             .await;
 
-        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let client = super::test_client();
         let url = format!("{}/img.png", mock.uri());
         let result = download_bytes(&client, &url, 1024).await;
         assert_eq!(result.unwrap(), vec![1u8, 2, 3, 255]);
@@ -1023,7 +1044,7 @@ mod tests {
             .mount(&mock)
             .await;
 
-        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let client = super::test_client();
         let url = format!("{}/missing.png", mock.uri());
         let err = download_bytes(&client, &url, 1024).await.unwrap_err();
         assert!(err.starts_with("err.download_failed|"), "意外的错误格式: {}", err);
@@ -1038,7 +1059,7 @@ mod tests {
             .mount(&mock)
             .await;
 
-        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let client = super::test_client();
         let url = format!("{}/big.bin", mock.uri());
         let err = download_bytes(&client, &url, 1024).await.unwrap_err();
         assert!(err.contains("too large"), "应报大小超限: {}", err);
@@ -1061,7 +1082,7 @@ mod tests {
             .mount(&mock)
             .await;
 
-        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let client = super::test_client();
         let url = format!("{}/chunked.bin", mock.uri());
         let err = download_bytes(&client, &url, 1024).await.unwrap_err();
         assert!(
@@ -1083,7 +1104,7 @@ mod tests {
             .mount(&mock)
             .await;
 
-        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let client = super::test_client();
         let url = format!("{}/repos/o/r/releases", mock.uri());
         let result = fetch_page_with_retry(&client, &url, Some("ghp_secret")).await;
         assert!(result.is_ok(), "token=Some 时应带 Authorization 命中要求该 header 的 mock");
@@ -1116,7 +1137,7 @@ mod tests {
             .mount(&mock)
             .await;
 
-        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let client = super::test_client();
         let first_url = format!("{}/api/v1/items?page=1", mock.uri());
         let result = paginated_fetch(&client, first_url, None, None).await;
         let items = result.expect("同 host 翻页应成功");
@@ -1144,7 +1165,7 @@ mod tests {
             .mount(&mock)
             .await;
 
-        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let client = super::test_client();
         let first_url = format!("{}/api/v1/items?page=1", mock.uri());
         let result = paginated_fetch(&client, first_url, None, Some("ghp_secret")).await;
         assert!(result.is_err(), "跨 host next_url 应 fail-closed 返回错误");
@@ -1180,7 +1201,7 @@ mod tests {
             .mount(&mock)
             .await;
 
-        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let client = super::test_client();
         let first_url = format!("{}/api/v1/items?page=1", mock.uri());
         let items = paginated_fetch(&client, first_url, None, Some("ghp_secret"))
             .await
@@ -1207,7 +1228,7 @@ mod tests {
             .mount(&mock)
             .await;
 
-        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let client = super::test_client();
         let first_url = format!("{}/api/v1/items?page=1", mock.uri());
         let err = paginated_fetch(&client, first_url, None, Some("ghp_secret"))
             .await
@@ -1233,7 +1254,7 @@ mod tests {
             .mount(&mock)
             .await;
 
-        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let client = super::test_client();
         let first_url = format!("{}/api/v1/items?page=1", mock.uri());
         let err = paginated_fetch(&client, first_url, None, None)
             .await
@@ -1259,7 +1280,7 @@ mod tests {
             .mount(&mock)
             .await;
 
-        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let client = super::test_client();
         let first_url = format!("{}/api/v1/items?page=1", mock.uri());
         let result = paginated_fetch(&client, first_url, None, Some("ghp_secret")).await;
         assert!(result.is_err(), "无法解析的 next_url 应 fail-closed 返回错误");

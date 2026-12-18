@@ -11,15 +11,15 @@ authors = ["hhelibeb <hhelibeb@foxmail.com>"]
 license = "MIT"
 repository = "https://github.com/hhelibeb/relwatch"
 edition = "2021"
-rust-version = "1.90"
+rust-version = "1.94"
 
 [lib]
 name = "app_lib"
 crate-type = ["rlib"]
 
 [build-dependencies]
-# 版本须与 tauri 同步：tauri 2.12 要求 tauri-build ^2.7.4，只升 tauri 会解析失败
-tauri-build = { version = "~2.7.4", features = [] }
+# 版本须与 tauri 同步：tauri 2.13 要求 tauri-build ^2.8.1，只升 tauri 会解析失败
+tauri-build = { version = "~2.8.1", features = [] }
 
 [dependencies]
 relwatch-ipc = { path = "crates/relwatch-ipc" }
@@ -27,14 +27,25 @@ serde_json = "1.0"
 serde = { version = "1.0", features = ["derive"] }
 thiserror = "2"
 log = "0.4"
-tauri = { version = "~2.12.5", features = ["tray-icon", "image-png"] }
+tauri = { version = "~2.13.1", features = ["tray-icon", "image-png"] }
 tauri-plugin-log = "2"
 tauri-plugin-notification = "2"
 tauri-plugin-opener = "2"
 rusqlite = { version = "0.44", features = ["bundled", "backup"] }
 r2d2 = "0.8"
 # stream：bytes_stream 流式读响应体（先全量缓冲后判大小会被 chunked 无限流打爆内存）
-reqwest = { version = "0.12", features = ["json", "stream"] }
+# default-features = false + rustls-no-provider：复用 tauri-plugin-updater 已启用的 rustls/ring，
+# 避免 reqwest 0.13 默认 feature 额外拉入 aws-lc-sys（需 CMake）并与 ring 产生双 CryptoProvider 冲突
+reqwest = { version = "0.13", default-features = false, features = [
+    "rustls-no-provider",
+    "charset",
+    "http2",
+    "system-proxy",
+    "json",
+    "stream",
+] }
+# 与 tauri-plugin-updater 共用 ring 作为 rustls 全局 CryptoProvider（不新增额外传递依赖）
+rustls = { version = "0.23", default-features = false, features = ["ring"] }
 # StreamExt：配合 reqwest stream 逐块累加并超限中断
 futures-util = "0.3"
 # WBI 签名需要 MD5（B 站 web 端风控签名）
@@ -71,7 +82,7 @@ specta-typescript = "=0.0.12"
 [dev-dependencies]
 wiremock = "0.6"
 # tauri test mock（mock_builder/noop_assets）：命令层测试用，feature 为空不影响运行时构建
-tauri = { version = "~2.12.5", features = ["test"] }
+tauri = { version = "~2.13.1", features = ["test"] }
 
 [target.'cfg(windows)'.dependencies]
 # >= 0.7.3 起不再依赖 quick-xml（旧版 0.7.2 拉入的 0.37.5 受 RUSTSEC-2026-0194/0195 影响）
@@ -79,7 +90,7 @@ tauri-winrt-notification = "0.8.0"
 # Win32_System_JobObjects：把 pi 常驻进程纳入 JobObject（句柄关闭时由内核
 # 终止作业内全部进程，消除「pi 自身退出后其工具子进程残留」的窗口）。
 # Win32_System_Threading：OpenProcess 取进程句柄以纳管进 JobObject。
-windows = { version = "0.61", features = [
+windows = { version = "0.62", features = [
     "Win32_System_Com",
     "Win32_System_JobObjects",
     "Win32_System_Threading",

@@ -539,7 +539,7 @@ mod tests {
             .mount(&mock)
             .await;
 
-        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let client = crate::http::test_client();
         let url = format!("{}/api/models?author=moonshotai&sort=createdAt&direction=-1&limit=50", mock.uri());
         let (models, next) = fetch_models_page(&client, &url).await.unwrap();
         assert_eq!(models.len(), 1);
@@ -561,7 +561,7 @@ mod tests {
             .mount(&mock)
             .await;
 
-        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let client = crate::http::test_client();
         let url = format!("{}/api/models?author=org", mock.uri());
         let (_, next) = fetch_models_page(&client, &url).await.unwrap();
         assert_eq!(next.as_deref(), Some(page2.as_str()));
@@ -576,7 +576,7 @@ mod tests {
             .mount(&mock)
             .await;
 
-        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let client = crate::http::test_client();
         let url = format!("{}/api/models?author=org", mock.uri());
         let r = fetch_models_page(&client, &url).await;
         assert!(r.is_err());
@@ -594,7 +594,7 @@ mod tests {
             .mount(&mock)
             .await;
 
-        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let client = crate::http::test_client();
         let url = format!("{}/api/models?author=emptyorg&limit=1", mock.uri());
         let resp = client.get(&url).send().await.unwrap();
         assert!(resp.status().is_success());
@@ -633,7 +633,7 @@ mod tests {
             .mount(&mock)
             .await;
 
-        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let client = crate::http::test_client();
         let mut all = Vec::new();
         let mut url = format!("{}/api/models?author=org&sort=createdAt&direction=-1&limit=100&p=1", mock.uri());
         loop {
@@ -656,7 +656,7 @@ mod tests {
             .mount(&mock)
             .await;
 
-        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let client = crate::http::test_client();
         let url = format!("{}/org/m1/raw/main/README.md", mock.uri());
         let readme = fetch_readme(&client, &url).await;
         assert_eq!(readme.as_deref(), Some("# Model\n描述"));
@@ -671,7 +671,7 @@ mod tests {
             .mount(&mock)
             .await;
 
-        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let client = crate::http::test_client();
         let url = format!("{}/org/missing/raw/main/README.md", mock.uri());
         let readme = fetch_readme(&client, &url).await;
         assert!(readme.is_none());
@@ -691,7 +691,7 @@ mod tests {
             .mount(&mock)
             .await;
 
-        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let client = crate::http::test_client();
         let url1 = format!("{}/org/m1/raw/main/README.md", mock.uri());
         let url2 = format!("{}/org/m2/raw/main/README.md", mock.uri());
         let (r1, r2) = tokio::join!(fetch_readme(&client, &url1), fetch_readme(&client, &url2));

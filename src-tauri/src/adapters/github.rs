@@ -252,7 +252,7 @@ mod tests {
             .mount(&mock)
             .await;
 
-        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let client = crate::http::test_client();
         let result = fetch_releases_inner(&client, "owner", "repo", &mock.uri(), 10, None).await;
         assert!(result.is_ok());
         let releases = result.unwrap();
@@ -269,7 +269,7 @@ mod tests {
             .mount(&mock)
             .await;
 
-        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let client = crate::http::test_client();
         let result = fetch_releases_inner(&client, "owner", "repo", &mock.uri(), 10, None).await;
 
         assert!(result.is_err());
@@ -291,7 +291,7 @@ mod tests {
             .mount(&mock)
             .await;
 
-        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let client = crate::http::test_client();
         let result = fetch_releases_with_retry(&client, "owner", "repo", &mock.uri(), 10, None).await;
         assert!(result.is_ok());
     }
@@ -305,7 +305,7 @@ mod tests {
             .mount(&mock)
             .await;
 
-        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let client = crate::http::test_client();
         let result = fetch_releases_with_retry(&client, "owner", "repo", &mock.uri(), 10, None).await;
         assert!(result.is_err());
         assert_eq!(result.unwrap_err().status(), 403);
@@ -320,7 +320,7 @@ mod tests {
             .mount(&mock)
             .await;
 
-        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let client = crate::http::test_client();
         let result = fetch_releases_with_retry(&client, "owner", "repo", &mock.uri(), 10, None).await;
         assert!(result.is_err());
         assert_eq!(result.unwrap_err().status(), 429);
@@ -357,7 +357,7 @@ mod tests {
             .mount(&mock)
             .await;
 
-        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let client = crate::http::test_client();
         let result = fetch_all_releases_inner(&client, "o", "r", &mock.uri(), None, None).await;
         assert!(result.is_ok());
         let releases = result.unwrap();
@@ -391,7 +391,7 @@ mod tests {
             .mount(&mock)
             .await;
 
-        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let client = crate::http::test_client();
         let result = fetch_all_releases_inner(&client, "o", "r", &mock.uri(), Some(4), None).await;
         assert!(result.is_ok());
         let releases = result.unwrap();
@@ -425,7 +425,7 @@ mod tests {
             .mount(&mock)
             .await;
 
-        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let client = crate::http::test_client();
         let result = fetch_all_releases_inner(&client, "o", "r", &mock.uri(), None, None).await;
         assert!(result.is_ok());
         let releases = result.unwrap();
@@ -472,7 +472,7 @@ mod tests {
             .mount(&mock)
             .await;
 
-        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let client = crate::http::test_client();
         let result = fetch_all_releases_inner(&client, "o", "r", &mock.uri(), None, None).await;
         assert!(result.is_ok());
         let releases = result.unwrap();
@@ -506,7 +506,7 @@ mod tests {
             .mount(&mock)
             .await;
 
-        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let client = crate::http::test_client();
         let result = fetch_all_releases_inner(&client, "o", "r", &mock.uri(), None, None).await;
         assert!(result.is_err());
         assert_eq!(result.unwrap_err().status(), 403);
