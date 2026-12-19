@@ -5,9 +5,12 @@ mod mcp;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use relwatch_ipc::{default_discovery_path, error_codes, RpcResponse, ENV_IPC_DISCOVERY};
+use relwatch_ipc::{
+    add_dir_to_user_path, default_discovery_path, error_codes, remove_dir_from_user_path,
+    user_path_contains_dir, RpcResponse, ENV_IPC_DISCOVERY,
+};
 
-use crate::cli::{parse_args, usage_text, CliAction};
+use crate::cli::{parse_args, usage_text, CliAction, UserPathAction};
 use crate::client::{call_rpc, exit_code_for_response};
 use crate::mcp::run_mcp_stdio;
 
@@ -88,11 +91,59 @@ fn main() -> ExitCode {
             }
             ExitCode::SUCCESS
         }
+        Ok(CliAction::UserPath(action)) => run_user_path_action(action),
         Err(msg) => {
             let err = RpcResponse::err(None, error_codes::INVALID_PARAMS, msg, false);
             print_response(&err, false);
             ExitCode::from(1)
         }
+    }
+}
+
+fn run_user_path_action(action: UserPathAction) -> ExitCode {
+    match action {
+        UserPathAction::Add(dir) => match add_dir_to_user_path(&dir) {
+            Ok(res) => {
+                if res.changed {
+                    println!("Added to user PATH: {}", res.dir);
+                } else {
+                    println!("Already in user PATH: {}", res.dir);
+                }
+                ExitCode::SUCCESS
+            }
+            Err(e) => {
+                eprintln!("Failed to add directory to user PATH: {e}");
+                ExitCode::from(1)
+            }
+        },
+        UserPathAction::Remove(dir) => match remove_dir_from_user_path(&dir) {
+            Ok(res) => {
+                if res.changed {
+                    println!("Removed from user PATH: {}", res.dir);
+                } else {
+                    println!("Not present in user PATH: {}", res.dir);
+                }
+                ExitCode::SUCCESS
+            }
+            Err(e) => {
+                eprintln!("Failed to remove directory from user PATH: {e}");
+                ExitCode::from(1)
+            }
+        },
+        UserPathAction::Contains(dir) => match user_path_contains_dir(&dir) {
+            Ok(true) => {
+                println!("Present in user PATH");
+                ExitCode::SUCCESS
+            }
+            Ok(false) => {
+                println!("Not present in user PATH");
+                ExitCode::from(1)
+            }
+            Err(e) => {
+                eprintln!("Failed to query user PATH: {e}");
+                ExitCode::from(2)
+            }
+        },
     }
 }
 

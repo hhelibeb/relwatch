@@ -32,231 +32,85 @@ ${StrLoc}
 ; tauri-bundler 只渲染自定义模板里的 installer.nsi，模板目录中其它 .nsh 不会被复制到输出目录，
 ; 且 utils.nsh 始终写入内置版本，模板目录里的同名文件永远不会被采用，
 ; 所以这两个自定义宏必须内联在此，否则 makensis 报 macro named "RemoveDirFromUserPath" not found。
-!define /ifndef HWND_BROADCAST 0xffff
-!define /ifndef WM_WININICHANGE 0x001A
-
-; Safely add a directory to HKCU\Environment\Path without duplicating or
+;
+; 实际注册表读写委托给同目录的 relwatch-cli.exe（共享 relwatch-ipc::user_path 实现），
+; 彻底规避标准 NSIS 1024 字符缓冲区上限（NSIS_MAX_STRLEN），同时与设置页保持同一套逻辑。
 !ifndef _RELWATCH_PATH_OP_OK_VAR
   !define _RELWATCH_PATH_OP_OK_VAR
   Var _RelWatchPathOpOk
 !endif
 
-; Safely add a directory to HKCU\Environment\Path using exact semicolon-delimited
-; segment matching (case-insensitive in NSIS).
-; Pre-checks exact registry value type and byte length via advapi32::RegGetValueW
-; (RRF_RT_ANY | RRF_NOEXPAND = 0x1000FFFF) so overlong PATH values, unsupported
-; types, or registry read errors can never truncate or overwrite the user's PATH.
-; Sets ${out_ok} to "1" when the directory is present/registered, or "0" if skipped.
+; Delegate user PATH registration to bundled relwatch-cli.exe (no 1024-char NSIS buffer limit).
+; Sets ${out_ok} to "1" when the directory is present/registered, or "0" on failure.
 !macro AddDirToUserPath dir out_ok
   Push $0
-  Push $1
-  Push $2
-  Push $3
-  Push $4
-  Push $5
-  Push $6
-  Push $7
-  Push $8
   Push $R0
   Push $R1
   Push $R2
-  Push $R3
-  Push $R4
 
   StrCpy $_RelWatchPathOpOk "0"
   StrCpy $R0 "${dir}"
+  StrLen $R2 $R0
   StrCpy $R1 $R0 "" -1
   ${If} $R1 == "\"
-    StrCpy $R0 $R0 -1
+    ${If} $R2 > 3
+      StrCpy $R0 $R0 -1
+    ${ElseIf} $R2 = 3
+      ; Escape trailing backslash on drive root (e.g. "C:\") so Windows CRT does not treat \" as a literal quote.
+      StrCpy $R0 "$R0\"
+    ${EndIf}
   ${EndIf}
-  StrLen $R2 $R0
 
-  ; Query HKCU\Environment\Path type ($1) and raw byte length ($2) without expanding env vars.
-  System::Call 'advapi32::RegGetValueW(i 0x80000001, w "Environment", w "Path", i 0x1000FFFF, *i 0 r1, i 0, *i 0 r2) i.r3'
-
-  ${If} $3 = 2
-    ; ERROR_FILE_NOT_FOUND: user Path value does not exist yet, safe to initialize.
-    WriteRegExpandStr HKCU "Environment" "Path" $R0
-    ${IfNot} ${Errors}
-      SendMessage ${HWND_BROADCAST} ${WM_WININICHANGE} 0 "STR:Environment" /TIMEOUT=5000
+  ${If} ${FileExists} "$INSTDIR\relwatch-cli.exe"
+    nsExec::ExecToLog '"$INSTDIR\relwatch-cli.exe" __user-path add -- "$R0"'
+    Pop $0
+    ${If} $0 == "0"
       StrCpy $_RelWatchPathOpOk "1"
-    ${EndIf}
-  ${ElseIf} $3 <> 0
-    DetailPrint "Skipping user PATH registration: RegGetValueW failed with status $3."
-  ${ElseIf} $1 <> 1
-  ${AndIf} $1 <> 2
-    DetailPrint "Skipping user PATH registration: unsupported Path registry value type ($1)."
-  ${Else}
-    ; Convert UTF-16 byte count to characters and verify safe headroom below NSIS_MAX_STRLEN.
-    IntOp $4 $2 / 2
-    IntOp $5 $4 + $R2
-    IntOp $5 $5 + 8
-    ${If} $5 >= ${NSIS_MAX_STRLEN}
-      DetailPrint "Skipping user PATH registration: existing PATH ($4 chars) exceeds safe NSIS buffer."
     ${Else}
-      ClearErrors
-      ReadRegStr $0 HKCU "Environment" "Path"
-      ${If} ${Errors}
-        DetailPrint "Skipping user PATH registration: ReadRegStr failed."
-      ${Else}
-        StrLen $3 $0
-        StrCpy $1 0
-        StrCpy $2 0
-        StrCpy $R3 0
-        StrCpy $R4 ""
-        ${DoWhile} $1 <= $3
-          ${If} $1 = $3
-            StrCpy $4 ";"
-          ${Else}
-            StrCpy $4 $0 1 $1
-          ${EndIf}
-          ${If} $4 == ";"
-            IntOp $5 $1 - $2
-            StrCpy $6 $0 $5 $2
-            StrCpy $7 $6
-            StrCpy $8 $7 "" -1
-            ${If} $8 == "\"
-              StrCpy $7 $7 -1
-            ${EndIf}
-            ${If} $7 == $R0
-              StrCpy $R3 1
-            ${ElseIf} $6 != ""
-              ${If} $R4 == ""
-                StrCpy $R4 $6
-              ${Else}
-                StrCpy $R4 "$R4;$6"
-              ${EndIf}
-            ${EndIf}
-            IntOp $2 $1 + 1
-          ${EndIf}
-          IntOp $1 $1 + 1
-        ${Loop}
-
-        ${If} $R3 = 1
-          StrCpy $_RelWatchPathOpOk "1"
-        ${Else}
-          ${If} $R4 == ""
-            StrCpy $R4 $R0
-          ${Else}
-            StrCpy $R4 "$R4;$R0"
-          ${EndIf}
-          ClearErrors
-          WriteRegExpandStr HKCU "Environment" "Path" $R4
-          ${IfNot} ${Errors}
-            SendMessage ${HWND_BROADCAST} ${WM_WININICHANGE} 0 "STR:Environment" /TIMEOUT=5000
-            StrCpy $_RelWatchPathOpOk "1"
-          ${EndIf}
-        ${EndIf}
-      ${EndIf}
+      DetailPrint "Skipping user PATH registration: relwatch-cli exited with $0."
     ${EndIf}
+  ${Else}
+    DetailPrint "Skipping user PATH registration: relwatch-cli.exe not found in $INSTDIR."
   ${EndIf}
 
-  Pop $R4
-  Pop $R3
   Pop $R2
   Pop $R1
   Pop $R0
-  Pop $8
-  Pop $7
-  Pop $6
-  Pop $5
-  Pop $4
-  Pop $3
-  Pop $2
-  Pop $1
   Pop $0
   StrCpy ${out_ok} $_RelWatchPathOpOk
 !macroend
 
-; Safely remove exact matching directory segments from HKCU\Environment\Path.
-; Pre-checks value type and byte length via advapi32::RegGetValueW before reading.
+; Delegate user PATH cleanup to bundled relwatch-cli.exe (must run before deleting relwatch-cli.exe on uninstall).
 !macro RemoveDirFromUserPath dir
   Push $0
-  Push $1
-  Push $2
-  Push $3
-  Push $4
-  Push $5
-  Push $6
-  Push $7
-  Push $8
   Push $R0
   Push $R1
-  Push $R3
-  Push $R4
+  Push $R2
 
   StrCpy $R0 "${dir}"
+  StrLen $R2 $R0
   StrCpy $R1 $R0 "" -1
   ${If} $R1 == "\"
-    StrCpy $R0 $R0 -1
-  ${EndIf}
-
-  System::Call 'advapi32::RegGetValueW(i 0x80000001, w "Environment", w "Path", i 0x1000FFFF, *i 0 r1, i 0, *i 0 r2) i.r3'
-  ${If} $3 = 0
-  ${AndIf} $1 >= 1
-  ${AndIf} $1 <= 2
-    IntOp $4 $2 / 2
-    IntOp $5 $4 + 8
-    ${If} $5 >= ${NSIS_MAX_STRLEN}
-      DetailPrint "Skipping user PATH cleanup: existing PATH ($4 chars) exceeds safe NSIS buffer."
-    ${Else}
-      ClearErrors
-      ReadRegStr $0 HKCU "Environment" "Path"
-      ${IfNot} ${Errors}
-      ${AndIf} $0 != ""
-        StrLen $3 $0
-        StrCpy $1 0
-        StrCpy $2 0
-        StrCpy $R3 0
-        StrCpy $R4 ""
-        ${DoWhile} $1 <= $3
-          ${If} $1 = $3
-            StrCpy $4 ";"
-          ${Else}
-            StrCpy $4 $0 1 $1
-          ${EndIf}
-          ${If} $4 == ";"
-            IntOp $5 $1 - $2
-            StrCpy $6 $0 $5 $2
-            StrCpy $7 $6
-            StrCpy $8 $7 "" -1
-            ${If} $8 == "\"
-              StrCpy $7 $7 -1
-            ${EndIf}
-            ${If} $7 == $R0
-              StrCpy $R3 1
-            ${ElseIf} $6 != ""
-              ${If} $R4 == ""
-                StrCpy $R4 $6
-              ${Else}
-                StrCpy $R4 "$R4;$6"
-              ${EndIf}
-            ${EndIf}
-            IntOp $2 $1 + 1
-          ${EndIf}
-          IntOp $1 $1 + 1
-        ${Loop}
-
-        ${If} $R3 = 1
-          WriteRegExpandStr HKCU "Environment" "Path" $R4
-          SendMessage ${HWND_BROADCAST} ${WM_WININICHANGE} 0 "STR:Environment" /TIMEOUT=5000
-        ${EndIf}
-      ${EndIf}
+    ${If} $R2 > 3
+      StrCpy $R0 $R0 -1
+    ${ElseIf} $R2 = 3
+      StrCpy $R0 "$R0\"
     ${EndIf}
   ${EndIf}
 
-  Pop $R4
-  Pop $R3
+  ${If} ${FileExists} "$INSTDIR\relwatch-cli.exe"
+    nsExec::ExecToLog '"$INSTDIR\relwatch-cli.exe" __user-path remove -- "$R0"'
+    Pop $0
+    ${If} $0 != "0"
+      DetailPrint "Skipping user PATH cleanup: relwatch-cli exited with $0."
+    ${EndIf}
+  ${Else}
+    DetailPrint "Skipping user PATH cleanup: relwatch-cli.exe not found in $INSTDIR."
+  ${EndIf}
+
+  Pop $R2
   Pop $R1
   Pop $R0
-  Pop $8
-  Pop $7
-  Pop $6
-  Pop $5
-  Pop $4
-  Pop $3
-  Pop $2
-  Pop $1
   Pop $0
 !macroend
 
@@ -1077,6 +931,16 @@ Section Uninstall
 
   !insertmacro CheckIfAppIsRunning "${MAINBINARYNAME}.exe" "${PRODUCTNAME}"
 
+  ; Remove optional relwatch-cli user PATH entry before deleting relwatch-cli.exe on real uninstall
+  ${If} $UpdateMode <> 1
+    ReadRegStr $1 HKCU "${MANUPRODUCTKEY}" "CliPathDir"
+    ${If} $1 != ""
+    ${AndIf} $1 != "$INSTDIR"
+      !insertmacro RemoveDirFromUserPath "$1"
+    ${EndIf}
+    !insertmacro RemoveDirFromUserPath "$INSTDIR"
+  ${EndIf}
+
   ; Delete the app directory and its content from disk
   ; Copy main executable
   Delete "$INSTDIR\${MAINBINARYNAME}.exe"
@@ -1159,13 +1023,6 @@ Section Uninstall
   ; We do this when not updating (to preserve the registry value on updates)
   ${If} $UpdateMode <> 1
     DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "${PRODUCTNAME}"
-    ; Remove optional relwatch-cli user PATH entry on real uninstall
-    ReadRegStr $1 HKCU "${MANUPRODUCTKEY}" "CliPathDir"
-    ${If} $1 != ""
-    ${AndIf} $1 != "$INSTDIR"
-      !insertmacro RemoveDirFromUserPath "$1"
-    ${EndIf}
-    !insertmacro RemoveDirFromUserPath "$INSTDIR"
     DeleteRegValue HKCU "${MANUPRODUCTKEY}" "CliInPath"
     DeleteRegValue HKCU "${MANUPRODUCTKEY}" "CliPathDir"
   ${EndIf}

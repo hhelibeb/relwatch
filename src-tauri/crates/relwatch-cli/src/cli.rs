@@ -8,6 +8,14 @@ pub enum CliAction {
     Version,
     Rpc(RpcInvocation),
     Mcp(McpOptions),
+    UserPath(UserPathAction),
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum UserPathAction {
+    Add(String),
+    Remove(String),
+    Contains(String),
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -117,6 +125,10 @@ pub fn parse_args(args: &[String]) -> Result<CliAction, String> {
             discovery,
             client_name: client_name.unwrap_or_else(|| "relwatch-mcp".to_string()),
         }));
+    }
+
+    if rest[0] == "__user-path" {
+        return Ok(CliAction::UserPath(parse_user_path(&rest[1..])?));
     }
 
     let (method, params) = match rest[0].as_str() {
@@ -976,6 +988,28 @@ fn parse_automation(args: &[String]) -> Result<(String, Value), String> {
     }
 }
 
+fn parse_user_path(args: &[String]) -> Result<UserPathAction, String> {
+    let sub = args
+        .first()
+        .map(String::as_str)
+        .ok_or_else(|| "Usage: __user-path <add|remove|contains> <dir>".to_string())?;
+    let tail = &args[1..];
+    let dir_args: &[String] = match tail.first().map(String::as_str) {
+        Some("--") => &tail[1..],
+        _ => tail,
+    };
+    if dir_args.len() != 1 {
+        return Err(format!("Usage: __user-path {sub} <dir>"));
+    }
+    let dir = dir_args[0].clone();
+    match sub {
+        "add" => Ok(UserPathAction::Add(dir)),
+        "remove" => Ok(UserPathAction::Remove(dir)),
+        "contains" => Ok(UserPathAction::Contains(dir)),
+        other => Err(format!("Unknown __user-path subcommand '{other}'")),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1160,5 +1194,23 @@ mod tests {
             "true",
         ]));
         assert!(conflict.is_err());
+
+        // 内部隐藏命令 __user-path 解析
+        assert_eq!(
+            parse_args(&s(&["__user-path", "add", r"C:\Users\Dev\RelWatch"])).unwrap(),
+            CliAction::UserPath(UserPathAction::Add(r"C:\Users\Dev\RelWatch".to_string()))
+        );
+        assert_eq!(
+            parse_args(&s(&["__user-path", "remove", r"C:\Users\Dev\RelWatch"])).unwrap(),
+            CliAction::UserPath(UserPathAction::Remove(r"C:\Users\Dev\RelWatch".to_string()))
+        );
+        assert_eq!(
+            parse_args(&s(&["__user-path", "contains", r"C:\Users\Dev\RelWatch"])).unwrap(),
+            CliAction::UserPath(UserPathAction::Contains(r"C:\Users\Dev\RelWatch".to_string()))
+        );
+        assert!(parse_args(&s(&["__user-path"])).is_err());
+        assert!(parse_args(&s(&["__user-path", "add"])).is_err());
+        assert!(parse_args(&s(&["__user-path", "add", "a", "b"])).is_err());
+        assert!(parse_args(&s(&["__user-path", "unknown", "a"])).is_err());
     }
 }
