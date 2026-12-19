@@ -111,8 +111,14 @@ notify-rust = "4"
 [profile.dev]
 debug = "line-tables-only"
 
+# 仅保留本仓代码行号表，剔除第三方依赖调试符号以缩小 PDB 并加快链接与测试构建
+[profile.dev.package."*"]
+debug = false
+
 [profile.release]
-lto = true
+# ThinLTO + 多 codegen-units 支持并行优化，较 Fat LTO + cgu=1 大幅缩短 Release 编译耗时，
+# 体积仅微增数个百分点，同时保持 opt-level = "s" 与 strip = true
+lto = "thin"
 opt-level = "s"
-codegen-units = 1
+codegen-units = 16
 strip = true

@@ -44,20 +44,36 @@ jobs:
         with:
           toolchain: stable
           cache: false
+      - name: Rust cache
+        uses: swatinem/rust-cache@v2
+        with:
+          # 同时缓存普通 target 与 cargo-llvm-cov 独立目标目录，避免覆盖率插桩构建次次全量重编
+          workspaces: |
+            ./src-tauri -> target
+            ./src-tauri -> target/llvm-cov-target
       - name: install cargo-llvm-cov
         uses: taiki-e/install-action@v2
         with:
           tool: cargo-llvm-cov
       - run: rustup component add llvm-tools-preview
-      # 覆盖率插桩运行主包测试；低于 70% 行覆盖率时非零退出
+      # 覆盖率插桩运行主包测试（同时会执行 export_typescript_bindings 更新 src/bindings.ts）；
+      # 低于 70% 行覆盖率时非零退出
       - run: cargo llvm-cov --all-features --fail-under-lines 70
         working-directory: src-tauri
+      # bindings.ts 同步校验：上一步 cargo llvm-cov 已在 debug 模式下运行过
+      # export_typescript_bindings 并覆写工作区 src/bindings.ts，直接比对 git diff
+      # 既能真正捕获「未提交最新 bindings.ts」，也避免在独立 target/debug 下二次全量编译
+      - name: check bindings.ts in sync
+        shell: bash
+        run: |
+          if ! git diff --exit-code -- src/bindings.ts; then
+            echo "✗ bindings.ts 已过期：请重新运行 (cd src-tauri && cargo test export_typescript_bindings) 并提交生成物" >&2
+            exit 1
+          fi
+          echo "✓ bindings.ts 与 Rust 代码同步"
       # workspace 默认仅含主包，显式跑通共享协议与伴生 CLI 子 crate 单测
       - run: cargo test -p relwatch-ipc -p relwatch-cli
         working-directory: src-tauri
-      # bindings.ts 同步校验：Rust 侧命令/类型/事件变更后必须重新生成并提交
-      - name: check bindings.ts in sync
-        run: bash scripts/check-bindings.sh
 
   backend-linux:
     runs-on: ubuntu-latest
@@ -71,6 +87,10 @@ jobs:
         with:
           toolchain: stable
           cache: false
+      - name: Rust cache
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: './src-tauri -> target'
       - run: cargo test --workspace
         working-directory: src-tauri
 
@@ -82,5 +102,9 @@ jobs:
         with:
           toolchain: stable
           cache: false
+      - name: Rust cache
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: './src-tauri -> target'
       - run: cargo check --workspace
         working-directory: src-tauri

@@ -13,6 +13,11 @@ jobs:
         with:
           toolchain: stable
           components: clippy
+          cache: false
+      - name: Rust cache
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: './src-tauri -> target'
       - run: cargo clippy --workspace -- -D warnings
         working-directory: src-tauri
   frontend:

@@ -76,7 +76,10 @@ fn generate_i18n() {
   out.push_str("];\n");
 
   let dest = Path::new(&out_dir).join("i18n_generated.rs");
-  fs::write(&dest, out).expect("failed to write i18n_generated.rs");
+  // 内容未变时不覆写，避免仅因 mtime 更新触发下游重编
+  if fs::read_to_string(&dest).ok().as_deref() != Some(out.as_str()) {
+    fs::write(&dest, out).expect("failed to write i18n_generated.rs");
+  }
 }
 
 /// 解析 TS 字典文件（`export default { 'key': 'value', ... }`），按 key 排序返回。
