@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "tauri": {
+      "command": "node",
+      "args": [
+        "--input-type=module",
+        "-e",
+        "import fs from 'node:fs'; import path from 'node:path'; import { pathToFileURL } from 'node:url'; let d = process.env.PLUGIN_ROOT || process.cwd(); while (true) { const p = path.join(d, 'node_modules', '@hypothesi', 'tauri-mcp-server', 'dist', 'index.js'); if (fs.existsSync(p)) { await import(pathToFileURL(p).href); break; } const parent = path.dirname(d); if (parent === d) { process.stderr.write('tauri-mcp-server not found; run pnpm install\\n'); process.exit(1); } d = parent; }"
+      ]
+    }
+  }
+}

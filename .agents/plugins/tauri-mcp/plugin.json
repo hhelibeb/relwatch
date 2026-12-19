@@ -1,0 +1,8 @@
+{
+  "$schema": "https://antigravity.google/schemas/v1/plugin.json",
+  "name": "tauri-mcp",
+  "displayName": "RelWatch Tauri MCP",
+  "version": "0.1.0",
+  "description": "Auto-mounts @hypothesi/tauri-mcp-server for debugging, screenshotting, and inspecting RelWatch's Tauri v2 dev window.",
+  "disabled": true
+}

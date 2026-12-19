@@ -294,7 +294,7 @@ pub fn run() {
     #[cfg(debug_assertions)]
     export_bindings();
 
-    tauri::Builder::default()
+    let builder = tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
             if let Some(window) = app.get_webview_window("main") {
                 focus::show_and_focus(&window);
@@ -318,7 +318,18 @@ pub fn run() {
             tauri_plugin_prevent_default::Builder::new()
                 .with_flags(Flags::all().difference(keep))
                 .build()
-        })
+        });
+
+    // 开发期 UI 调试桥（mcp-server-tauri）：仅在 debug + 显式开启 `mcp-bridge` feature 时注册，
+    // 且强制绑定 127.0.0.1（插件默认 0.0.0.0 且 WebSocket 无鉴权，绝不暴露到局域网或正式版）。
+    #[cfg(all(debug_assertions, feature = "mcp-bridge"))]
+    let builder = builder.plugin(
+        tauri_plugin_mcp_bridge::Builder::new()
+            .bind_address("127.0.0.1")
+            .build(),
+    );
+
+    builder
         .manage(AppState {
             agent_rpc: std::sync::Arc::new(crate::agent_rpc::RpcManager::new(pool.clone())),
             agent_cancelled: std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
@@ -351,6 +362,16 @@ pub fn run() {
             });
         })
         .setup(|app| {
+            // 仅在开发期启用 mcp-bridge 时动态授予主窗口 `mcp-bridge:default` 权限，
+            // 避免把调试权限写进生产 `capabilities/default.json`；需在建窗前注入，
+            // 防止首屏注入的 `bridge.js` 调用 `request_script_injection` 时被 ACL 拒绝。
+            #[cfg(all(debug_assertions, feature = "mcp-bridge"))]
+            app.add_capability(
+                tauri::ipc::CapabilityBuilder::new("mcp-bridge")
+                    .window("main")
+                    .permission("mcp-bridge:default"),
+            )?;
+
             // 主窗口在 Rust 侧建窗：on_navigation 导航守卫只能在 builder 上挂载。
             // 这是纵深防御——主 webview 的五重防线（useExternalLinkGuard / DOMPurify / CSP /
             // wry 新窗拒绝 / 禁拖放）全在前端层，这道 Rust 层守卫把「任意内容

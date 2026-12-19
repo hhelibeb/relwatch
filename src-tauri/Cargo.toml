@@ -17,6 +17,11 @@ rust-version = "1.94"
 name = "app_lib"
 crate-type = ["rlib"]
 
+[features]
+# 开发期 UI 调试桥（mcp-server-tauri）：默认不启用，正式发布构建零代码/零依赖。
+# 即使误带 `--all-features` 做 release 构建，代码侧仍有 `cfg(all(debug_assertions, feature = "mcp-bridge"))` 二次熔断。
+mcp-bridge = ["dep:tauri-plugin-mcp-bridge"]
+
 [build-dependencies]
 # 版本须与 tauri 同步：tauri 2.13 要求 tauri-build ^2.8.1，只升 tauri 会解析失败
 tauri-build = { version = "~2.8.1", features = [] }
@@ -78,6 +83,8 @@ quick-xml = "0.42"
 tauri-specta = { version = "=2.0.0-rc.25", features = ["typescript", "derive"] }
 specta = { version = "=2.0.0-rc.25", features = ["derive", "serde_json"] }
 specta-typescript = "=0.0.12"
+# 仅在 `--features mcp-bridge` + debug 构建下注册，供 mcp-server-tauri 进行开发期 UI 调试
+tauri-plugin-mcp-bridge = { version = "0.13", optional = true }
 
 [dev-dependencies]
 wiremock = "0.6"

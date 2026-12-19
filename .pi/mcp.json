@@ -1,0 +1,10 @@
+{
+  "$schema": "https://pi.dev/schemas/mcp.schema.json",
+  "mcpServers": {
+    "tauri": {
+      "command": "node",
+      "args": ["node_modules/@hypothesi/tauri-mcp-server/dist/index.js"],
+      "description": "Inspect, screenshot, monitor IPC, and automate the running RelWatch Tauri v2 dev window (start with `pnpm run tauri:dev:mcp`)"
+    }
+  }
+}
