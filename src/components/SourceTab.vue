@@ -12,14 +12,15 @@ import {
   buildYoutubeConfig,
   parseYtConfig,
   patchSourceConfig,
+  readConfigFlag,
   getSourceTypeDef,
   sourceDisplayName,
   sourceSearchQuery,
   sourceRepoKey,
 } from '../api/sources'
 import { checkSingleSource, markSourceReleasesRead } from '../api/releases'
-import { openReleaseUrl } from '../api/client'
-import { useContextMenu } from '../composables/useContextMenu'
+import { copyTextToClipboard, openReleaseUrl } from '../api/client'
+import { anchorPositionFromEvent, popupContextMenu, type AppMenuItem } from '../composables/useAppContextMenu'
 import { useDropdown } from '../composables/useDropdown'
 import { useBulkSelection } from '../composables/useBulkSelection'
 import { track } from '../composables/useUsageTracking'
@@ -27,7 +28,6 @@ import { confirmAction, extractErrorMessage } from '../services/feedback'
 import { useUiStore } from '../stores/ui'
 import { useCatalogStore } from '../stores/catalog'
 import { useAgentStore } from '../stores/agent'
-import ContextMenu, { type ContextMenuItem } from './common/ContextMenu.vue'
 import EmptyState from './common/EmptyState.vue'
 import ErrorBlock from './common/ErrorBlock.vue'
 import SkeletonList from './common/SkeletonList.vue'
@@ -70,7 +70,6 @@ const urlInput = ref('')
 const addBusy = ref(false)
 const checkingId = ref<number | null>(null)
 const highlightedId = ref<number | null>(null)
-const openMoreId = ref<number | null>(null)
 const subscribeVideos = ref(true)
 const subscribeLive = ref(true)
 const subscribePosts = ref(false)
@@ -95,12 +94,6 @@ const sortDropdown = useDropdown({
   hoverOpen: false,
 })
 
-const moreDropdown = useDropdown({
-  openState: openMoreId,
-  closedKey: null,
-  hoverOpen: false,
-})
-
 const visibleSourceIds = computed(() => sortedSources.value.map((s) => s.id))
 const bulkSelection = useBulkSelection<number>({
   visibleIds: visibleSourceIds,
@@ -110,11 +103,181 @@ const { selectionMode, selectedIds: selectedSourceIds, selectedCount } = bulkSel
 const bulkBusy = ref(false)
 let pendingShiftClick = false
 
-const { contextMenu, closeContextMenu, handleContextMenu, handleMenuAction } = useContextMenu()
-const contextMenuItems = computed<ContextMenuItem[]>(() => [
-  { id: 'open', label: t('context.open') },
-  { id: 'copy', label: t('context.copy_link') },
-])
+function sourceFlagValue(source: Source, key: 'fetch_history' | 'check_prereleases'): string {
+  const v = readConfigFlag(source.config, key)
+  return v === undefined ? 'global' : v ? 'on' : 'off'
+}
+
+async function copySourceHomeUrl(source: Source) {
+  try {
+    await copyTextToClipboard(sourceHomeUrl(source))
+  } catch (e: unknown) {
+    ui.showToast(t('release.copy_failed') + extractErrorMessage(e))
+  }
+}
+
+function buildBulkSourceMenuItems(): AppMenuItem[] {
+  const disabled = selectedCount.value === 0 || bulkBusy.value
+  return [
+    {
+      type: 'header',
+      id: 'source-bulk-title',
+      text: t('source.bulk_count', String(selectedCount.value)),
+    },
+    { type: 'separator' },
+    { id: 'source-bulk-resume', text: t('source.bulk_resume'), iconHref: '/icons.svg#play-icon', enabled: !disabled, action: () => handleBulkToggle(true) },
+    { id: 'source-bulk-pause', text: t('source.bulk_pause'), iconHref: '/icons.svg#pause-icon', enabled: !disabled, action: () => handleBulkToggle(false) },
+    { id: 'source-bulk-mute', text: t('source.bulk_mute'), iconHref: '/icons.svg#bell-off-icon', enabled: !disabled, action: () => handleBulkMuteToggle(true) },
+    { id: 'source-bulk-unmute', text: t('source.bulk_unmute'), iconHref: '/icons.svg#bell-icon', enabled: !disabled, action: () => handleBulkMuteToggle(false) },
+    { type: 'separator' },
+    { id: 'source-bulk-delete', text: t('source.bulk_delete'), iconHref: '/icons.svg#trash-icon', danger: true, enabled: !disabled, action: () => handleBulkRemove() },
+  ]
+}
+
+function buildSourceFlagSubmenu(
+  source: Source,
+  key: 'fetch_history' | 'check_prereleases',
+  label: string,
+): AppMenuItem {
+  const current = sourceFlagValue(source, key)
+  const options: { value: string; label: string }[] = [
+    { value: 'global', label: t('source.follow_global') },
+    { value: 'on', label: t('source.switch_on') },
+    { value: 'off', label: t('source.switch_off') },
+  ]
+  return {
+    type: 'submenu',
+    id: `source-flag-${key}`,
+    text: label,
+    items: options.map((opt) => ({
+      type: 'check',
+      id: `source-flag-${key}-${opt.value}`,
+      text: opt.label,
+      checked: current === opt.value,
+      action: () => handleSourceFlagChange(source, key, opt.value),
+    })),
+  }
+}
+
+function buildSourceMenuItems(source: Source): AppMenuItem[] {
+  const def = getSourceTypeDef(source.source_type)
+  const unread = unreadReleaseCount(source)
+  const items: AppMenuItem[] = [
+    { id: 'source-view-releases', text: t('source.view_releases'), iconHref: '/icons.svg#search-icon', action: () => openSourceReleases(source) },
+    { id: 'source-visit', text: t('source.visit'), iconHref: '/icons.svg#link-icon', action: () => openSourceUrl(source) },
+    { id: 'source-copy-link', text: t('context.copy_link'), iconHref: '/icons.svg#copy-icon', action: () => copySourceHomeUrl(source) },
+    { type: 'separator' },
+    {
+      id: 'source-check',
+      text: checkingId.value === source.id ? t('source.checking') : t('source.check'),
+      iconHref: '/icons.svg#refresh-icon',
+      enabled: !props.polling && checkingId.value === null,
+      action: () => handleCheckSingle(source.id),
+    },
+  ]
+  if (unread > 0) {
+    items.push({
+      id: 'source-mark-all-read',
+      text: t('source.mark_all_read', String(unread)),
+      iconHref: '/icons.svg#check-double-icon',
+      action: () => handleMarkSourceRead(source),
+    })
+  }
+  items.push(
+    { type: 'separator' },
+    {
+      id: 'source-toggle',
+      text: source.enabled ? t('source.pause') : t('source.resume'),
+      iconHref: source.enabled ? '/icons.svg#pause-icon' : '/icons.svg#play-icon',
+      action: () => handleToggle(source),
+    },
+    {
+      type: 'check',
+      id: 'source-mute',
+      text: t('source.mute'),
+      iconHref: '/icons.svg#bell-off-icon',
+      checked: source.muted,
+      enabled: source.enabled,
+      action: () => handleMuteToggle(source),
+    },
+  )
+
+  if (def?.hasConfigInput) {
+    const ytCfg = parseYtConfig(source.config)
+    items.push({
+      type: 'submenu',
+      id: 'source-yt-subscribe',
+      text: t('source.subscribe_title'),
+      iconHref: '/icons.svg#filter-icon',
+      items: [
+        {
+          type: 'check',
+          id: 'source-yt-videos',
+          text: t('source.subscribe_videos'),
+          checked: ytCfg.videos,
+          action: () => handleYtConfigToggle(source, 'videos', !ytCfg.videos),
+        },
+        {
+          type: 'check',
+          id: 'source-yt-live',
+          text: t('source.subscribe_live'),
+          checked: ytCfg.live,
+          action: () => handleYtConfigToggle(source, 'live', !ytCfg.live),
+        },
+        {
+          type: 'check',
+          id: 'source-yt-posts',
+          text: t('source.subscribe_posts'),
+          checked: false,
+          enabled: false,
+          action: () => {},
+        },
+      ],
+    })
+  }
+
+  const settingItems: AppMenuItem[] = [
+    buildSourceFlagSubmenu(source, 'fetch_history', t('source.fetch_history')),
+  ]
+  if (def?.supportsPrerelease) {
+    settingItems.push(buildSourceFlagSubmenu(source, 'check_prereleases', t('source.check_prereleases')))
+  }
+  items.push({
+    type: 'submenu',
+    id: 'source-settings',
+    text: t('source.settings_title'),
+    iconHref: '/icons.svg#settings-icon',
+    items: settingItems,
+  })
+
+  items.push({ type: 'separator' })
+  if (agentEnabled.value) {
+    items.push({ id: 'source-send-agent', text: t('agent.send_to'), iconHref: '/icons.svg#agent-icon', action: () => handleSendToAgent(source) })
+  }
+  items.push({ id: 'source-delete', text: t('source.delete'), iconHref: '/icons.svg#trash-icon', danger: true, action: () => handleRemove(source.id) })
+  return items
+}
+
+function handleSourceCardContextMenu(e: MouseEvent, source: Source) {
+  if (window.getSelection()?.toString().trim()) return
+  e.preventDefault()
+  e.stopPropagation()
+  const items = selectionMode.value && selectedSourceIds.value.has(source.id)
+    ? buildBulkSourceMenuItems()
+    : buildSourceMenuItems(source)
+  void popupContextMenu(items, { position: anchorPositionFromEvent(e) })
+}
+
+function handleSourceMoreMenu(e: MouseEvent | KeyboardEvent, source: Source) {
+  const triggerEl = e.currentTarget instanceof HTMLElement ? e.currentTarget : null
+  const isKeyboard = e instanceof KeyboardEvent || (e instanceof MouseEvent && e.detail === 0)
+  const position = anchorPositionFromEvent(e, triggerEl, { alignRight: true, preferAnchor: true })
+  void popupContextMenu(buildSourceMenuItems(source), {
+    position,
+    returnFocusEl: isKeyboard ? triggerEl : null,
+    toggleEl: triggerEl,
+  })
+}
 
 function sourceKey(source: Source): string {
   return sourceRepoKey(source.source_type, source.owner, source.repo)
@@ -183,7 +346,6 @@ function handleDragStart(e: DragEvent, source: Source) {
 }
 
 function handleSendToAgent(source: Source) {
-  moreDropdown.close()
   track('source.send_agent')
   agentStore.openWorkspace({ entities: [{ kind: 'source', id: source.id }] })
 }
@@ -281,7 +443,6 @@ async function handleToggle(source: Source) {
   } catch (e: unknown) {
     ui.showToast(t('source.operation_failed') + extractErrorMessage(e))
   }
-  moreDropdown.close()
 }
 
 async function handleMuteToggle(source: Source) {
@@ -293,7 +454,6 @@ async function handleMuteToggle(source: Source) {
   } catch (e: unknown) {
     ui.showToast(t('source.operation_failed') + extractErrorMessage(e))
   }
-  moreDropdown.close()
 }
 
 async function handleYtConfigToggle(source: Source, key: 'videos' | 'live', value: boolean) {
@@ -321,7 +481,6 @@ async function handleSourceFlagChange(source: Source, key: 'fetch_history' | 'ch
 }
 
 async function handleMarkSourceRead(source: Source) {
-  moreDropdown.close()
   const count = unreadReleaseCount(source)
   if (count <= 0) return
   const confirmed = await confirmAction(
@@ -438,7 +597,6 @@ function hideHealthTooltip() {
 }
 
 function onDocumentClick() {
-  moreDropdown.close()
   sortDropdown.close()
 }
 
@@ -544,36 +702,26 @@ onUnmounted(() => {
         :unread-count="unreadReleaseCount(source)"
         :polling="props.polling"
         :checking-id="checkingId"
-        :more-open="openMoreId === source.id"
         :agent-enabled="agentEnabled"
         :agent-panel-open="agentPanelOpen"
-        :on-more-trigger-click="(e) => moreDropdown.toggle(e, source.id)"
-        :on-more-trigger-keydown="(e) => moreDropdown.handleTriggerKeydown(e, source.id)"
-        :on-more-dropdown-keydown="moreDropdown.handleDropdownKeydown"
         @drag-start="handleDragStart($event, source)"
         @checkbox-click="onSelectionCheckboxClick"
         @toggle-select="toggleSelection(source.id)"
         @open-url="openSourceUrl(source)"
-        @context-menu-url="handleContextMenu($event, sourceHomeUrl(source))"
+        @card-context-menu="handleSourceCardContextMenu($event, source)"
+        @open-more-menu="handleSourceMoreMenu($event, source)"
         @open-releases="openSourceReleases(source)"
         @open-unread-releases="openSourceUnreadReleases(source)"
         @show-health-tooltip="showHealthTooltip($event, source)"
         @hide-health-tooltip="hideHealthTooltip"
         @check-single="handleCheckSingle(source.id)"
         @toggle="handleToggle(source)"
-        @yt-config-toggle="(k, v) => handleYtConfigToggle(source, k, v)"
-        @flag-change="(k, v) => handleSourceFlagChange(source, k, v)"
-        @mark-all-read="handleMarkSourceRead(source)"
-        @mute-toggle="handleMuteToggle(source)"
-        @send-to-agent="handleSendToAgent(source)"
-        @remove="handleRemove(source.id)"
       />
       <div v-if="hasActiveSourceSearch && sortedSources.length > 0" class="source-search-result-count">
         {{ t('source.search_result_count', String(sortedSources.length)) }}
       </div>
     </div>
 
-    <ContextMenu v-if="contextMenu" :x="contextMenu.x" :y="contextMenu.y" :items="contextMenuItems" @action="handleMenuAction" @close="closeContextMenu" />
     <BaseTooltip
       :visible="tooltip.visible"
       :x="tooltip.x"

@@ -156,6 +156,7 @@ const EVENT_LABELS: Record<KnownUsageEventKey, string> = {
   'agent.attach_file': 'Agent-添加附件',
   'agent.drop_entity': 'Agent-拖入实体',
   'agent.drop_new_session': 'Agent-拖入新建会话',
+  'agent.send_selection': 'Agent-划词发送',
   'agent.rpc_restart': 'Agent-重启进程',
   'agent.find_open': 'Agent-页内查找',
   'agent.copy_message': 'Agent-复制消息',

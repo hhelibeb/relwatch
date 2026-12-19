@@ -1,17 +1,18 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { storeToRefs } from 'pinia'
-import ContextMenu, { type ContextMenuItem } from './common/ContextMenu.vue'
 import type { ReleaseInfo } from '../api/releases'
 import type { BodyIndex } from '../utils'
 import type { RepoGroup } from './releaseTypes'
-import { useContextMenu } from '../composables/useContextMenu'
+import { anchorPositionFromEvent, popupContextMenu, type AppMenuItem } from '../composables/useAppContextMenu'
 import { track } from '../composables/useUsageTracking'
 import { t } from '../i18n'
 import { formatDate, isUnreadStatus } from '../utils'
 import { groupReleasesByRepo } from '../utils/releaseGroup'
 import { useReleaseFilterStore } from '../stores/releaseFilter'
-import { openReleaseUrl } from '../api/client'
+import { useUiStore } from '../stores/ui'
+import { copyTextToClipboard, openReleaseUrl } from '../api/client'
+import { extractErrorMessage } from '../services/feedback'
 import { getSourceTypeDef, sourceRepoKey } from '../api/source-registry'
 import EmptyState from './common/EmptyState.vue'
 import ReleaseItem from './ReleaseItem.vue'
@@ -46,7 +47,10 @@ const emit = defineEmits<{
   'clear-filters': []
   'toggle-select': [releaseId: number, shiftKey: boolean]
   'mark-group-read': [groupName: string, unreadIds: number[]]
+  'bulk-context-menu': [e: MouseEvent]
 }>()
+
+const ui = useUiStore()
 
 function groupUnreadIds(group: RepoGroup): number[] {
   return group.releases
@@ -101,18 +105,45 @@ function toggleAllRepos() {
 
 defineExpose({ expandAll })
 
-const {
-  contextMenu: repoContextMenu,
-  closeContextMenu: closeRepoContextMenu,
-  handleContextMenu: handleRepoContextMenu,
-  handleMenuAction: handleRepoMenuAction,
-} = useContextMenu()
+async function copyLink(url: string) {
+  track('release.copy_link')
+  try {
+    await copyTextToClipboard(url)
+  } catch (e: unknown) {
+    ui.showToast(t('release.copy_failed') + extractErrorMessage(e))
+  }
+}
 
-// 右键菜单项：与 useContextMenu 的 action 分发（'open'/'copy'）对应
-const repoContextMenuItems = computed<ContextMenuItem[]>(() => [
-  { id: 'open', label: t('context.open') },
-  { id: 'copy', label: t('context.copy_link') },
-])
+function handleGroupHeaderContextMenu(e: MouseEvent, group: RepoGroup) {
+  if (window.getSelection()?.toString().trim()) return
+  e.preventDefault()
+  e.stopPropagation()
+  const expanded = expandedRepos.value.has(group.key)
+  const unreadIds = groupUnreadIds(group)
+  const latestUrl = group.releases[0].html_url
+  const items: AppMenuItem[] = [
+    {
+      id: 'group-toggle',
+      text: expanded ? t('context.collapse_group') : t('context.expand_group'),
+      iconHref: '/icons.svg#chevron-down-icon',
+      action: () => toggleRepo(group.key),
+    },
+  ]
+  if (unreadIds.length > 0) {
+    items.push({
+      id: 'group-mark-read',
+      text: t('source.mark_all_read', String(unreadIds.length)),
+      iconHref: '/icons.svg#check-double-icon',
+      action: () => emit('mark-group-read', repoGroupName(group), unreadIds),
+    })
+  }
+  items.push(
+    { type: 'separator' },
+    { id: 'group-open-latest', text: t('release.open_link'), iconHref: '/icons.svg#link-icon', action: () => handleOpenUrl(latestUrl) },
+    { id: 'group-copy-latest', text: t('context.copy_link'), iconHref: '/icons.svg#copy-icon', action: () => copyLink(latestUrl) },
+  )
+  void popupContextMenu(items, { position: anchorPositionFromEvent(e) })
+}
 
 function handleOpenUrl(url: string) {
   track('release.open_link')
@@ -154,13 +185,17 @@ function handleOpenUrl(url: string) {
     </button>
   </div>
   <div v-for="group in repoGroups" :key="group.key" class="repo-group">
-    <div class="repo-group-header" @click="toggleRepo(group.key)">
+    <div
+      class="repo-group-header"
+      @click="toggleRepo(group.key)"
+      @contextmenu="handleGroupHeaderContextMenu($event, group)"
+    >
       <button class="repo-group-toggle" :class="{ expanded: expandedRepos.has(group.key) }" @click.stop="toggleRepo(group.key)">
         <svg><use href="/icons.svg#chevron-down-icon"/></svg>
       </button>
       <span class="repo-name" :title="repoGroupName(group)">{{ repoGroupName(group) }}</span>
       <span class="repo-latest-tag" :class="{ 'is-prerelease': group.releases[0].prerelease }" :title="group.releases[0].tag_name">{{ group.releases[0].tag_name }}</span>
-      <button class="btn-icon-link" @click.stop="handleOpenUrl(group.releases[0].html_url)" @contextmenu.prevent.stop="handleRepoContextMenu($event, group.releases[0].html_url)" :title="t('release.open_link')">
+      <button class="btn-icon-link" @click.stop="handleOpenUrl(group.releases[0].html_url)" :title="t('release.open_link')">
         <svg><use href="/icons.svg#link-icon"/></svg>
       </button>
       <span class="repo-latest-date">{{ formatDate(group.releases[0].published_at) }}</span>
@@ -188,11 +223,10 @@ function handleOpenUrl(url: string) {
         @update="emit('update')"
         @open-detail="forwardOpenDetail"
         @toggle-select="(id, shift) => emit('toggle-select', id, shift)"
+        @bulk-context-menu="emit('bulk-context-menu', $event)"
       />
     </div>
   </div>
-
-  <ContextMenu v-if="repoContextMenu" :x="repoContextMenu.x" :y="repoContextMenu.y" :items="repoContextMenuItems" @action="handleRepoMenuAction" @close="closeRepoContextMenu" />
 </template>
 
 <style scoped>

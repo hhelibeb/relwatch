@@ -18,9 +18,9 @@ import {
   type AgentRunSummary,
 } from '../../api/agent'
 import { t } from '../../i18n'
+import { anchorPositionFromEvent, popupContextMenu, type AppMenuItem } from '../../composables/useAppContextMenu'
 import { track } from '../../composables/useUsageTracking'
 import { errorKey as errorKeyOf } from './agentChatUtils'
-import { useAnchoredMenu } from './useAnchoredMenu'
 
 // ── 会话元信息（localStorage 持久化，窗口重开可继续对话）──────────
 export interface SessionMeta {
@@ -178,12 +178,11 @@ export function useAgentSessions(deps: {
     return sessions.value.find((s) => s.key === activeKey.value)
   }
 
-  /** 会话切换时会话域自己的清空：switch / new 收起重命名与 ⋯ 菜单；
+  /** 会话切换时会话域自己的清空：switch / new 收起重命名；
    * delete 后切换不清。 */
   function resetForSessionSwitch(mode: SessionSwitchMode) {
     if (mode === 'delete') return
     renamingKey.value = null
-    openMenuKey.value = null
   }
 
   function registerAutomationSession(params: {
@@ -236,7 +235,6 @@ export function useAgentSessions(deps: {
   function startRename(key: string) {
     renamingKey.value = key
     renameInput.value = sessions.value.find((s) => s.key === key)?.title ?? ''
-    openMenuKey.value = null
     nextTick(() => renameEl.value?.focus())
   }
 
@@ -257,9 +255,6 @@ export function useAgentSessions(deps: {
     renamingKey.value = null
   }
 
-  /** 会话项 ⋯ 菜单展开的 key（null = 全部收起）。 */
-  const openMenuKey = ref<string | null>(null)
-
   // 重命名输入框在 v-for 内部，字符串 ref 会被收集成数组；用函数 ref 精确绑定
   // 当前正在编辑的那一个（同一时刻最多一个），focus 才有确定目标。
   const renameEl = ref<HTMLInputElement | null>(null)
@@ -267,46 +262,52 @@ export function useAgentSessions(deps: {
     if (key === renamingKey.value) renameEl.value = (el as HTMLInputElement | null) ?? null
   }
 
-  /** 会话 ⋯ 菜单：Teleport 到 body 后以触发按钮为锚 fixed 定位（useAnchoredMenu）。
-   * 侧边栏宽仅 140px 且 overflow:hidden，absolute 定位的菜单超宽部分会被裁剪显示不全；
-   * 脱离文档流盖在最上层（与 RPC 状态菜单同一档：--z-menu）。 */
-  const sessionMoreEls = new Map<string, HTMLElement>()
-  function setSessionMoreEl(el: Element | ComponentPublicInstance | null, key: string) {
-    if (el) sessionMoreEls.set(key, el as HTMLElement)
-    else sessionMoreEls.delete(key)
-  }
-  const sessionMenu = useAnchoredMenu({
-    width: 148, // 与 .agent-ws-session-menu 的 min-width 保持一致
-    align: 'right', // 右对齐按钮右缘防视口溢出
-    isOpen: computed(() => openMenuKey.value !== null),
-    onClose: () => (openMenuKey.value = null),
-  })
-  const sessionMenuStyle = sessionMenu.style
-
-  function toggleSessionMenu(key: string) {
-    openMenuKey.value = openMenuKey.value === key ? null : key
-    // 重命名与菜单互斥：同时开着会互相遮挡（菜单浮层盖住输入框）
-    if (openMenuKey.value) {
-      renamingKey.value = null
-      sessionMenu.place(sessionMoreEls.get(key) ?? null)
-    }
-  }
-
-  /** 会话列表滚动时收起 ⋯ 菜单：菜单 fixed 定位不随列表滚动，继续悬浮会与锚点按钮错位。 */
-  function onSessionListScroll() {
-    if (openMenuKey.value) openMenuKey.value = null
-  }
-
-  /** 删除入口：先取 key 再关菜单（关菜单即清空 openMenuKey）。 */
-  function handleDeleteFromMenu() {
-    const key = openMenuKey.value
-    openMenuKey.value = null
-    if (key) void deleteSession(key, deps.onActiveDeleted)
+  /** 侧栏会话右键与 ⋯ 按钮共用同一份统一上下文菜单。 */
+  function openSessionMenu(key: string, e?: Event, alignRight = false) {
+    renamingKey.value = null
+    const items: AppMenuItem[] = [
+      { id: 'session-rename', text: t('agent.session_rename'), action: () => startRename(key) },
+      {
+        type: 'submenu',
+        id: 'session-export',
+        text: t('context.export_session'),
+        iconHref: '/icons.svg#export-icon',
+        items: [
+          {
+            id: 'session-export-md',
+            text: t('agent.session_export_md'),
+            action: () => handleExportSession(key, 'md'),
+          },
+          {
+            id: 'session-export-json',
+            text: t('agent.session_export_json'),
+            action: () => handleExportSession(key, 'json'),
+          },
+        ],
+      },
+      { type: 'separator' },
+      {
+        id: 'session-delete',
+        text: t('agent.delete_session'),
+        iconHref: '/icons.svg#trash-icon',
+        danger: true,
+        action: () => deleteSession(key, deps.onActiveDeleted),
+      },
+    ]
+    const triggerEl = e?.currentTarget instanceof HTMLElement ? e.currentTarget : null
+    const isKeyboard = e instanceof KeyboardEvent || (e instanceof MouseEvent && e.detail === 0 && e.type !== 'contextmenu')
+    const position = e
+      ? anchorPositionFromEvent(e, triggerEl, { alignRight, preferAnchor: alignRight })
+      : undefined
+    void popupContextMenu(items, {
+      position,
+      returnFocusEl: isKeyboard ? triggerEl : null,
+      toggleEl: alignRight ? triggerEl : null,
+    })
   }
 
   /** 导出会话：后端弹保存对话框并写成 md / json，返回实际路径。 */
   async function handleExportSession(key: string, format: 'md' | 'json') {
-    openMenuKey.value = null
     const title = sessions.value.find((s) => s.key === key)?.title ?? t('agent.session_untitled')
     try {
       const path = await exportAgentSession(key, title, format)
@@ -482,12 +483,7 @@ export function useAgentSessions(deps: {
     commitRename,
     cancelRename,
     setRenameEl,
-    openMenuKey,
-    setSessionMoreEl,
-    sessionMenuStyle,
-    toggleSessionMenu,
-    onSessionListScroll,
-    handleDeleteFromMenu,
+    openSessionMenu,
     handleExportSession,
     updateModel,
     persistSessionMeta,

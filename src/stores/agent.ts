@@ -570,11 +570,31 @@ export const useAgentStore = defineStore('agent', () => {
     if (!known) catalog.scheduleRefreshCatalog()
   }
 
+  function formatQuotedSeedText(text: string): string {
+    const quoted = text
+      .trim()
+      .split(/\r?\n/)
+      .map((line) => `> ${line}`)
+      .join('\n')
+    return `${quoted}\n\n`
+  }
+
   function applySeed(seed: AgentWorkspaceSeed | null | undefined): void {
-    if (!seed?.entities?.length) return
-    for (const e of seed.entities) {
-      ensureEntityKnown(e)
-      composer.addEntity(e)
+    if (!seed) return
+    if (seed.entities?.length) {
+      for (const e of seed.entities) {
+        ensureEntityKnown(e)
+        composer.addEntity(e)
+      }
+    }
+    const trimmedText = seed.text?.trim()
+    if (trimmedText) {
+      const block = formatQuotedSeedText(trimmedText)
+      const existing = composer.instruction.value
+      composer.instruction.value = existing.trim()
+        ? `${existing.replace(/\s+$/, '')}\n\n${block}`
+        : block
+      void nextTick(() => composer.focusAtEnd())
     }
   }
 
@@ -754,16 +774,11 @@ export const useAgentStore = defineStore('agent', () => {
     if (!(target instanceof Element)) return
     if (target.closest('.agent-ws-menu')) return
     if (target.closest('.agent-ws-model-btn')) return
-    if (target.closest('.agent-ws-session-menu')) return
-    if (target.closest('.agent-ws-session-more')) return
     if (target.closest('.agent-ws-rpc-wrap')) return
     const inTextarea = target.closest('.agent-ws-textarea') !== null
     if (modelsApi.showModelMenu.value) modelsApi.showModelMenu.value = false
     composer.closeMenus(inTextarea)
     if (rpcApi.rpcMenuOpen.value) rpcApi.rpcMenuOpen.value = false
-    if (sessionsApi.openMenuKey.value && !target.closest('.agent-ws-rename-input')) {
-      sessionsApi.openMenuKey.value = null
-    }
   }
 
   // DOM 句柄注册（子组件内部挂 ref 时直接写回 store，无需经父组件透传函数 ref）
@@ -786,7 +801,6 @@ export const useAgentStore = defineStore('agent', () => {
     stopPolling()
     rpcBatcher.flush()
     rpcApi.rpcMenuOpen.value = false
-    sessionsApi.openMenuKey.value = null
     sessionsApi.renamingKey.value = null
     modelsApi.showModelMenu.value = false
     composer.showSkillMenu.value = false
@@ -894,12 +908,7 @@ export const useAgentStore = defineStore('agent', () => {
     commitRename: sessionsApi.commitRename,
     cancelRename: sessionsApi.cancelRename,
     setRenameEl: sessionsApi.setRenameEl,
-    openMenuKey: sessionsApi.openMenuKey,
-    setSessionMoreEl: sessionsApi.setSessionMoreEl,
-    sessionMenuStyle: sessionsApi.sessionMenuStyle,
-    toggleSessionMenu: sessionsApi.toggleSessionMenu,
-    onSessionListScroll: sessionsApi.onSessionListScroll,
-    handleDeleteFromMenu: sessionsApi.handleDeleteFromMenu,
+    openSessionMenu: sessionsApi.openSessionMenu,
     handleExportSession: sessionsApi.handleExportSession,
     handleClearSessions: sessionsApi.handleClearSessions,
     visibleSessions: sessionsApi.visibleSessions,

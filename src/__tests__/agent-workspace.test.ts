@@ -69,6 +69,13 @@ vi.mock('../api/releases', async (importOriginal) => {
   return { ...actual, getReleaseCatalog: vi.fn().mockResolvedValue([]) }
 })
 vi.mock('../composables/useUsageTracking', () => ({ track: vi.fn() }))
+const { mockPopupContextMenu } = vi.hoisted(() => ({
+  mockPopupContextMenu: vi.fn().mockResolvedValue(true),
+}))
+vi.mock('../composables/useAppContextMenu', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../composables/useAppContextMenu')>()
+  return { ...actual, popupContextMenu: mockPopupContextMenu }
+})
 // jsdom 无本地化渲染，固定时间格式
 vi.mock('../utils', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../utils')>()
@@ -97,6 +104,13 @@ import type { AgentEntityRefSeed } from '../types/agent'
 import { useUiStore } from '../stores/ui'
 import { InvokeI18nError, copyTextToClipboard } from '../api/client'
 import { dispatchFind, registerFindHandler, hasActiveOverlay } from '../composables/contextMenuBus'
+import { findMenuItem, triggerMenuItem } from './helpers/contextMenuMock'
+import type { AppMenuItem } from '../composables/useAppContextMenu'
+
+function lastContextMenuItems(): AppMenuItem[] {
+  const call = mockPopupContextMenu.mock.calls.at(-1)
+  return (call?.[0] ?? []) as AppMenuItem[]
+}
 
 /** 等待流式合帧窗口（组件内 50ms）刷完：RPC 事件入队后须等真实 timer
  *  触发 flush，flushPromises 只清微任务等不到 50ms 定时器。 */
@@ -1414,15 +1428,16 @@ describe('AgentWorkspace P2 打磨', () => {
     wrapper.unmount()
   })
 
-  it('会话重命名：改标题并写入 localStorage 索引', async () => {
+  it('会话重命名：点击 ⋯ 或右键会话弹出上下文菜单并改标题写入索引', async () => {
     seedSessions()
     const wrapper = mount(AgentWorkspace, { global: { provide: {} } })
     await flushPromises()
 
     const items = wrapper.findAll('.agent-ws-session-item')
     await items[1].find('.agent-ws-session-more').trigger('click')
-    const menuItems = findTeleportedAll('.agent-ws-session-menu .agent-ws-menu-item')
-    await menuItems[0].trigger('click') // 重命名
+    expect(mockPopupContextMenu).toHaveBeenCalled()
+    await triggerMenuItem(lastContextMenuItems(), 'session-rename')
+    await nextTick()
     const editor = wrapper.find('.agent-ws-rename-input')
     expect(editor.exists()).toBe(true)
     expect((editor.element as HTMLInputElement).value).toBe('总结 vue 3.5 的破坏性变更')
@@ -1434,6 +1449,12 @@ describe('AgentWorkspace P2 打磨', () => {
     const stored = JSON.parse(localStorage.getItem('relwatch.agent.sessions.v1') ?? '[]') as Array<{ key: string; title: string }>
     expect(stored.find((s) => s.key === 's2')?.title).toBe('vue 3.5 迁移清单')
     expect(wrapper.text()).toContain('vue 3.5 迁移清单')
+
+    // 整行右键同样弹出统一会话菜单
+    mockPopupContextMenu.mockClear()
+    await wrapper.findAll('.agent-ws-session-item')[0].trigger('contextmenu')
+    expect(mockPopupContextMenu).toHaveBeenCalledTimes(1)
+    expect(findMenuItem(lastContextMenuItems(), 'session-rename')).toBeTruthy()
     wrapper.unmount()
   })
 
@@ -1442,7 +1463,8 @@ describe('AgentWorkspace P2 打磨', () => {
     const wrapper = mount(AgentWorkspace, { global: { provide: {} } })
     await flushPromises()
     await wrapper.findAll('.agent-ws-session-item')[1].find('.agent-ws-session-more').trigger('click')
-    await findTeleportedAll('.agent-ws-session-menu .agent-ws-menu-item')[0].trigger('click')
+    await triggerMenuItem(lastContextMenuItems(), 'session-rename')
+    await nextTick()
     const editor = wrapper.find('.agent-ws-rename-input')
     await editor.setValue('vue 3.5 迁移清单')
 
@@ -1463,7 +1485,8 @@ describe('AgentWorkspace P2 打磨', () => {
     const wrapper = mount(AgentWorkspace, { global: { provide: {} } })
     await flushPromises()
     await wrapper.findAll('.agent-ws-session-item')[1].find('.agent-ws-session-more').trigger('click')
-    await findTeleportedAll('.agent-ws-session-menu .agent-ws-menu-item')[0].trigger('click')
+    await triggerMenuItem(lastContextMenuItems(), 'session-rename')
+    await nextTick()
     const editor = wrapper.find('.agent-ws-rename-input')
     expect(editor.exists()).toBe(true)
 
@@ -1485,7 +1508,8 @@ describe('AgentWorkspace P2 打磨', () => {
     const wrapper = mount(AgentWorkspace, { global: { provide: {} } })
     await flushPromises()
     await wrapper.findAll('.agent-ws-session-item')[0].find('.agent-ws-session-more').trigger('click')
-    await findTeleportedAll('.agent-ws-session-menu .agent-ws-menu-item')[0].trigger('click')
+    await triggerMenuItem(lastContextMenuItems(), 'session-rename')
+    await nextTick()
     const editor = wrapper.find('.agent-ws-rename-input')
     await editor.setValue('改坏了')
     await editor.trigger('keydown.esc')
@@ -1497,36 +1521,35 @@ describe('AgentWorkspace P2 打磨', () => {
     wrapper.unmount()
   })
 
-  it('会话导出：md / json 两个入口各调一次后端导出', async () => {
+  it('会话导出：子菜单 md / json 两个入口各调一次后端导出', async () => {
     seedSessions()
     const wrapper = mount(AgentWorkspace, { global: { provide: {} } })
     await flushPromises()
 
     await wrapper.findAll('.agent-ws-session-item')[2].find('.agent-ws-session-more').trigger('click')
-    const items = findTeleportedAll('.agent-ws-session-menu .agent-ws-menu-item')
-    expect(items[1].text()).toBe(t('agent.session_export_md'))
-    expect(items[2].text()).toBe(t('agent.session_export_json'))
-    await items[1].trigger('click')
+    const menuItems = lastContextMenuItems()
+    expect(findMenuItem(menuItems, 'session-export-md')?.text).toBe(t('agent.session_export_md'))
+    expect(findMenuItem(menuItems, 'session-export-json')?.text).toBe(t('agent.session_export_json'))
+    await triggerMenuItem(menuItems, 'session-export-md')
     await flushPromises()
     expect(vi.mocked(exportAgentSession)).toHaveBeenCalledWith('s3', '排查构建日志里的报错', 'md')
 
     await wrapper.findAll('.agent-ws-session-item')[2].find('.agent-ws-session-more').trigger('click')
-    await findTeleportedAll('.agent-ws-session-menu .agent-ws-menu-item')[2].trigger('click')
+    await triggerMenuItem(lastContextMenuItems(), 'session-export-json')
     await flushPromises()
     expect(vi.mocked(exportAgentSession)).toHaveBeenLastCalledWith('s3', '排查构建日志里的报错', 'json')
     wrapper.unmount()
   })
 
-  it('会话 ⋯ 菜单的删除项：确认后调后端删除并移出侧栏', async () => {
+  it('会话菜单的删除项：确认后调后端删除并移出侧栏', async () => {
     seedSessions()
     const wrapper = mount(AgentWorkspace, { global: { provide: {} } })
     await flushPromises()
-    // 删除入口由侧栏常驻的 X 按钮移入 ⋯ 菜单：少一次误触，同时腾出位置放重命名/导出
     await wrapper.findAll('.agent-ws-session-item')[1].find('.agent-ws-session-more').trigger('click')
-    const items = findTeleportedAll('.agent-ws-session-menu .agent-ws-menu-item')
-    expect(items[3].text()).toBe(t('agent.delete_session'))
+    const menuItems = lastContextMenuItems()
+    expect(findMenuItem(menuItems, 'session-delete')?.text).toBe(t('agent.delete_session'))
     expect(vi.mocked(confirmDialog)).not.toHaveBeenCalled()
-    await items[3].trigger('click')
+    await triggerMenuItem(menuItems, 'session-delete')
     await flushPromises()
     expect(vi.mocked(confirmDialog)).toHaveBeenCalled()
     expect(vi.mocked(deleteAgentSession)).toHaveBeenCalledWith('s2')
@@ -1536,17 +1559,32 @@ describe('AgentWorkspace P2 打磨', () => {
 
   it('导出取消（err.agent.export_cancelled）不弹报错 toast', async () => {
     seedSessions()
-    // 真实链路：invokeI18nFn 抛 InvokeI18nError（message 已翻译，key 保留）
     vi.mocked(exportAgentSession).mockRejectedValueOnce(
       new InvokeI18nError('err.agent.export_cancelled', [], t('err.agent.export_cancelled')),
     )
     const showToast = vi.spyOn(useUiStore(), 'showToast')
-    const wrapper = mount(AgentWorkspace, {  })
+    const wrapper = mount(AgentWorkspace, {})
     await flushPromises()
     await wrapper.findAll('.agent-ws-session-item')[0].find('.agent-ws-session-more').trigger('click')
-    await findTeleportedAll('.agent-ws-session-menu .agent-ws-menu-item')[1].trigger('click')
+    await triggerMenuItem(lastContextMenuItems(), 'session-export-md')
     await flushPromises()
     expect(showToast).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('seed.text：划词发送到 Agent 时以 Markdown 引用块预填并追加不覆盖现有草稿', async () => {
+    const wrapper = mount(AgentWorkspace, {
+      props: { seed: { text: 'Breaking Change\nRemoved old API' } },
+    })
+    await flushPromises()
+    const textarea = wrapper.get('textarea')
+    expect((textarea.element as HTMLTextAreaElement).value).toBe('> Breaking Change\n> Removed old API\n\n')
+
+    await wrapper.setProps({ seed: { text: 'Second snippet' } })
+    await flushPromises()
+    expect((textarea.element as HTMLTextAreaElement).value).toBe(
+      '> Breaking Change\n> Removed old API\n\n> Second snippet\n\n',
+    )
     wrapper.unmount()
   })
 

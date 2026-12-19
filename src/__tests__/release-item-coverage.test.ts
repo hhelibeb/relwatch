@@ -37,10 +37,24 @@ vi.mock('../composables/contextMenuBus', async (importOriginal) => {
     isTransientUiInvalidated: vi.fn(() => false),
   }
 })
+const { mockPopupContextMenu } = vi.hoisted(() => ({
+  mockPopupContextMenu: vi.fn().mockResolvedValue(true),
+}))
+vi.mock('../composables/useAppContextMenu', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../composables/useAppContextMenu')>()
+  return { ...actual, popupContextMenu: mockPopupContextMenu }
+})
 
 import { setNotificationState, deleteRelease } from '../api/releases'
 import { openReleaseUrl, copyTextToClipboard } from '../api/client'
-import { closeAllContextMenus, isTransientUiInvalidated } from '../composables/contextMenuBus'
+import { isTransientUiInvalidated } from '../composables/contextMenuBus'
+import type { AppMenuItem } from '../composables/useAppContextMenu'
+import { findMenuItem, triggerMenuItem } from './helpers/contextMenuMock'
+
+function lastContextMenuItems(): AppMenuItem[] {
+  const call = mockPopupContextMenu.mock.calls.at(-1)
+  return (call?.[0] ?? []) as AppMenuItem[]
+}
 
 const isTransientUiInvalidatedMock = vi.mocked(isTransientUiInvalidated)
 
@@ -107,26 +121,22 @@ beforeEach(() => {
  * ReleaseItem.vue 补充测试：右键菜单、摘要悬浮提示、状态操作 Toast、卸载清理等真实使用场景。
  */
 
-describe('ReleaseItem.vue — 右键菜单: 版本链接', () => {
-  it('右键点击版本链接打开上下文菜单', async () => {
+describe('ReleaseItem.vue — 右键菜单: 版本卡片', () => {
+  it('右键点击卡片打开原生上下文菜单', async () => {
     const wrapper = mountRelease(createRelease({ id: 42, html_url: 'https://example.com/release' }))
 
     const linkBtn = wrapper.find('.release-link-action')
     await linkBtn.trigger('contextmenu', { clientX: 100, clientY: 200 })
 
-    expect(closeAllContextMenus).toHaveBeenCalled()
-    expect(wrapper.findComponent({ name: 'ContextMenu' }).exists()).toBe(true)
+    expect(mockPopupContextMenu).toHaveBeenCalledTimes(1)
+    expect(findMenuItem(lastContextMenuItems(), 'openLink')).toBeTruthy()
   })
 
   it('右键菜单选择"打开链接" → 调用 openReleaseUrl', async () => {
     const wrapper = mountRelease(createRelease({ html_url: 'https://example.com/release' }))
 
-    // 打开右键菜单
     await wrapper.find('.release-link-action').trigger('contextmenu', { clientX: 100, clientY: 200 })
-
-    // 找到 ContextMenu 并触发 action
-    const ctxMenu = wrapper.findComponent({ name: 'ContextMenu' })
-    await ctxMenu.vm.$emit('action', 'openLink')
+    await triggerMenuItem(lastContextMenuItems(), 'openLink')
 
     expect(openReleaseUrl).toHaveBeenCalledWith('https://example.com/release')
   })
@@ -135,9 +145,7 @@ describe('ReleaseItem.vue — 右键菜单: 版本链接', () => {
     const wrapper = mountRelease(createRelease({ html_url: 'https://example.com/release' }))
 
     await wrapper.find('.release-link-action').trigger('contextmenu', { clientX: 100, clientY: 200 })
-
-    const ctxMenu = wrapper.findComponent({ name: 'ContextMenu' })
-    await ctxMenu.vm.$emit('action', 'copyLink')
+    await triggerMenuItem(lastContextMenuItems(), 'copyLink')
 
     expect(copyTextToClipboardMock).toHaveBeenCalledWith('https://example.com/release')
   })
@@ -148,9 +156,7 @@ describe('ReleaseItem.vue — 右键菜单: 版本链接', () => {
     const wrapper = mountRelease(createRelease({ html_url: 'https://example.com/release' }), { toast })
 
     await wrapper.find('.release-link-action').trigger('contextmenu', { clientX: 100, clientY: 200 })
-
-    const ctxMenu = wrapper.findComponent({ name: 'ContextMenu' })
-    await ctxMenu.vm.$emit('action', 'copyLink')
+    await triggerMenuItem(lastContextMenuItems(), 'copyLink')
     await new Promise(resolve => setTimeout(resolve, 0))
 
     expect(toast).toHaveBeenCalledWith(expect.stringContaining(t('release.copy_failed')))
@@ -162,9 +168,7 @@ describe('ReleaseItem.vue — 右键菜单: 版本链接', () => {
     const wrapper = mountRelease(createRelease({ id: 99 }))
 
     await wrapper.find('.release-link-action').trigger('contextmenu', { clientX: 100, clientY: 200 })
-
-    const ctxMenu = wrapper.findComponent({ name: 'ContextMenu' })
-    await ctxMenu.vm.$emit('action', 'deleteRelease')
+    await triggerMenuItem(lastContextMenuItems(), 'deleteRelease')
     await new Promise(resolve => setTimeout(resolve, 0))
 
     expect(deleteRelease).toHaveBeenCalledWith(99)
@@ -178,45 +182,30 @@ describe('ReleaseItem.vue — 右键菜单: 版本链接', () => {
     const wrapper = mountRelease(createRelease({ id: 99 }), { toast })
 
     await wrapper.find('.release-link-action').trigger('contextmenu', { clientX: 100, clientY: 200 })
-
-    const ctxMenu = wrapper.findComponent({ name: 'ContextMenu' })
-    await ctxMenu.vm.$emit('action', 'deleteRelease')
+    await triggerMenuItem(lastContextMenuItems(), 'deleteRelease')
     await new Promise(resolve => setTimeout(resolve, 0))
 
     expect(toast).toHaveBeenCalledWith(expect.stringContaining(t('release.delete_failed')))
     expect(toast).toHaveBeenCalledWith(expect.stringContaining('permission denied'))
   })
-
-  it('右键菜单关闭时调用 closeMenus', async () => {
-    const wrapper = mountRelease(createRelease())
-
-    await wrapper.find('.release-link-action').trigger('contextmenu', { clientX: 100, clientY: 200 })
-
-    const ctxMenu = wrapper.findComponent({ name: 'ContextMenu' })
-    await ctxMenu.vm.$emit('close')
-
-    expect(wrapper.findComponent({ name: 'ContextMenu' }).exists()).toBe(false)
-  })
 })
 
 describe('ReleaseItem.vue — 右键菜单: 摘要复制', () => {
-  it('右键点击摘要打开摘要上下文菜单', async () => {
+  it('右键点击摘要打开原生上下文菜单（含复制内容）', async () => {
     const wrapper = mountRelease(createRelease({ ai_summary: '这是一个修复摘要' }))
 
     const summaryEl = wrapper.find('.release-summary-text')
     await summaryEl.trigger('contextmenu', { clientX: 150, clientY: 250 })
 
-    expect(closeAllContextMenus).toHaveBeenCalled()
-    expect(wrapper.findComponent({ name: 'ContextMenu' }).exists()).toBe(true)
+    expect(mockPopupContextMenu).toHaveBeenCalledTimes(1)
+    expect(findMenuItem(lastContextMenuItems(), 'copyContent')).toBeTruthy()
   })
 
   it('摘要右键菜单选择"复制内容" → 写入剪贴板', async () => {
     const wrapper = mountRelease(createRelease({ ai_summary: '这是一个修复摘要' }))
 
     await wrapper.find('.release-summary-text').trigger('contextmenu', { clientX: 150, clientY: 250 })
-
-    const ctxMenu = wrapper.findComponent({ name: 'ContextMenu' })
-    await ctxMenu.vm.$emit('action', 'copyContent')
+    await triggerMenuItem(lastContextMenuItems(), 'copyContent')
 
     expect(copyTextToClipboardMock).toHaveBeenCalledWith('这是一个修复摘要')
   })
@@ -227,19 +216,19 @@ describe('ReleaseItem.vue — 右键菜单: 摘要复制', () => {
     const wrapper = mountRelease(createRelease({ ai_summary: '这是一个修复摘要' }), { toast })
 
     await wrapper.find('.release-summary-text').trigger('contextmenu', { clientX: 150, clientY: 250 })
-
-    const ctxMenu = wrapper.findComponent({ name: 'ContextMenu' })
-    await ctxMenu.vm.$emit('action', 'copyContent')
+    await triggerMenuItem(lastContextMenuItems(), 'copyContent')
     await new Promise(resolve => setTimeout(resolve, 0))
 
     expect(toast).toHaveBeenCalledWith(expect.stringContaining(t('release.copy_failed')))
     expect(toast).toHaveBeenCalledWith(expect.stringContaining('clipboard busy'))
   })
 
-  it('无摘要时右键不触发菜单', async () => {
+  it('无摘要时右键菜单不含复制内容', async () => {
     const wrapper = mountRelease(createRelease({ ai_summary: null }))
 
     expect(wrapper.find('.release-summary-text').exists()).toBe(false)
+    await wrapper.find('.release-item').trigger('contextmenu')
+    expect(findMenuItem(lastContextMenuItems(), 'copyContent')).toBeUndefined()
   })
 })
 

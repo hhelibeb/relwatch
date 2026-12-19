@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { enableAutoUnmount, shallowMount, mount } from '@vue/test-utils'
-import { defineComponent, nextTick } from 'vue'
+import { nextTick } from 'vue'
 import ReleaseItem from '../components/ReleaseItem.vue'
 import ImageLightbox from '../components/common/ImageLightbox.vue'
 import MarkdownContent from '../components/common/MarkdownContent.vue'
@@ -38,6 +38,14 @@ vi.mock('../utils', async importOriginal => {
 })
 
 // contextMenuBus 为纯内存模块，用真实实现（互斥关闭是菜单行为的一部分）
+const { mockPopupContextMenu } = vi.hoisted(() => ({
+  mockPopupContextMenu: vi.fn().mockResolvedValue(true),
+}))
+vi.mock('../composables/useAppContextMenu', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../composables/useAppContextMenu')>()
+  return { ...actual, popupContextMenu: mockPopupContextMenu }
+})
+
 import { setNotificationState, deleteRelease, setReleaseFlag } from '../api/releases'
 import { openReleaseUrl, copyTextToClipboard, copyImageToClipboard } from '../api/client'
 import {
@@ -46,17 +54,13 @@ import {
   isTransientUiInvalidated,
   endTransientUiInvalidation,
 } from '../composables/contextMenuBus'
+import type { AppMenuItem } from '../composables/useAppContextMenu'
+import { findMenuItem, menuLabels, triggerMenuItem } from './helpers/contextMenuMock'
 
-// ContextMenu 自定义 stub：渲染菜单项文本，点击触发 action 事件
-const ContextMenuStub = defineComponent({
-  name: 'ContextMenu',
-  props: { x: Number, y: Number, items: Array },
-  emits: ['action', 'close'],
-  template: `
-    <div class="stub-menu">
-      <span v-for="item in items" :key="item.id" class="stub-menu-item" @click="$emit('action', item.id)">{{ item.label }}</span>
-    </div>`,
-})
+function lastContextMenuItems(): AppMenuItem[] {
+  const call = mockPopupContextMenu.mock.calls.at(-1)
+  return (call?.[0] ?? []) as AppMenuItem[]
+}
 
 interface ReleaseItemStoreOverrides {
   toast?: ReturnType<typeof vi.fn>
@@ -115,7 +119,7 @@ function mountWithMenus(release: ReleaseInfo, aiEnabled = true, agentEnabled = f
   return mount(ReleaseItem, {
     props: { release },
     global: {
-      stubs: { MarkdownContent: true, ContextMenu: ContextMenuStub },
+      stubs: { MarkdownContent: true },
     },
   })
 }
@@ -370,16 +374,19 @@ describe('ReleaseItem.vue — 通知状态操作', () => {
 })
 
 describe('ReleaseItem.vue — contextMenuBus 集成', () => {
-  it('挂载后菜单可被总线统一关闭（真实 registerCloser 链路）', async () => {
-    const wrapper = mountWithMenus(createRelease({ ai_summary: '摘要', body: '## Body' }))
+  it('挂载后瞬态提示可被总线统一关闭（真实 registerCloser 链路）', async () => {
+    const wrapper = mountWithMenus(createRelease({ ai_summary: '很长的摘要内容'.repeat(50), body: '## Body' }))
+    const el = wrapper.find('.release-summary-text')
+    Object.defineProperty(el.element, 'scrollHeight', { value: 100, configurable: true })
+    Object.defineProperty(el.element, 'clientHeight', { value: 40, configurable: true })
 
-    await wrapper.find('.release-link-action').trigger('contextmenu')
-    expect(wrapper.find('.stub-menu').exists()).toBe(true)
+    await el.trigger('mouseenter', { clientX: 20, clientY: 30 })
+    expect(document.body.querySelector('.release-summary-tooltip')).not.toBeNull()
 
     closeAllContextMenus()
     await nextTick()
 
-    expect(wrapper.find('.stub-menu').exists()).toBe(false)
+    expect(document.body.querySelector('.release-summary-tooltip')).toBeNull()
   })
 })
 
@@ -404,15 +411,15 @@ describe('ReleaseItem.vue — 窗口隐藏/失焦后的瞬态层失效（真实�
     return { wrapper, el }
   }
 
-  it('invalidateTransientUi 关闭已打开菜单并进入失效期', async () => {
-    const wrapper = mountWithMenus(createRelease({ ai_summary: '摘要', body: '## Body' }))
-    await wrapper.find('.release-link-action').trigger('contextmenu')
-    expect(wrapper.find('.stub-menu').exists()).toBe(true)
+  it('invalidateTransientUi 关闭已打开提示并进入失效期', async () => {
+    const { el } = mountTruncatedSummary()
+    await el.trigger('mouseenter', { clientX: 20, clientY: 30 })
+    expect(document.body.querySelector('.release-summary-tooltip')).not.toBeNull()
 
     invalidateTransientUi()
     await nextTick()
 
-    expect(wrapper.find('.stub-menu').exists()).toBe(false)
+    expect(document.body.querySelector('.release-summary-tooltip')).toBeNull()
     expect(isTransientUiInvalidated()).toBe(true)
   })
 
@@ -602,12 +609,12 @@ describe('ReleaseItem.vue — 打开详情弹窗', () => {
   })
 })
 
-describe('ReleaseItem.vue — 翻译入口（右键菜单事件入口）', () => {
-  it('有原文无译文且 AI 启用时，摘要右键菜单含「翻译」', async () => {
+describe('ReleaseItem.vue — 翻译入口（右键菜单）', () => {
+  it('有原文无译文且 AI 启用时，右键菜单含「翻译」与「复制内容」', async () => {
     const wrapper = mountWithMenus(createRelease({ ai_summary: '摘要', body: '## Body' }))
 
     await wrapper.find('.release-summary-text').trigger('contextmenu')
-    const labels = wrapper.findAll('.stub-menu-item').map(i => i.text())
+    const labels = menuLabels(lastContextMenuItems())
 
     expect(labels).toContain(t('context.translate'))
     expect(labels).toContain(t('context.copy_content'))
@@ -617,7 +624,7 @@ describe('ReleaseItem.vue — 翻译入口（右键菜单事件入口）', () =>
     const wrapper = mountWithMenus(createRelease({ ai_summary: '摘要', body: '## Body', body_translated: '译文' }))
 
     await wrapper.find('.release-summary-text').trigger('contextmenu')
-    const labels = wrapper.findAll('.stub-menu-item').map(i => i.text())
+    const labels = menuLabels(lastContextMenuItems())
 
     expect(labels).not.toContain(t('context.translate'))
   })
@@ -626,7 +633,7 @@ describe('ReleaseItem.vue — 翻译入口（右键菜单事件入口）', () =>
     const wrapper = mountWithMenus(createRelease({ ai_summary: '仅摘要' }))
 
     await wrapper.find('.release-summary-text').trigger('contextmenu')
-    const labels = wrapper.findAll('.stub-menu-item').map(i => i.text())
+    const labels = menuLabels(lastContextMenuItems())
 
     expect(labels).not.toContain(t('context.translate'))
   })
@@ -636,18 +643,21 @@ describe('ReleaseItem.vue — 右键菜单 i18n 响应式（P1 #6）', () => {
   it('语言切换后右键菜单 label 实时更新（真实 setLocale）', async () => {
     const wrapper = mountWithMenus(createRelease({ ai_summary: '摘要', body: '## Body' }))
 
-    // Agent 未启用 → 菜单保持分支前形态（无 Agent 项）
     await wrapper.find('.release-link-action').trigger('contextmenu')
-    expect(wrapper.findAll('.stub-menu-item').map(i => i.text())).toEqual([
-      t('context.open'),
+    expect(menuLabels(lastContextMenuItems())).toEqual([
+      t('release.read_full'),
+      t('release.open_link'),
       t('context.copy_link'),
-      '',
+      t('release.mark_read'),
+      t('release.ignore'),
+      t('release.flag'),
+      t('context.copy_content'),
+      t('context.translate'),
       t('context.delete_release'),
     ])
 
-    // 旗标按钮右键专属菜单（zh-CN）：六色（未标记无「取消旗标」项）
     await wrapper.find('.release-flag-action').trigger('contextmenu')
-    expect(wrapper.findAll('.stub-menu-item').map(i => i.text())).toEqual([
+    expect(menuLabels(lastContextMenuItems())).toEqual([
       t('release.flag_red'),
       t('release.flag_orange'),
       t('release.flag_yellow'),
@@ -656,65 +666,52 @@ describe('ReleaseItem.vue — 右键菜单 i18n 响应式（P1 #6）', () => {
       t('release.flag_purple'),
     ])
 
-    // 摘要右键菜单（zh-CN）：无 Agent 项
-    await wrapper.find('.release-summary-text').trigger('contextmenu')
-    expect(wrapper.findAll('.stub-menu-item').map(i => i.text())).toEqual([
-      t('release.read_full'),
-      t('context.copy_content'),
-      t('context.translate'),
-    ])
-
-    // 切换到英文（真实 i18n 模块）
     setLocale('en-US')
     await nextTick()
 
     await wrapper.find('.release-link-action').trigger('contextmenu')
-    expect(wrapper.findAll('.stub-menu-item').map(i => i.text())).toEqual([
-      'Open', 'Copy Link', '', 'Delete Version',
+    expect(menuLabels(lastContextMenuItems())).toEqual([
+      'Read full note',
+      'Open link',
+      'Copy Link',
+      'Mark as read',
+      'Ignore',
+      'Flag',
+      'Copy Content',
+      'Translate',
+      'Delete Version',
     ])
 
     await wrapper.find('.release-flag-action').trigger('contextmenu')
-    expect(wrapper.findAll('.stub-menu-item').map(i => i.text())).toEqual([
+    expect(menuLabels(lastContextMenuItems())).toEqual([
       'Red', 'Orange', 'Yellow', 'Green', 'Blue', 'Purple',
-    ])
-
-    await wrapper.find('.release-summary-text').trigger('contextmenu')
-    expect(wrapper.findAll('.stub-menu-item').map(i => i.text())).toEqual([
-      'Read full note', 'Copy Content', 'Translate',
     ])
   })
 })
 
 describe('ReleaseItem.vue — 发送到 Agent', () => {
-  it('Agent 启用时菜单含「发送到 Agent」，点击唤起工作区并携带版本引用', async () => {
+  it('Agent 启用时卡片右键菜单含「发送到 Agent」，点击唤起工作区并携带版本引用', async () => {
     const release = createRelease({ id: 7, ai_summary: '摘要', body: '## Body' })
     const wrapper = mountWithMenus(release, true, true)
 
-    await wrapper.find('.release-link-action').trigger('contextmenu')
-    const labels = wrapper.findAll('.stub-menu-item').map(i => i.text())
-    expect(labels).toEqual([
-      t('context.open'),
-      t('context.copy_link'),
-      '',
-      t('agent.send_to'),
-      t('context.delete_release'),
-    ])
+    await wrapper.find('.release-item').trigger('contextmenu')
+    expect(menuLabels(lastContextMenuItems())).toContain(t('agent.send_to'))
 
-    await wrapper.findAll('.stub-menu-item')[3].trigger('click')
+    await triggerMenuItem(lastContextMenuItems(), 'sendToAgent')
     expect(lastOpenAgentWorkspace()).toHaveBeenCalledWith({ entities: [{ kind: 'release', id: 7 }] })
   })
 
-  it('Agent 启用时摘要右键菜单也含「发送到 Agent」', async () => {
-    const wrapper = mountWithMenus(createRelease({ ai_summary: '摘要', body: '## Body' }), true, true)
+  it('多选态已勾选卡片右键触发 bulk-context-menu 而非单卡菜单', async () => {
+    const release = createRelease({ id: 7 })
+    applyReleaseItemStores({ aiEnabled: true, agentEnabled: true })
+    const wrapper = mount(ReleaseItem, {
+      props: { release, selectable: true, checked: true },
+      global: { stubs: { MarkdownContent: true } },
+    })
 
-    await wrapper.find('.release-summary-text').trigger('contextmenu')
-    const labels = wrapper.findAll('.stub-menu-item').map(i => i.text())
-    expect(labels).toEqual([
-      t('release.read_full'),
-      t('context.copy_content'),
-      t('context.translate'),
-      t('agent.send_to'),
-    ])
+    await wrapper.find('.release-item').trigger('contextmenu')
+    expect(wrapper.emitted('bulk-context-menu')).toHaveLength(1)
+    expect(mockPopupContextMenu).not.toHaveBeenCalled()
   })
 })
 
@@ -913,7 +910,6 @@ describe('ReleaseItem.vue — YouTube B 站风格布局', () => {
 
   const COVER_URL = 'https://i.ytimg.com/vi/abc123/hqdefault.jpg'
 
-  /** 真实渲染 + ContextMenu stub，并暴露 toast spy 以断言复制失败反馈 */
   function mountCoverMenu(release: ReleaseInfo) {
     const showToast = vi.fn()
     const openAgentWorkspace = vi.fn()
@@ -927,7 +923,7 @@ describe('ReleaseItem.vue — YouTube B 站风格布局', () => {
     const wrapper = mount(ReleaseItem, {
       props: { release },
       global: {
-        stubs: { MarkdownContent: true, ContextMenu: ContextMenuStub },
+        stubs: { MarkdownContent: true },
       },
     })
     return { wrapper, showToast }
@@ -941,47 +937,38 @@ describe('ReleaseItem.vue — YouTube B 站风格布局', () => {
     )
 
     await wrapper.find('.yt-thumb-btn').trigger('contextmenu')
-    expect(wrapper.findAll('.stub-menu-item').map(i => i.text())).toContain(t('context.open_cover_image'))
+    expect(menuLabels(lastContextMenuItems())).toContain(t('context.open_cover_image'))
   })
 
-  it('右键封面时菜单追加「复制封面图片 / 复制封面图片链接 / 打开封面图片」', async () => {
+  it('右键封面时菜单追加「打开封面图片 / 复制封面图片 / 复制封面图片链接」', async () => {
     const { wrapper } = mountCoverMenu(yt())
 
     await wrapper.find('.yt-thumb-btn').trigger('contextmenu')
 
-    expect(wrapper.findAll('.stub-menu-item').map(i => i.text())).toEqual([
-      t('context.open'),
-      t('context.copy_link'),
-      t('context.copy_cover_image'),
-      t('context.copy_cover_image_link'),
-      t('context.open_cover_image'),
-      '',
-      t('context.delete_release'),
-    ])
+    const labels = menuLabels(lastContextMenuItems())
+    expect(labels).toContain(t('context.open_cover_image'))
+    expect(labels).toContain(t('context.copy_cover_image'))
+    expect(labels).toContain(t('context.copy_cover_image_link'))
+    expect(labels).toContain(t('context.delete_release'))
   })
 
   it('右键卡片其它位置（链接按钮）不含封面项', async () => {
     const { wrapper } = mountCoverMenu(yt())
 
     await wrapper.find('.release-link-action').trigger('contextmenu')
-    expect(wrapper.findAll('.stub-menu-item').map(i => i.text())).not.toContain(t('context.copy_cover_image'))
+    expect(menuLabels(lastContextMenuItems())).not.toContain(t('context.copy_cover_image'))
 
-    // 先右键封面再右键链接按钮：菜单形态必须跟着落点回到无封面项的形态
     await wrapper.find('.yt-thumb-btn').trigger('contextmenu')
+    expect(menuLabels(lastContextMenuItems())).toContain(t('context.copy_cover_image'))
     await wrapper.find('.release-link-action').trigger('contextmenu')
-    expect(wrapper.findAll('.stub-menu-item').map(i => i.text())).toEqual([
-      t('context.open'),
-      t('context.copy_link'),
-      '',
-      t('context.delete_release'),
-    ])
+    expect(menuLabels(lastContextMenuItems())).not.toContain(t('context.copy_cover_image'))
   })
 
   it('「复制封面图片」用未经 media 网关改写的原始封面地址写入剪贴板', async () => {
     const { wrapper, showToast } = mountCoverMenu(yt())
 
     await wrapper.find('.yt-thumb-btn').trigger('contextmenu')
-    await wrapper.findAll('.stub-menu-item')[2].trigger('click')
+    await triggerMenuItem(lastContextMenuItems(), 'copyCoverImage')
 
     expect(copyImageToClipboard).toHaveBeenCalledWith(COVER_URL)
     expect(openReleaseUrl).not.toHaveBeenCalled()
@@ -994,7 +981,7 @@ describe('ReleaseItem.vue — YouTube B 站风格布局', () => {
     const { wrapper, showToast } = mountCoverMenu(yt())
 
     await wrapper.find('.yt-thumb-btn').trigger('contextmenu')
-    await wrapper.findAll('.stub-menu-item')[2].trigger('click')
+    await triggerMenuItem(lastContextMenuItems(), 'copyCoverImage')
     await nextTick()
 
     expect(showToast).toHaveBeenCalledWith(t('release.copy_image_failed') + 'boom')
@@ -1004,7 +991,7 @@ describe('ReleaseItem.vue — YouTube B 站风格布局', () => {
     const { wrapper } = mountCoverMenu(yt())
 
     await wrapper.find('.yt-thumb-btn').trigger('contextmenu')
-    await wrapper.findAll('.stub-menu-item')[3].trigger('click')
+    await triggerMenuItem(lastContextMenuItems(), 'copyCoverLink')
 
     expect(copyTextToClipboard).toHaveBeenCalledWith(COVER_URL)
   })
@@ -1013,7 +1000,7 @@ describe('ReleaseItem.vue — YouTube B 站风格布局', () => {
     const { wrapper } = mountCoverMenu(yt())
 
     await wrapper.find('.yt-thumb-btn').trigger('contextmenu')
-    await wrapper.findAll('.stub-menu-item')[4].trigger('click')
+    await triggerMenuItem(lastContextMenuItems(), 'openCoverImage')
     await nextTick()
 
     const lightbox = wrapper.findComponent(ImageLightbox)
@@ -1306,42 +1293,37 @@ describe('ReleaseItem.vue — 旗标操作', () => {
     expect(toast).toHaveBeenCalledWith(expect.stringContaining(t('release.flag_failed')))
   })
 
-  it('右键旗标按钮弹出颜色菜单，点击颜色项 → setReleaseFlag(id, n)', async () => {
+  it('右键旗标按钮弹出原生颜色菜单，点击颜色项 → setReleaseFlag(id, n)', async () => {
     vi.mocked(setReleaseFlag).mockResolvedValue(undefined)
     const wrapper = mountWithMenus(createRelease({ id: 11 }))
 
     await wrapper.find('.release-flag-action').trigger('contextmenu')
-    // 旗标菜单项顺序：flag-1..6（无 divider）
-    await wrapper.findAll('.stub-menu-item')[2].trigger('click') // flag-3（绿）
+    await triggerMenuItem(lastContextMenuItems(), 'flag-3')
     await new Promise(resolve => setTimeout(resolve, 0))
 
     expect(setReleaseFlag).toHaveBeenCalledWith(11, 3)
     expect(wrapper.emitted('update')).toBeTruthy()
   })
 
-  it('键盘唤出旗标颜色菜单：ArrowDown / Shift+F10 / 应用键均可，选择后焦点交还按钮', async () => {
+  it('键盘唤出旗标颜色菜单：ArrowDown / Shift+F10 / 应用键均可，定位到按钮下方并可执行操作', async () => {
     vi.mocked(setReleaseFlag).mockResolvedValue(undefined)
     const wrapper = mountWithMenus(createRelease({ id: 12, flag: 3 }))
     const flagBtn = wrapper.find('.release-flag-action')
 
-    // ArrowDown 唤出：aria-expanded 同步，且含当前标记色的「取消标记」项
     await flagBtn.trigger('keydown', { key: 'ArrowDown' })
-    expect(flagBtn.attributes('aria-expanded')).toBe('true')
-    expect(wrapper.findAll('.stub-menu-item').map(i => i.text())).toContain(t('release.flag_clear'))
+    expect(findMenuItem(lastContextMenuItems(), 'flag-clear')).toBeTruthy()
+    expect(mockPopupContextMenu.mock.calls.at(-1)?.[1]).toMatchObject({
+      position: { x: 0, y: 4 },
+    })
 
-    // 键盘路径选「取消标记」→ 写 0；菜单关闭后焦点回到按钮
-    const labels = wrapper.findAll('.stub-menu-item').map(i => i.text())
-    await wrapper.findAll('.stub-menu-item')[labels.indexOf(t('release.flag_clear'))].trigger('click')
+    await triggerMenuItem(lastContextMenuItems(), 'flag-clear')
     await new Promise(resolve => setTimeout(resolve, 0))
     expect(setReleaseFlag).toHaveBeenCalledWith(12, 0)
-    expect(flagBtn.attributes('aria-expanded')).toBe('false')
 
-    // Shift+F10 与应用键（ContextMenu）同样可唤出；props.flag 未变（真实刷新靠 emit update），菜单仍含「取消标记」
     await flagBtn.trigger('keydown', { key: 'F10', shiftKey: true })
-    expect(wrapper.findAll('.stub-menu-item')).toHaveLength(7) // 六色 + 取消标记
+    expect(menuLabels(lastContextMenuItems())).toHaveLength(7)
 
-    // 在键盘唤出的菜单里选色同样生效（第一项 = 红 1）
-    await wrapper.findAll('.stub-menu-item')[0].trigger('click')
+    await triggerMenuItem(lastContextMenuItems(), 'flag-1')
     await new Promise(resolve => setTimeout(resolve, 0))
     expect(setReleaseFlag).toHaveBeenCalledWith(12, 1)
   })
@@ -1351,11 +1333,9 @@ describe('ReleaseItem.vue — 旗标操作', () => {
     const wrapper = mountWithMenus(createRelease({ id: 11, flag: 5 }))
 
     await wrapper.find('.release-flag-action').trigger('contextmenu')
-    const labels = wrapper.findAll('.stub-menu-item').map(i => i.text())
-    expect(labels).toContain(t('release.flag_clear'))
+    expect(menuLabels(lastContextMenuItems())).toContain(t('release.flag_clear'))
 
-    // 顺序：flag-1..6（索引 0-5）, flag-clear（索引 6）
-    await wrapper.findAll('.stub-menu-item')[6].trigger('click')
+    await triggerMenuItem(lastContextMenuItems(), 'flag-clear')
     await new Promise(resolve => setTimeout(resolve, 0))
 
     expect(setReleaseFlag).toHaveBeenCalledWith(11, 0)

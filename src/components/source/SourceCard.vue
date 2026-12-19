@@ -3,7 +3,6 @@ import { type Source, getSourceTypeDef, sourceDisplayName } from '../../api/sour
 import { translateError } from '../../api/client'
 import { t } from '../../i18n'
 import { formatDate } from '../../utils'
-import SourceCardMenu from './SourceCardMenu.vue'
 
 defineProps<{
   source: Source
@@ -14,12 +13,8 @@ defineProps<{
   unreadCount: number
   polling: boolean
   checkingId: number | null
-  moreOpen: boolean
   agentEnabled: boolean
   agentPanelOpen: boolean
-  onMoreTriggerClick: (e: MouseEvent) => void
-  onMoreTriggerKeydown: (e: KeyboardEvent) => void
-  onMoreDropdownKeydown: (e: KeyboardEvent) => void
 }>()
 
 const emit = defineEmits<{
@@ -27,20 +22,23 @@ const emit = defineEmits<{
   checkboxClick: [e: MouseEvent]
   toggleSelect: []
   openUrl: []
-  contextMenuUrl: [e: MouseEvent]
+  cardContextMenu: [e: MouseEvent]
+  openMoreMenu: [e: MouseEvent | KeyboardEvent]
   openReleases: []
   openUnreadReleases: []
   showHealthTooltip: [e: MouseEvent]
   hideHealthTooltip: []
   checkSingle: []
   toggle: []
-  ytConfigToggle: [key: 'videos' | 'live', value: boolean]
-  flagChange: [key: 'fetch_history' | 'check_prereleases', value: string]
-  markAllRead: []
-  muteToggle: []
-  sendToAgent: []
-  remove: []
 }>()
+
+function onMoreKeydown(e: KeyboardEvent) {
+  if (e.key === 'ArrowDown' || e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10')) {
+    e.preventDefault()
+    e.stopPropagation()
+    emit('openMoreMenu', e)
+  }
+}
 
 function sourceTypeIcon(type: string): string {
   return getSourceTypeDef(type)?.icon ?? '/icons.svg#github-mark'
@@ -85,6 +83,7 @@ function sourceCheckedText(source: Source): string {
     :class="{ 'source-highlight': highlighted }"
     :draggable="agentEnabled && agentPanelOpen"
     @dragstart="emit('dragStart', $event)"
+    @contextmenu="emit('cardContextMenu', $event)"
   >
     <div v-if="selectionMode" class="source-checkbox">
       <input
@@ -104,7 +103,6 @@ function sourceCheckedText(source: Source): string {
           class="btn-icon-link"
           :title="t('source.visit')"
           @click="emit('openUrl')"
-          @contextmenu.prevent.stop="emit('contextMenuUrl', $event)"
         >
           <svg><use href="/icons.svg#link-icon" /></svg>
         </button>
@@ -167,21 +165,16 @@ function sourceCheckedText(source: Source): string {
       >
         <svg><use :href="source.enabled ? '/icons.svg#pause-icon' : '/icons.svg#play-icon'" /></svg>
       </button>
-      <SourceCardMenu
-        :source="source"
-        :open="moreOpen"
-        :unread-count="unreadCount"
-        :agent-enabled="agentEnabled"
-        :on-trigger-click="onMoreTriggerClick"
-        :on-trigger-keydown="onMoreTriggerKeydown"
-        :on-dropdown-keydown="onMoreDropdownKeydown"
-        @yt-config-toggle="(k, v) => emit('ytConfigToggle', k, v)"
-        @flag-change="(k, v) => emit('flagChange', k, v)"
-        @mark-all-read="emit('markAllRead')"
-        @mute-toggle="emit('muteToggle')"
-        @send-to-agent="emit('sendToAgent')"
-        @remove="emit('remove')"
-      />
+      <button
+        type="button"
+        class="btn-icon-action btn-more"
+        aria-haspopup="menu"
+        :title="t('source.more')"
+        @click.stop="emit('openMoreMenu', $event)"
+        @keydown="onMoreKeydown"
+      >
+        <svg><use href="/icons.svg#more-icon" /></svg>
+      </button>
     </div>
   </div>
 </template>

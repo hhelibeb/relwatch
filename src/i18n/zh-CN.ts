@@ -438,6 +438,10 @@ export default {
   'context.translate': '翻译',
   'context.delete_release': '删除版本',
   'context.copy_code': '复制代码',
+  'context.send_selection_to_agent': '发送选中文本到 Agent',
+  'context.export_session': '导出会话',
+  'context.expand_group': '展开分组',
+  'context.collapse_group': '收起分组',
 
   'lightbox.title': '图片预览',
   'lightbox.zoom_in': '放大',

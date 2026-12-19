@@ -32,6 +32,21 @@ vi.mock('../bindings', () => ({
     releaseTranslateChunk: { listen: vi.fn() },
   },
 }))
+const { mockPopupContextMenu } = vi.hoisted(() => ({
+  mockPopupContextMenu: vi.fn().mockResolvedValue(true),
+}))
+vi.mock('../composables/useAppContextMenu', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../composables/useAppContextMenu')>()
+  return { ...actual, popupContextMenu: mockPopupContextMenu }
+})
+
+import { activeAppMenu, type AppMenuItem } from '../composables/useAppContextMenu'
+import { menuLabels, triggerMenuItem } from './helpers/contextMenuMock'
+
+function lastContextMenuItems(): AppMenuItem[] {
+  const call = mockPopupContextMenu.mock.calls.at(-1)
+  return (call?.[0] ?? []) as AppMenuItem[]
+}
 
 const translateReleaseMock = vi.mocked(translateRelease)
 
@@ -143,14 +158,6 @@ function contextmenu(target: Element) {
   )
 }
 
-function menuButtons(): HTMLButtonElement[] {
-  return Array.from(document.body.querySelectorAll('.context-menu button'))
-}
-
-function menuLabels(): string[] {
-  return menuButtons().map(b => b.textContent?.trim() ?? '')
-}
-
 beforeEach(() => {
   copyTextMock.mockResolvedValue(undefined)
 })
@@ -168,12 +175,11 @@ describe('ReleaseDetailModal 正文右键菜单', () => {
     contextmenu(anchor)
     await nextTick()
 
-    expect(menuLabels()).toEqual(['打开', '复制链接'])
+    expect(menuLabels(lastContextMenuItems())).toEqual(['打开', '复制链接'])
 
-    menuButtons()[1].click()
+    await triggerMenuItem(lastContextMenuItems(), 'detail-copy-link')
     await nextTick()
     expect(copyTextMock).toHaveBeenCalledWith('https://example.com/notes')
-    expect(document.body.querySelector('.context-menu')).toBeNull()
     wrapper.unmount()
   })
 
@@ -183,7 +189,7 @@ describe('ReleaseDetailModal 正文右键菜单', () => {
 
     contextmenu(anchor)
     await nextTick()
-    menuButtons()[0].click()
+    await triggerMenuItem(lastContextMenuItems(), 'detail-open-link')
     await nextTick()
 
     expect(openReleaseUrlMock).toHaveBeenCalledWith('https://example.com/notes')
@@ -198,10 +204,10 @@ describe('ReleaseDetailModal 正文右键菜单', () => {
     contextmenu(img)
     await nextTick()
 
-    expect(menuLabels()).toEqual(['复制图片', '复制图片链接', '打开'])
+    expect(menuLabels(lastContextMenuItems())).toEqual(['复制图片', '复制图片链接', '打开'])
 
     copyImageMock.mockResolvedValue(undefined)
-    menuButtons()[0].click()
+    await triggerMenuItem(lastContextMenuItems(), 'detail-copy-image')
     await nextTick()
     expect(copyImageMock).toHaveBeenCalledWith('https://img.example.com/p.png')
     wrapper.unmount()
@@ -213,7 +219,7 @@ describe('ReleaseDetailModal 正文右键菜单', () => {
 
     contextmenu(img)
     await nextTick()
-    menuButtons()[2].click()
+    await triggerMenuItem(lastContextMenuItems(), 'detail-open-image')
     await nextTick()
 
     expect(openReleaseUrlMock).toHaveBeenCalledWith('https://img.example.com/p.png')
@@ -227,30 +233,38 @@ describe('ReleaseDetailModal 正文右键菜单', () => {
     contextmenu(body)
     await nextTick()
 
-    expect(menuLabels()).toEqual(['复制内容'])
+    expect(menuLabels(lastContextMenuItems())).toEqual(['复制内容'])
 
-    menuButtons()[0].click()
+    await triggerMenuItem(lastContextMenuItems(), 'detail-copy-content')
     await nextTick()
     expect(copyTextMock).toHaveBeenCalledWith(BODY_WITH_LINK_AND_IMAGE)
     wrapper.unmount()
   })
 
-  it('菜单打开时 Esc 只关菜单不关弹窗，再次 Esc 才关闭弹窗', async () => {
-    const wrapper = mountModal()
-    const anchor = document.body.querySelector('.release-detail-body a')!
+  it('正文划词右键：显示「复制」与「发送选中文本到 Agent」，点击发送附带版本上下文并关闭弹窗', async () => {
+    const openWs = vi.fn()
+    const release = { ...makeRelease(BODY_WITH_LINK_AND_IMAGE), id: 42 }
+    const wrapper = mountModalWithRelease(release, { agentEnabled: true, openAgentWorkspace: openWs })
+    const selSpy = vi.spyOn(window, 'getSelection').mockReturnValue({ toString: () => 'Breaking change note' } as unknown as Selection)
 
-    contextmenu(anchor)
+    const body = document.body.querySelector('.release-detail-body')!
+    contextmenu(body)
     await nextTick()
-    expect(document.body.querySelector('.context-menu')).not.toBeNull()
 
-    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', cancelable: true }))
-    await nextTick()
-    expect(document.body.querySelector('.context-menu')).toBeNull()
-    expect(wrapper.emitted('close')).toBeUndefined()
+    expect(menuLabels(lastContextMenuItems())).toEqual([
+      t('context.copy'),
+      t('context.send_selection_to_agent'),
+    ])
 
-    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', cancelable: true }))
+    await triggerMenuItem(lastContextMenuItems(), 'detail-send-selection-agent')
     await nextTick()
+
+    expect(openWs).toHaveBeenCalledWith({
+      entities: [{ kind: 'release', id: 42 }],
+      text: 'Breaking change note',
+    })
     expect(wrapper.emitted('close')).toHaveLength(1)
+    selSpy.mockRestore()
     wrapper.unmount()
   })
 })
@@ -841,6 +855,29 @@ describe('ReleaseDetailModal — 状态操作组', () => {
     navButtons[1].click()
     await nextTick()
     expect(wrapper.emitted('navigate')).toEqual([[-1], [1]])
+    wrapper.unmount()
+  })
+
+  it('上下文菜单打开时，ArrowLeft / ArrowRight 不穿透触发弹窗翻页', async () => {
+    const wrapper = mount(ReleaseDetailModal, {
+      props: { release: unreadRelease(), position: 2, total: 5, hasPrev: true, hasNext: true },
+    })
+    await nextTick()
+
+    activeAppMenu.value = {
+      id: 1,
+      items: [{ id: 'a', text: 'A', action: () => {} }],
+      position: { x: 10, y: 10 },
+      returnFocusEl: null,
+      toggleEl: null,
+    }
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true }))
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }))
+    expect(wrapper.emitted('navigate')).toBeFalsy()
+
+    activeAppMenu.value = null
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }))
+    expect(wrapper.emitted('navigate')).toEqual([[1]])
     wrapper.unmount()
   })
 

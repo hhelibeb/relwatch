@@ -41,7 +41,7 @@ function readStorage(): SessionMeta[] {
   return JSON.parse(localStorage.getItem(STORAGE_KEY) ?? '[]') as SessionMeta[]
 }
 
-// 在宿主组件 setup 内调用 composable（内部 useAnchoredMenu 的 watch/onUnmounted 需要组件实例）
+// 在宿主组件 setup 内调用 composable（内部 onUnmounted 等生命周期需要组件实例）
 const wrappers: { unmount: () => void }[] = []
 function setup(queue: AgentQueueItem[] = []) {
   const showToast = vi.fn()
@@ -112,16 +112,13 @@ describe('useAgentSessions 索引与持久化', () => {
     expect(readStorage()[0]).toMatchObject({ key, draft: true })
   })
 
-  it('resetForSessionSwitch：switch/new 收起重命名与 ⋯ 菜单；delete 不清（§4.2 差异表）', () => {
+  it('resetForSessionSwitch：switch/new 收起重命名；delete 不清（§4.2 差异表）', () => {
     const { api } = setup()
     api.renamingKey.value = 's1'
-    api.openMenuKey.value = 's1'
     api.resetForSessionSwitch('delete')
     expect(api.renamingKey.value).toBe('s1')
-    expect(api.openMenuKey.value).toBe('s1')
     api.resetForSessionSwitch('switch')
     expect(api.renamingKey.value).toBeNull()
-    expect(api.openMenuKey.value).toBeNull()
     api.renamingKey.value = 's1'
     api.resetForSessionSwitch('new')
     expect(api.renamingKey.value).toBeNull()
@@ -157,10 +154,6 @@ describe('useAgentSessions 重命名 / 导出 / 搜索 / 侧栏', () => {
     api.startRename('s1')
     expect(api.renamingKey.value).toBe('s1')
     expect(api.renameInput.value).toBe('原标题')
-    // 打开菜单与重命名互斥
-    api.openMenuKey.value = 's1'
-    api.startRename('s1')
-    expect(api.openMenuKey.value).toBeNull()
 
     api.renameInput.value = '  新标题  '
     api.commitRename()

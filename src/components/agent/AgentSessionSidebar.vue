@@ -16,9 +16,23 @@ const {
   hasAutomationSessions,
   renamingKey,
   renameInput,
-  openMenuKey,
-  sessionMenuStyle,
 } = storeToRefs(agent)
+
+function onSessionContextMenu(e: MouseEvent, key: string): void {
+  if (renamingKey.value === key) return
+  if (window.getSelection()?.toString().trim()) return
+  e.preventDefault()
+  e.stopPropagation()
+  agent.openSessionMenu(key, e)
+}
+
+function onMoreKeydown(e: KeyboardEvent, key: string): void {
+  if (e.key === 'ArrowDown' || e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10')) {
+    e.preventDefault()
+    e.stopPropagation()
+    agent.openSessionMenu(key, e, true)
+  }
+}
 
 /** 重命名输入框的回车确认。
  *  必须放过输入法组合中的回车（中文选词确认）：此刻 v-model 还没拿到候选词，
@@ -71,7 +85,7 @@ function onRenameEscape(e: KeyboardEvent): void {
         @click="sessionOriginFilter = 'auto'"
       >{{ t('agent.session_filter_auto') }}</button>
     </div>
-    <ul class="agent-ws-session-list" @scroll="agent.onSessionListScroll()">
+    <ul class="agent-ws-session-list">
       <li
         v-for="s in visibleSessions"
         :key="s.key"
@@ -79,6 +93,7 @@ function onRenameEscape(e: KeyboardEvent): void {
         :class="{ active: s.key === activeKey, draft: s.draft }"
         :title="s.title"
         @click="agent.switchSession(s.key)"
+        @contextmenu="onSessionContextMenu($event, s.key)"
       >
         <input
           v-if="renamingKey === s.key"
@@ -115,10 +130,11 @@ function onRenameEscape(e: KeyboardEvent): void {
           </span>
           <span class="agent-ws-session-time">{{ formatDate(new Date(s.updatedAt).toISOString()) }}</span>
           <button
-            :ref="(el) => agent.setSessionMoreEl(el, s.key)"
             class="agent-ws-session-more"
+            aria-haspopup="menu"
             :title="t('agent.session_menu')"
-            @click.stop="agent.toggleSessionMenu(s.key)"
+            @click.stop="agent.openSessionMenu(s.key, $event, true)"
+            @keydown="onMoreKeydown($event, s.key)"
           >
             <svg viewBox="0 0 16 16"><circle cx="3.5" cy="8" r="1.1" fill="currentColor"/><circle cx="8" cy="8" r="1.1" fill="currentColor"/><circle cx="12.5" cy="8" r="1.1" fill="currentColor"/></svg>
           </button>
@@ -132,23 +148,6 @@ function onRenameEscape(e: KeyboardEvent): void {
       {{ t('agent.session_clear') }}
     </button>
   </aside>
-
-  <Teleport to="body">
-    <div v-if="openMenuKey" class="agent-ws-menu agent-ws-session-menu" :style="sessionMenuStyle" @click.stop>
-      <button class="agent-ws-menu-item" @click="agent.startRename(openMenuKey!)">
-        <span class="agent-ws-menu-main">{{ t('agent.session_rename') }}</span>
-      </button>
-      <button class="agent-ws-menu-item" @click="agent.handleExportSession(openMenuKey!, 'md')">
-        <span class="agent-ws-menu-main">{{ t('agent.session_export_md') }}</span>
-      </button>
-      <button class="agent-ws-menu-item" @click="agent.handleExportSession(openMenuKey!, 'json')">
-        <span class="agent-ws-menu-main">{{ t('agent.session_export_json') }}</span>
-      </button>
-      <button class="agent-ws-menu-item danger" @click="agent.handleDeleteFromMenu()">
-        <span class="agent-ws-menu-main">{{ t('agent.delete_session') }}</span>
-      </button>
-    </div>
-  </Teleport>
 </template>
 
 <style scoped>
@@ -347,29 +346,6 @@ function onRenameEscape(e: KeyboardEvent): void {
 .agent-ws-session-more svg {
   width: 12px;
   height: 12px;
-}
-/* 会话 ⋯ 菜单：Teleport 到 body 后 fixed 定位，坐标由 toggleSessionMenu 计算。
- * 侧边栏宽仅 140px 且 overflow:hidden，absolute 定位会被裁剪显示不全；
- * 脱离文档流盖在聊天区上层完整展示（与 RPC 状态菜单同一档：--z-menu）。
- * 双类选择器抬高特异性：基类 .agent-ws-menu 在 agent-shared.css（非 scoped），单类时其
- * bottom/left/right/max-height/overflow 会反杀这里的重置（top 与 bottom 双锚
- * 同样把高度拉伸成 0）——与 agent-ws-menu-rpc 同一策略。 */
-.agent-ws-menu.agent-ws-session-menu {
-  position: fixed;
-  top: auto;
-  right: auto;
-  bottom: auto;
-  left: auto;
-  min-width: 148px;
-  max-height: none;
-  overflow-y: visible;
-  z-index: var(--z-menu);
-}
-.agent-ws-menu-item.danger .agent-ws-menu-main {
-  color: var(--danger);
-}
-.agent-ws-menu-item.danger:hover {
-  background: var(--danger-soft-bg);
 }
 .agent-ws-rename-input {
   width: 100%;

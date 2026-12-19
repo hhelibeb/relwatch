@@ -1,12 +1,13 @@
 <script setup lang="ts">
-import { computed, ref, onMounted, onUnmounted, watch, shallowRef, nextTick, type Component, type Ref } from 'vue'
+import { ref, onMounted, onUnmounted, watch, shallowRef, nextTick, type Component, type Ref } from 'vue'
 import { storeToRefs } from 'pinia'
-import ContextMenu, { type ContextMenuItem } from './components/common/ContextMenu.vue'
 import { readText } from '@tauri-apps/plugin-clipboard-manager'
 import { syncSourceCapabilities } from './api/sources'
 import { copyTextToClipboard } from './api/client'
 import { mountEventBridge } from './api/event-bridge'
 import { t } from './i18n'
+import { anchorPositionFromEvent, closeActiveContextMenu, popupContextMenu, type AppMenuItem } from './composables/useAppContextMenu'
+import AppContextMenu from './components/common/AppContextMenu.vue'
 import { useTransientUiGuard } from './composables/useTransientUiGuard'
 import { useEscapeToTray } from './composables/useEscapeToTray'
 import { useExternalLinkGuard } from './composables/useExternalLinkGuard'
@@ -115,9 +116,6 @@ agentStore.bindPanelHandlers({
 const releaseTab = ref<InstanceType<typeof ReleaseTab> | null>(null)
 const unlisteners: (() => void)[] = []
 
-const selectionMenu = ref<{ x: number; y: number } | null>(null)
-const inputContextMenu = ref<{ x: number; y: number; target: HTMLElement } | null>(null)
-
 const showStatsDev = ref(false)
 const StatsDevPanelComp = shallowRef<Component | null>(null) as Ref<Component | null>
 
@@ -168,43 +166,22 @@ function onGlobalKeydown(e: KeyboardEvent) {
   }
 }
 
-const inputMenuItems = computed<ContextMenuItem[]>(() => [
-  { id: 'cut', label: t('context.cut') },
-  { id: 'copy', label: t('context.copy') },
-  { id: 'paste', label: t('context.paste') },
-  { id: 'selectAll', label: t('context.select_all') },
-])
-const selectionMenuItems = computed<ContextMenuItem[]>(() => [
-  { id: 'copySelection', label: t('context.copy') },
-])
-
-function closeAllMenus() {
-  selectionMenu.value = null
-  inputContextMenu.value = null
-}
-
-async function handleCopySelection() {
-  const text = window.getSelection()?.toString().trim()
-  if (text) {
-    try {
-      await copyTextToClipboard(text)
-    } catch (e: unknown) {
-      ui.showToast(t('release.copy_failed') + extractErrorMessage(e))
-    }
-  }
-  closeAllMenus()
-}
-
-function handleSelectionMenuAction(actionId: string) {
-  if (actionId === 'copySelection') {
-    void handleCopySelection()
+async function handleCopySelection(text: string) {
+  if (!text) return
+  try {
+    await copyTextToClipboard(text)
+  } catch (e: unknown) {
+    ui.showToast(t('release.copy_failed') + extractErrorMessage(e))
   }
 }
 
-async function execInputAction(actionId: string) {
-  const el = inputContextMenu.value?.target
-  if (!el) return
-  inputContextMenu.value = null
+function handleSendSelectionToAgent(text: string) {
+  if (!text || !agentEnabled.value) return
+  track('agent.send_selection')
+  agentStore.openWorkspace({ text })
+}
+
+async function execInputAction(el: HTMLElement, actionId: 'cut' | 'copy' | 'paste' | 'selectAll') {
   el.focus()
   if (actionId === 'cut') {
     document.execCommand('cut')
@@ -220,6 +197,40 @@ async function execInputAction(actionId: string) {
   } else if (actionId === 'selectAll') {
     document.execCommand('selectAll')
   }
+}
+
+function openInputContextMenu(target: HTMLElement, e: MouseEvent) {
+  void popupContextMenu(
+    [
+      { id: 'input-cut', text: t('context.cut'), accelerator: 'CmdOrCtrl+X', action: () => execInputAction(target, 'cut') },
+      { id: 'input-copy', text: t('context.copy'), accelerator: 'CmdOrCtrl+C', action: () => execInputAction(target, 'copy') },
+      { id: 'input-paste', text: t('context.paste'), accelerator: 'CmdOrCtrl+V', action: () => execInputAction(target, 'paste') },
+      { type: 'separator' },
+      { id: 'input-select-all', text: t('context.select_all'), accelerator: 'CmdOrCtrl+A', action: () => execInputAction(target, 'selectAll') },
+    ],
+    { position: anchorPositionFromEvent(e) },
+  )
+}
+
+function openSelectionContextMenu(selected: string, e: MouseEvent) {
+  const items: AppMenuItem[] = [
+    {
+      id: 'selection-copy',
+      text: t('context.copy'),
+      iconHref: '/icons.svg#copy-icon',
+      accelerator: 'CmdOrCtrl+C',
+      action: () => handleCopySelection(selected),
+    },
+  ]
+  if (agentEnabled.value) {
+    items.push({
+      id: 'selection-send-agent',
+      text: t('context.send_selection_to_agent'),
+      iconHref: '/icons.svg#agent-icon',
+      action: () => handleSendSelectionToAgent(selected),
+    })
+  }
+  void popupContextMenu(items, { position: anchorPositionFromEvent(e) })
 }
 
 async function loadAll() {
@@ -270,33 +281,25 @@ onMounted(async () => {
     const target = e.target as HTMLElement
     if (isEditableTarget(target)) {
       e.preventDefault()
-      ui.closeAllContextMenus()
-      inputContextMenu.value = { x: e.clientX, y: e.clientY, target }
+      openInputContextMenu(target, e)
       return
     }
     const selection = window.getSelection()
     const selected = selection && selection.toString().trim()
     if (selected) {
       e.preventDefault()
-      ui.closeAllContextMenus()
-      selectionMenu.value = { x: e.clientX, y: e.clientY }
+      openSelectionContextMenu(selected, e)
       return
     }
     e.preventDefault()
   }
   document.addEventListener('contextmenu', handleContextMenu)
   unlisteners.push(() => document.removeEventListener('contextmenu', handleContextMenu))
-
-  ui.registerCloser(closeAllMenus)
-  document.addEventListener('click', closeAllMenus)
-  unlisteners.push(() => {
-    ui.unregisterCloser(closeAllMenus)
-    document.removeEventListener('click', closeAllMenus)
-  })
 })
 
 onUnmounted(() => {
   appDisposed = true
+  void closeActiveContextMenu()
   for (const unlisten of unlisteners) {
     unlisten()
   }
@@ -429,8 +432,7 @@ onUnmounted(() => {
           >{{ toastMessage }}</div>
         </Transition>
 
-        <ContextMenu v-if="selectionMenu" :x="selectionMenu.x" :y="selectionMenu.y" :items="selectionMenuItems" @action="handleSelectionMenuAction" @close="selectionMenu = null" />
-        <ContextMenu v-if="inputContextMenu" :x="inputContextMenu.x" :y="inputContextMenu.y" :items="inputMenuItems" @action="execInputAction" @close="inputContextMenu = null" />
+        <AppContextMenu />
         <StatsDevPanelComp v-if="showStatsDev && StatsDevPanelComp" @close="showStatsDev = false" />
       </div>
     </div>

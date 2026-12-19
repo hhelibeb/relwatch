@@ -23,6 +23,7 @@ const emit = defineEmits<{
   // open-detail 携带导航序列：日历视图使用当日版本序列
   'open-detail': [release: ReleaseInfo, sequence: ReleaseInfo[]]
   'toggle-select': [releaseId: number, shiftKey: boolean]
+  'bulk-context-menu': [e: MouseEvent]
 }>()
 
 const dateDetailReleases = computed(() => {
@@ -65,6 +66,7 @@ function handleBack() {
       @update="emit('update')"
       @open-detail="(release) => emit('open-detail', release, dateDetailReleases)"
       @toggle-select="(id, shift) => emit('toggle-select', id, shift)"
+      @bulk-context-menu="emit('bulk-context-menu', $event)"
     />
   </div>
 </template>

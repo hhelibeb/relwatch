@@ -9,8 +9,18 @@ import type { ReleaseInfo } from '../api/releases'
 // API 边界：仅替换 openReleaseUrl；注册表 / formatDate / i18n 走真实实现
 vi.mock('../api/client', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../api/client')>()
-  return { ...actual, openReleaseUrl: vi.fn() }
+  return { ...actual, openReleaseUrl: vi.fn(), copyTextToClipboard: vi.fn().mockResolvedValue(undefined) }
 })
+const { mockPopupContextMenu } = vi.hoisted(() => ({
+  mockPopupContextMenu: vi.fn().mockResolvedValue(true),
+}))
+vi.mock('../composables/useAppContextMenu', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../composables/useAppContextMenu')>()
+  return { ...actual, popupContextMenu: mockPopupContextMenu }
+})
+import { copyTextToClipboard, openReleaseUrl } from '../api/client'
+import type { AppMenuItem } from '../composables/useAppContextMenu'
+import { menuLabels, triggerMenuItem } from './helpers/contextMenuMock'
 // 统计上报：内存聚合 + 5s 定时刷库，仅置空 track 避免定时器
 vi.mock('../composables/useUsageTracking', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../composables/useUsageTracking')>()
@@ -258,5 +268,45 @@ describe('ReleaseAggregatedList.vue — 展开状态持久化', () => {
     expect(stored).toHaveLength(500)
     expect(stored).not.toContain('github|o|r0')
     expect(stored).toContain('github|o|r500')
+  })
+})
+
+describe('ReleaseAggregatedList.vue — 分组头右键菜单', () => {
+  it('右键分组头支持展开/收起、按组标已读、打开与复制最新链接', async () => {
+    const releases = [
+      createRelease({
+        id: 10,
+        owner: 'vuejs',
+        repo: 'core',
+        tag_name: 'v3.5.0',
+        html_url: 'https://github.com/vuejs/core/releases/tag/v3.5.0',
+        notification_status: 'pending',
+        published_at: '2025-06-10T00:00:00Z',
+      }),
+    ]
+    const wrapper = mountList(releases)
+
+    await wrapper.find('.repo-group-header').trigger('contextmenu')
+    expect(mockPopupContextMenu).toHaveBeenCalledTimes(1)
+    const items = mockPopupContextMenu.mock.calls.at(-1)?.[0] as AppMenuItem[]
+    expect(menuLabels(items)).toEqual([
+      t('context.expand_group'),
+      t('source.mark_all_read', '1'),
+      t('release.open_link'),
+      t('context.copy_link'),
+    ])
+
+    await triggerMenuItem(items, 'group-toggle')
+    await nextTick()
+    expect(wrapper.find('.repo-group-body').exists()).toBe(true)
+
+    await triggerMenuItem(items, 'group-mark-read')
+    expect(wrapper.emitted('mark-group-read')?.[0]).toEqual(['vuejs/core', [10]])
+
+    await triggerMenuItem(items, 'group-open-latest')
+    expect(openReleaseUrl).toHaveBeenCalledWith('https://github.com/vuejs/core/releases/tag/v3.5.0')
+
+    await triggerMenuItem(items, 'group-copy-latest')
+    expect(copyTextToClipboard).toHaveBeenCalledWith('https://github.com/vuejs/core/releases/tag/v3.5.0')
   })
 })

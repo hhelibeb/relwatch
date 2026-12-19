@@ -113,6 +113,7 @@ export type UsageEventKey =
   | 'agent.attach_file'
   | 'agent.drop_entity'
   | 'agent.drop_new_session'
+  | 'agent.send_selection'
   | 'agent.rpc_restart'
   | 'agent.find_open'
   | 'agent.copy_message'

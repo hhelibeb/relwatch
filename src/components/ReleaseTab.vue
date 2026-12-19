@@ -22,6 +22,7 @@ import { useBulkSelection } from '../composables/useBulkSelection'
 import { useReleaseDeepSearch } from '../composables/useReleaseDeepSearch'
 import { useReleaseDetailNav } from '../composables/useReleaseDetailNav'
 import { useListKeyboardNav } from '../composables/useListKeyboardNav'
+import { anchorPositionFromEvent, buildFlagMenuItems, popupContextMenu, type AppMenuItem } from '../composables/useAppContextMenu'
 import { track, type UsageEventKey } from '../composables/useUsageTracking'
 import { confirmAction, extractErrorMessage } from '../services/feedback'
 import { useUiStore } from '../stores/ui'
@@ -458,6 +459,50 @@ async function handleBulkDelete() {
   )
 }
 
+function handleBulkContextMenu(e: MouseEvent) {
+  const disabled = selectedCount.value === 0 || bulkBusy.value
+  const items: AppMenuItem[] = [
+    {
+      type: 'header',
+      id: 'release-bulk-title',
+      text: t('release.bulk_count', String(selectedCount.value)),
+    },
+    { type: 'separator' },
+    {
+      id: 'release-bulk-read',
+      text: t('release.bulk_read'),
+      iconHref: '/icons.svg#check-icon',
+      enabled: !disabled,
+      action: () => handleBulkStatus('clicked'),
+    },
+    {
+      id: 'release-bulk-ignore',
+      text: t('release.bulk_ignore'),
+      iconHref: '/icons.svg#ignore-icon',
+      enabled: !disabled,
+      action: () => handleBulkStatus('ignored'),
+    },
+    {
+      type: 'submenu',
+      id: 'release-bulk-flag',
+      text: t('release.bulk_flag'),
+      iconHref: '/icons.svg#flag-tag-icon',
+      enabled: !disabled,
+      items: buildFlagMenuItems(null, (f) => handleBulkFlag(f)),
+    },
+    { type: 'separator' },
+    {
+      id: 'release-bulk-delete',
+      text: t('release.bulk_delete'),
+      iconHref: '/icons.svg#trash-icon',
+      danger: true,
+      enabled: !disabled,
+      action: () => handleBulkDelete(),
+    },
+  ]
+  void popupContextMenu(items, { position: anchorPositionFromEvent(e) })
+}
+
 function closeFlagPopover() { flagPopoverOpen.value = false }
 onMounted(() => document.addEventListener('click', closeFlagPopover))
 onUnmounted(() => document.removeEventListener('click', closeFlagPopover))
@@ -611,6 +656,7 @@ onUnmounted(() => document.removeEventListener('click', closeFlagPopover))
       @update="emit('update')"
       @open-detail="openReleaseDetail"
       @toggle-select="toggleSelectRelease"
+      @bulk-context-menu="handleBulkContextMenu"
     />
 
     <ReleaseAggregatedList
@@ -630,6 +676,7 @@ onUnmounted(() => document.removeEventListener('click', closeFlagPopover))
       @open-detail="openReleaseDetail"
       @toggle-select="toggleSelectRelease"
       @mark-group-read="handleMarkGroupRead"
+      @bulk-context-menu="handleBulkContextMenu"
     />
 
     <template v-else-if="viewMode === 'calendar'">
@@ -645,6 +692,7 @@ onUnmounted(() => document.removeEventListener('click', closeFlagPopover))
         @update="emit('update')"
         @open-detail="openReleaseDetail"
         @toggle-select="toggleSelectRelease"
+        @bulk-context-menu="handleBulkContextMenu"
       />
       <ReleaseCalendar
         v-else

@@ -22,12 +22,26 @@ vi.mock('../api/releases', async (importOriginal) => {
 })
 vi.mock('../api/client', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../api/client')>()
-  return { ...actual, openReleaseUrl: vi.fn() }
+  return { ...actual, openReleaseUrl: vi.fn(), copyTextToClipboard: vi.fn().mockResolvedValue(undefined) }
+})
+const { mockPopupContextMenu } = vi.hoisted(() => ({
+  mockPopupContextMenu: vi.fn().mockResolvedValue(true),
+}))
+vi.mock('../composables/useAppContextMenu', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../composables/useAppContextMenu')>()
+  return { ...actual, popupContextMenu: mockPopupContextMenu }
 })
 
 import { addSource, removeSource, updateSource, batchUpdateSources, batchRemoveSources } from '../api/sources'
 import { checkSingleSource, markSourceReleasesRead } from '../api/releases'
 import { openReleaseUrl } from '../api/client'
+import type { AppMenuItem } from '../composables/useAppContextMenu'
+import { findMenuItem, triggerMenuItem } from './helpers/contextMenuMock'
+
+function lastContextMenuItems(): AppMenuItem[] {
+  const call = mockPopupContextMenu.mock.calls.at(-1)
+  return (call?.[0] ?? []) as AppMenuItem[]
+}
 
 const addSourceMock = vi.mocked(addSource)
 const removeSourceMock = vi.mocked(removeSource)
@@ -61,9 +75,6 @@ function mountSourceTab(
       showSourceTypeIcons: true,
       loading: opts.loading ?? false,
       loadError: opts.loadError ?? '',
-    },
-    global: {
-      stubs: { ContextMenu: true },
     },
   })
   mountedWrappers.push(wrapper)
@@ -267,15 +278,12 @@ describe('SourceTab — 添加 Source', () => {
 // ============ 删除单个 Source ============
 
 describe('SourceTab — 删除单个 Source', () => {
-  it('点击删除按钮，调用 removeSource 并 emit update', async () => {
+  it('点击更多菜单删除项，调用 removeSource 并 emit update', async () => {
     const source = createSource({ id: 5 })
     const { wrapper } = mountSourceTab([source])
 
-    const moreButton = wrapper.get('.btn-more')
-    await moreButton.trigger('click')
-
-    const deleteButton = wrapper.get('.dropdown-item-danger')
-    await deleteButton.trigger('click')
+    await wrapper.get('.btn-more').trigger('click')
+    await triggerMenuItem(lastContextMenuItems(), 'source-delete')
     await flushPromises()
 
     expect(removeSourceMock).toHaveBeenCalledWith(5)
@@ -287,11 +295,8 @@ describe('SourceTab — 删除单个 Source', () => {
     const source = createSource({ id: 5 })
     const { wrapper, showToast } = mountSourceTab([source])
 
-    const moreButton = wrapper.get('.btn-more')
-    await moreButton.trigger('click')
-
-    const deleteButton = wrapper.get('.dropdown-item-danger')
-    await deleteButton.trigger('click')
+    await wrapper.get('.btn-more').trigger('click')
+    await triggerMenuItem(lastContextMenuItems(), 'source-delete')
     await flushPromises()
 
     expect(showToast).toHaveBeenCalledWith(expect.stringContaining('Delete failed'))
@@ -340,45 +345,41 @@ describe('SourceTab — 启用/禁用 Source', () => {
 // ============ 静默/取消静默 ============
 
 describe('SourceTab — 静默/取消静默', () => {
-  it('点击静默按钮，调用 updateSource 设置 muted=true', async () => {
+  it('点击静默菜单项，调用 updateSource 设置 muted=true', async () => {
     const source = createSource({ id: 7, enabled: true, muted: false })
     const { wrapper } = mountSourceTab([source])
 
-    const moreButton = wrapper.get('.btn-more')
-    await moreButton.trigger('click')
-
-    const muteButton = wrapper.get('.dropdown-item')
-    await muteButton.trigger('click')
+    await wrapper.get('.btn-more').trigger('click')
+    const muteItem = findMenuItem(lastContextMenuItems(), 'source-mute')
+    expect(muteItem).toMatchObject({ type: 'check', checked: false, enabled: true })
+    await triggerMenuItem(lastContextMenuItems(), 'source-mute')
     await flushPromises()
 
     expect(updateSourceMock).toHaveBeenCalledWith(7, true, 60, true)
   })
 
-  it('已静默的 source 显示取消静默选项', async () => {
+  it('已静默的 source 显示已勾选的静默菜单项，点击取消静默', async () => {
     const source = createSource({ id: 7, enabled: true, muted: true })
     const { wrapper } = mountSourceTab([source])
 
     expect(wrapper.find('.source-status').exists()).toBe(true)
 
-    const moreButton = wrapper.get('.btn-more')
-    await moreButton.trigger('click')
-
-    const unmuteButton = wrapper.get('.dropdown-item')
-    await unmuteButton.trigger('click')
+    await wrapper.get('.btn-more').trigger('click')
+    const muteItem = findMenuItem(lastContextMenuItems(), 'source-mute')
+    expect(muteItem).toMatchObject({ type: 'check', checked: true, enabled: true, iconHref: '/icons.svg#bell-off-icon' })
+    await triggerMenuItem(lastContextMenuItems(), 'source-mute')
     await flushPromises()
 
     expect(updateSourceMock).toHaveBeenCalledWith(7, true, 60, false)
   })
 
-  it('disabled source 的静默按钮禁用', async () => {
+  it('disabled source 的静默菜单项禁用', async () => {
     const source = createSource({ id: 7, enabled: false, muted: false })
     const { wrapper } = mountSourceTab([source])
 
-    const moreButton = wrapper.get('.btn-more')
-    await moreButton.trigger('click')
-
-    const muteButton = wrapper.get('.dropdown-item')
-    expect(muteButton.attributes('disabled')).toBeDefined()
+    await wrapper.get('.btn-more').trigger('click')
+    const muteItem = findMenuItem(lastContextMenuItems(), 'source-mute')
+    expect(muteItem).toMatchObject({ enabled: false })
   })
 })
 
@@ -804,48 +805,38 @@ describe('SourceTab — 键盘导航', () => {
     expect(wrapper.find('.sort-dropdown').exists()).toBe(false)
   })
 
-  it('更多按钮：Enter 打开面板', async () => {
-    const source = createSource()
-    const { wrapper } = mountSourceTab([source])
-    const moreButton = wrapper.get('.btn-more')
-
-    await moreButton.trigger('keydown', { key: 'Enter' })
-    expect(wrapper.find('.dropdown-more-panel').exists()).toBe(true)
-  })
-
-  it('更多按钮：Escape 关闭面板', async () => {
-    const source = createSource()
-    const { wrapper } = mountSourceTab([source])
-    const moreButton = wrapper.get('.btn-more')
-
-    await moreButton.trigger('click')
-    expect(wrapper.find('.dropdown-more-panel').exists()).toBe(true)
-
-    await moreButton.trigger('keydown', { key: 'Escape' })
-    expect(wrapper.find('.dropdown-more-panel').exists()).toBe(false)
-  })
-
-  it('更多按钮：ArrowDown 打开面板', async () => {
+  it('更多按钮：ArrowDown / ContextMenu 弹出上下文菜单', async () => {
     const source = createSource()
     const { wrapper } = mountSourceTab([source])
     const moreButton = wrapper.get('.btn-more')
 
     await moreButton.trigger('keydown', { key: 'ArrowDown' })
-    expect(wrapper.find('.dropdown-more-panel').exists()).toBe(true)
+    expect(mockPopupContextMenu).toHaveBeenCalledTimes(1)
+
+    await moreButton.trigger('keydown', { key: 'ContextMenu' })
+    expect(mockPopupContextMenu).toHaveBeenCalledTimes(2)
   })
 
-  it('点击文档其他位置关闭更多面板', async () => {
-    const source = createSource()
-    const { wrapper } = mountSourceTab([source])
-    const moreButton = wrapper.get('.btn-more')
+  it('监控源整卡右键弹出同一份菜单；多选态在已选项上右键弹出批量菜单', async () => {
+    const s1 = createSource({ id: 1 })
+    const s2 = createSource({ id: 2, repo: 'vite' })
+    const { wrapper } = mountSourceTab([s1, s2])
 
-    await moreButton.trigger('click')
-    expect(wrapper.find('.dropdown-more-panel').exists()).toBe(true)
+    await wrapper.findAll('.source-item')[0].trigger('contextmenu')
+    expect(mockPopupContextMenu).toHaveBeenCalledTimes(1)
+    expect(findMenuItem(lastContextMenuItems(), 'source-delete')).toBeTruthy()
 
-    await document.dispatchEvent(new Event('click'))
-    await flushPromises()
+    // 进入批量选择并勾选第一项后右键 → 批量菜单
+    await wrapper.get('.btn-mode-toggle').trigger('click')
+    // 直接点击工具栏中的选择按钮
+    const selectBtn = wrapper.findAll('button').find((b) => b.text().includes(t('source.select')))!
+    await selectBtn.trigger('click')
+    await wrapper.findAll('.source-checkbox input')[0].trigger('change')
 
-    expect(wrapper.find('.dropdown-more-panel').exists()).toBe(false)
+    mockPopupContextMenu.mockClear()
+    await wrapper.findAll('.source-item')[0].trigger('contextmenu')
+    expect(mockPopupContextMenu).toHaveBeenCalledTimes(1)
+    expect(findMenuItem(lastContextMenuItems(), 'source-bulk-pause')).toBeTruthy()
   })
 })
 
@@ -1120,10 +1111,11 @@ describe('SourceTab — 选择模式批量操作（组件级）', () => {
     })
 
     await wrapper.get('.btn-more').trigger('click')
-    const markBtn = wrapper.findAll('.dropdown-item').find(b => b.text().includes(t('source.mark_all_read', '3')))!
-    expect(markBtn).toBeTruthy()
+    const markItem = findMenuItem(lastContextMenuItems(), 'source-mark-all-read')
+    expect(markItem).toBeTruthy()
+    expect(markItem && 'text' in markItem ? markItem.text : '').toContain(t('source.mark_all_read', '3'))
 
-    await markBtn.trigger('click')
+    await triggerMenuItem(lastContextMenuItems(), 'source-mark-all-read')
     await flushPromises()
 
     expect(confirmMock).toHaveBeenCalledWith(
@@ -1210,20 +1202,19 @@ describe('SourceTab — 按来源排序', () => {
   })
 })
 
-// ============ toggleMore 切换 ============
+// ============ 更多菜单 ============
 
-describe('SourceTab — 更多菜单切换', () => {
-  it('点击更多按钮打开面板，再次点击关闭', async () => {
+describe('SourceTab — 更多菜单', () => {
+  it('点击更多按钮弹出统一菜单并绑定 toggleEl 以支持再次点击收起', async () => {
     const source = createSource()
     const { wrapper } = mountSourceTab([source])
 
-    const moreButton = wrapper.get('.btn-more')
-
-    await moreButton.trigger('click')
-    expect(wrapper.find('.dropdown-more-panel').exists()).toBe(true)
-
-    await moreButton.trigger('click')
-    expect(wrapper.find('.dropdown-more-panel').exists()).toBe(false)
+    const moreBtn = wrapper.get('.btn-more')
+    await moreBtn.trigger('click')
+    expect(mockPopupContextMenu).toHaveBeenCalledTimes(1)
+    expect(mockPopupContextMenu.mock.calls[0][1]).toMatchObject({
+      toggleEl: moreBtn.element,
+    })
   })
 })
 
@@ -1251,40 +1242,36 @@ describe('SourceTab — YouTube 源显示名', () => {
   })
 })
 
-// ============ 源设置（更多面板：按源开关）============
-// 面板内不应再有单源「检查间隔」输入框：调度只读全局轮询周期，该列存量值均为建表默认值。
-
+// ============ 源设置（子菜单：按源开关）============
 describe('SourceTab — 源设置', () => {
-  async function openMore(wrapper: ReturnType<typeof mountSourceTab>['wrapper']) {
+  async function openMoreMenu(wrapper: ReturnType<typeof mountSourceTab>['wrapper']) {
     await wrapper.get('.btn-more').trigger('click')
-    return wrapper.get('.dropdown-more-panel')
+    return lastContextMenuItems()
   }
 
-  it('面板内只有按源开关，不再有检查间隔输入框', async () => {
+  it('子菜单内包含按源开关（拉取历史 / 检查预发布）', async () => {
     const { wrapper } = mountSourceTab([createSource()])
-    const panel = await openMore(wrapper)
+    const items = await openMoreMenu(wrapper)
 
-    expect(panel.text()).toContain(t('source.settings_title'))
-    expect(panel.text()).toContain(t('source.fetch_history'))
-    expect(panel.text()).toContain(t('source.check_prereleases'))
-    expect(panel.find('input[type="number"]').exists()).toBe(false)
+    expect(findMenuItem(items, 'source-settings')).toBeTruthy()
+    expect(findMenuItem(items, 'source-flag-fetch_history')).toBeTruthy()
+    expect(findMenuItem(items, 'source-flag-check_prereleases')).toBeTruthy()
   })
 
   it('非 GitHub 源不显示预发布开关（该开关只有 GitHub 适配器读）', async () => {
     const { wrapper } = mountSourceTab([createSource({ source_type: 'huggingface', repo: '' })])
-    const panel = await openMore(wrapper)
+    const items = await openMoreMenu(wrapper)
 
-    expect(panel.text()).toContain(t('source.fetch_history'))
-    expect(panel.text()).not.toContain(t('source.check_prereleases'))
+    expect(findMenuItem(items, 'source-flag-fetch_history')).toBeTruthy()
+    expect(findMenuItem(items, 'source-flag-check_prereleases')).toBeUndefined()
   })
 
   it('改按源开关：写进 config 且保留 YouTube 订阅键', async () => {
     const source = createSource({ config: JSON.stringify({ videos: true, live: false, posts: false }) })
     const { wrapper } = mountSourceTab([source])
-    const panel = await openMore(wrapper)
+    const items = await openMoreMenu(wrapper)
 
-    const selects = panel.findAll('select')
-    await selects[0].setValue('on')
+    await triggerMenuItem(items, 'source-flag-fetch_history-on')
 
     const call = updateSourceMock.mock.calls.at(-1)!
     expect(JSON.parse(call[4] as string)).toEqual({
@@ -1298,9 +1285,9 @@ describe('SourceTab — 源设置', () => {
   it('选「跟随全局」时从 config 中删除该键', async () => {
     const source = createSource({ config: JSON.stringify({ fetch_history: true, videos: true }) })
     const { wrapper } = mountSourceTab([source])
-    const panel = await openMore(wrapper)
+    const items = await openMoreMenu(wrapper)
 
-    await panel.findAll('select')[0].setValue('global')
+    await triggerMenuItem(items, 'source-flag-fetch_history-global')
 
     const call = updateSourceMock.mock.calls.at(-1)!
     expect(JSON.parse(call[4] as string)).toEqual({ videos: true })
@@ -1309,9 +1296,9 @@ describe('SourceTab — 源设置', () => {
   it('保存失败时弹出错误提示', async () => {
     updateSourceMock.mockRejectedValueOnce(new Error('boom'))
     const { wrapper, showToast } = mountSourceTab([createSource()])
-    const panel = await openMore(wrapper)
+    const items = await openMoreMenu(wrapper)
 
-    await panel.findAll('select')[0].setValue('off')
+    await triggerMenuItem(items, 'source-flag-fetch_history-off')
     await flushPromises()
 
     expect(showToast).toHaveBeenCalled()

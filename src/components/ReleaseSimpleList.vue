@@ -31,6 +31,7 @@ const emit = defineEmits<{
   'clear-search': []
   'clear-filters': []
   'toggle-select': [releaseId: number, shiftKey: boolean]
+  'bulk-context-menu': [e: MouseEvent]
 }>()
 
 // 空态分三级：因成因不同，文案与出口也不同（首次为空 / 搜索无结果 / 筛选无结果）
@@ -183,6 +184,7 @@ defineExpose({ focusReleaseId, moveSelection, selectFirst, openSelected })
           @update="emit('update')"
           @open-detail="(release) => emit('open-detail', release, sortedReleases)"
           @toggle-select="(id, shift) => emit('toggle-select', id, shift)"
+          @bulk-context-menu="emit('bulk-context-menu', $event)"
         />
       </template>
     </VirtualList>

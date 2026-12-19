@@ -3,7 +3,6 @@ import { ref, computed, watch, nextTick, onMounted, onUnmounted } from 'vue'
 import BaseModal from './ui/BaseModal.vue'
 import AppIcon from './ui/AppIcon.vue'
 import MarkdownContent from './common/MarkdownContent.vue'
-import ContextMenu, { type ContextMenuItem } from './common/ContextMenu.vue'
 import ImageLightbox from './common/ImageLightbox.vue'
 import FindBar from './common/FindBar.vue'
 import { useUiStore } from '../stores/ui'
@@ -14,7 +13,8 @@ import { extractErrorMessage } from '../services/feedback'
 import { type ReleaseInfo } from '../api/releases'
 import { openReleaseUrl, copyTextToClipboard } from '../api/client'
 import { useDragResize, type ResizeDir } from '../composables/useDragResize'
-import { registerCloser, unregisterCloser, closeAllContextMenus } from '../composables/contextMenuBus'
+import { registerCloser, unregisterCloser } from '../composables/contextMenuBus'
+import { activeAppMenu, anchorPositionFromEvent, popupContextMenu, type AppMenuItem } from '../composables/useAppContextMenu'
 import { track } from '../composables/useUsageTracking'
 import { useReleaseActions } from '../composables/useReleaseActions'
 import { useReleaseTranslate } from '../composables/useReleaseTranslate'
@@ -64,66 +64,10 @@ const { startDrag, startResize } = useDragResize(modalEl, {
 const resizeDirs: ResizeDir[] = ['n', 's', 'e', 'w', 'ne', 'nw', 'se', 'sw']
 
 // ========== 正文右键菜单 ==========
-// 应用全局的 contextmenu 处理对弹窗无效（全局菜单层级低于弹窗 overlay，会被遮挡），
-// 弹窗自行提供一套：按右键落点区分链接 / 图片 / 文本选区。
-type BodyMenuState = {
-  x: number
-  y: number
-  kind: 'link' | 'image' | 'text'
-  link?: string
-  imgSrc?: string
-  selection?: string
-}
-const bodyMenu = ref<BodyMenuState | null>(null)
-
-const bodyMenuItems = computed<ContextMenuItem[]>(() => {
-  const m = bodyMenu.value
-  if (!m) return []
-  if (m.kind === 'link') {
-    return [
-      { id: 'openLink', label: t('context.open') },
-      { id: 'copyLink', label: t('context.copy_link') },
-    ]
-  }
-  if (m.kind === 'image') {
-    return [
-      { id: 'copyImage', label: t('context.copy_image') },
-      { id: 'copyImageLink', label: t('context.copy_image_link') },
-      { id: 'openImage', label: t('context.open') },
-    ]
-  }
-  return m.selection
-    ? [{ id: 'copySelection', label: t('context.copy') }]
-    : [{ id: 'copyContent', label: t('context.copy_content') }]
-})
-
-function closeBodyMenu() {
-  bodyMenu.value = null
-}
-
-
+// 按右键落点区分链接 / 图片 / 文本选区 / 空白全文；划词时可一键附带当前版本上下文发送到 Agent。
 function handleClose() {
   track('release.detail_close')
   emit('close')
-}
-
-function handleBodyContextMenu(e: MouseEvent) {
-  const target = e.target as HTMLElement
-  closeAllContextMenus()
-  const anchor = target.closest('a[href]') as HTMLAnchorElement | null
-  if (anchor && /^https?:\/\//i.test(anchor.href)) {
-    bodyMenu.value = { x: e.clientX, y: e.clientY, kind: 'link', link: anchor.href }
-    return
-  }
-  const img = target.closest('img[src]') as HTMLImageElement | null
-  if (img && /^https?:\/\//i.test(img.src)) {
-    // 正文图片 src 已改写为 media 网关地址；右键动作（打开/复制链接/复制图片）
-    // 都应对原始图片进行，故还原后再存入菜单
-    bodyMenu.value = { x: e.clientX, y: e.clientY, kind: 'image', imgSrc: fromMediaUrl(img.src) }
-    return
-  }
-  const selection = window.getSelection()?.toString() ?? ''
-  bodyMenu.value = { x: e.clientX, y: e.clientY, kind: 'text', selection }
 }
 
 async function copyText(text: string) {
@@ -135,48 +79,133 @@ async function copyText(text: string) {
   }
 }
 
-async function handleBodyMenuAction(actionId: string) {
-  const m = bodyMenu.value
-  if (!m) return
-  bodyMenu.value = null
-  switch (actionId) {
-    case 'openLink':
-      if (m.link) {
-        track('release.open_link')
-        openReleaseUrl(m.link)
-      }
-      break
-    case 'copyLink':
-      if (m.link) {
-        track('release.copy_link')
-        await copyText(m.link)
-      }
-      break
-    case 'openImage':
-      if (m.imgSrc) {
-        track('release.open_image')
-        openReleaseUrl(m.imgSrc)
-      }
-      break
-    case 'copyImageLink':
-      if (m.imgSrc) {
-        track('release.copy_image_link')
-        await copyText(m.imgSrc)
-      }
-      break
-    case 'copyImage':
-      await copyImage(m.imgSrc)
-      break
-    case 'copySelection':
-      if (m.selection) {
-        track('release.copy_selection')
-        await copyText(m.selection)
-      }
-      break
-    case 'copyContent':
-      await handleCopyContent()
-      break
+function handleSendSelectionToAgent(selection: string) {
+  const trimmed = selection.trim()
+  if (!trimmed || !agentEnabled.value) return
+  track('agent.send_selection')
+  openAgentWorkspace({
+    entities: [{ kind: 'release', id: props.release.id }],
+    text: trimmed,
+  })
+  emit('close')
+}
+
+function handleBodyContextMenu(e: MouseEvent) {
+  const target = e.target as HTMLElement
+  const position = anchorPositionFromEvent(e)
+  const anchor = target.closest('a[href]') as HTMLAnchorElement | null
+  if (anchor && /^https?:\/\//i.test(anchor.href)) {
+    const link = anchor.href
+    void popupContextMenu(
+      [
+        {
+          id: 'detail-open-link',
+          text: t('context.open'),
+          iconHref: '/icons.svg#link-icon',
+          action: () => {
+            track('release.open_link')
+            openReleaseUrl(link)
+          },
+        },
+        {
+          id: 'detail-copy-link',
+          text: t('context.copy_link'),
+          iconHref: '/icons.svg#copy-icon',
+          action: async () => {
+            track('release.copy_link')
+            await copyText(link)
+          },
+        },
+      ],
+      { position },
+    )
+    return
   }
+
+  const img = target.closest('img[src]') as HTMLImageElement | null
+  if (img && /^https?:\/\//i.test(img.src)) {
+    // 正文图片 src 已改写为 media 网关地址；右键动作应对原始图片进行
+    const imgSrc = fromMediaUrl(img.src)
+    void popupContextMenu(
+      [
+        { id: 'detail-copy-image', text: t('context.copy_image'), iconHref: '/icons.svg#copy-icon', action: () => copyImage(imgSrc) },
+        {
+          id: 'detail-copy-image-link',
+          text: t('context.copy_image_link'),
+          iconHref: '/icons.svg#copy-icon',
+          action: async () => {
+            track('release.copy_image_link')
+            await copyText(imgSrc)
+          },
+        },
+        {
+          id: 'detail-open-image',
+          text: t('context.open'),
+          iconHref: '/icons.svg#link-icon',
+          action: () => {
+            track('release.open_image')
+            openReleaseUrl(imgSrc)
+          },
+        },
+      ],
+      { position },
+    )
+    return
+  }
+
+  const selection = window.getSelection()?.toString() ?? ''
+  if (selection.trim()) {
+    const items: AppMenuItem[] = [
+      {
+        id: 'detail-copy-selection',
+        text: t('context.copy'),
+        iconHref: '/icons.svg#copy-icon',
+        accelerator: 'CmdOrCtrl+C',
+        action: async () => {
+          track('release.copy_selection')
+          await copyText(selection)
+        },
+      },
+    ]
+    if (agentEnabled.value) {
+      items.push({
+        id: 'detail-send-selection-agent',
+        text: t('context.send_selection_to_agent'),
+        iconHref: '/icons.svg#agent-icon',
+        action: () => handleSendSelectionToAgent(selection),
+      })
+    }
+    void popupContextMenu(items, { position })
+    return
+  }
+
+  const items: AppMenuItem[] = []
+  if (currentContent.value) {
+    items.push({
+      id: 'detail-copy-content',
+      text: t('context.copy_content'),
+      iconHref: '/icons.svg#copy-icon',
+      action: () => handleCopyContent(),
+    })
+  }
+  if (canTranslate.value) {
+    items.push({
+      id: 'detail-translate',
+      text: t('context.translate'),
+      iconHref: '/icons.svg#language-icon',
+      enabled: !translating.value,
+      action: () => handleTranslateRelease(),
+    })
+  }
+  if (agentEnabled.value) {
+    items.push({
+      id: 'detail-send-agent',
+      text: t('agent.send_to'),
+      iconHref: '/icons.svg#agent-icon',
+      action: () => handleSendToAgent(),
+    })
+  }
+  void popupContextMenu(items, { position })
 }
 
 // ========== 显示模式切换：摘要 / 译文 / 原文 ==========
@@ -343,10 +372,6 @@ const statusGroup = computed<StatusGroup>(() => {
 })
 
 function handleModalEscape() {
-  if (bodyMenu.value) {
-    closeBodyMenu()
-    return
-  }
   if (flagPopoverOpen.value) {
     flagPopoverOpen.value = false
     return
@@ -359,31 +384,29 @@ function handleModalEscape() {
 }
 
 function handleModalKeydown(e: KeyboardEvent) {
+  if (activeAppMenu.value) return
   if (e.key === 'F3' && findOpen.value) {
     e.preventDefault()
     if (e.shiftKey) prevFindMatch()
     else nextFindMatch()
   } else if (e.key === 'ArrowLeft' && props.hasPrev) {
-    if (bodyMenu.value || isEditableTarget(e.target)) return
+    if (isEditableTarget(e.target)) return
     emit('navigate', -1)
   } else if (e.key === 'ArrowRight' && props.hasNext) {
-    if (bodyMenu.value || isEditableTarget(e.target)) return
+    if (isEditableTarget(e.target)) return
     emit('navigate', 1)
   }
 }
 
 function closeTransientMenus() {
-  closeBodyMenu()
   flagPopoverOpen.value = false
 }
 
 onMounted(() => {
   registerCloser(closeTransientMenus)
-  document.addEventListener('click', closeBodyMenu)
 })
 onUnmounted(() => {
   unregisterCloser(closeTransientMenus)
-  document.removeEventListener('click', closeBodyMenu)
 })
 
 // HF 源 tag_name 已含组织名，不重复显示 owner/repo 前缀（注册表能力声明）
@@ -453,7 +476,7 @@ function toggleFind() {
     overlay-class="release-detail-overlay"
     modal-class="release-detail-modal"
     :auto-focus="false"
-    :trap-focus="!bodyMenu && !lightbox"
+    :trap-focus="!lightbox && !activeAppMenu"
     :on-escape="handleModalEscape"
     :on-keydown="handleModalKeydown"
     @close="handleClose"
@@ -594,14 +617,6 @@ function toggleFind() {
     ></div>
 
     <template #overlay-extra>
-      <ContextMenu
-        v-if="bodyMenu"
-        :x="bodyMenu.x"
-        :y="bodyMenu.y"
-        :items="bodyMenuItems"
-        @action="handleBodyMenuAction"
-        @close="closeBodyMenu"
-      />
       <ImageLightbox
         v-if="lightbox"
         :src="lightbox.src"

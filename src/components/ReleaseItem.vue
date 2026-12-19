@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref, watch, type ComponentPublicInstance } from 'vue'
 import { storeToRefs } from 'pinia'
-import ContextMenu, { type ContextMenuItem } from './common/ContextMenu.vue'
 import ImageLightbox from './common/ImageLightbox.vue'
 import BaseTooltip from './ui/BaseTooltip.vue'
 import ReleaseVideoCardBody from './release/ReleaseVideoCardBody.vue'
@@ -12,10 +11,15 @@ import { t, getLocale } from '../i18n'
 import { formatDate, formatDateNoSeconds, formatDateShort, isReadStatus, isUnreadStatus, statusClass, statusLabel, tokenizeQuery, SNOOZE_MINUTES, type BodyIndex } from '../utils'
 import { collectQueryRanges, registerHighlightRanges, unregisterHighlightOwner, searchHighlightSupported, extractBodySnippet } from '../utils/searchHighlight'
 import { releaseDisplayTitle, releaseImportanceText, releaseImportanceClass, canTranslateRelease, releaseTitleRedundant } from '../utils/releaseDisplay'
-import { FLAG_ITEMS } from '../utils/releaseFlag'
 import { formatCompactCount, formatVideoDuration, formatViewCount, parseVideoMeta, type VideoMeta } from '../utils/releaseMeta'
 import { mediaUrlOrEmpty } from '../utils/imageProxy'
-import { registerCloser, unregisterCloser, closeAllContextMenus, isTransientUiInvalidated } from '../composables/contextMenuBus'
+import { registerCloser, unregisterCloser, isTransientUiInvalidated } from '../composables/contextMenuBus'
+import {
+  anchorPositionFromEvent,
+  buildFlagMenuItems,
+  popupContextMenu,
+  type AppMenuItem,
+} from '../composables/useAppContextMenu'
 import { track } from '../composables/useUsageTracking'
 import { useLineClamp } from '../composables/useLineClamp'
 import { useReleaseActions } from '../composables/useReleaseActions'
@@ -42,6 +46,7 @@ const emit = defineEmits<{
   update: []
   'open-detail': [release: ReleaseInfo]
   'toggle-select': [releaseId: number, shiftKey: boolean]
+  'bulk-context-menu': [e: MouseEvent]
 }>()
 
 const ui = useUiStore()
@@ -79,7 +84,7 @@ function onSelectCheckboxClick(e: MouseEvent) {
 const { translating, handleTranslateRelease } = useReleaseTranslate({
   release: () => props.release,
   showToast,
-  onStart: () => { summaryContextMenu.value = null },
+  onStart: () => {},
   onSuccess: () => emit('update'),
 })
 
@@ -152,92 +157,33 @@ function hideSummaryTooltip() {
 }
 
 // ── 右键菜单与旗标菜单 ──
-const contextMenu = ref<{ x: number; y: number; url: string; releaseId: number; onCover?: boolean } | null>(null)
-const summaryContextMenu = ref<{ x: number; y: number; text: string } | null>(null)
-const flagMenu = ref<{ x: number; y: number } | null>(null)
 const flagButtonRef = ref<HTMLButtonElement | null>(null)
-let flagMenuKeyboardOpened = false
 
 function closeMenus() {
-  if (flagMenu.value && flagMenuKeyboardOpened) {
-    flagMenuKeyboardOpened = false
-    void nextTick(() => flagButtonRef.value?.focus())
-  }
-  contextMenu.value = null
-  flagMenu.value = null
-  summaryContextMenu.value = null
   summaryTooltip.value = null
   hfHoverTooltip.value = null
 }
 
 const canTranslate = computed(() => canTranslateRelease(props.release, aiEnabled.value))
-
-function sendToAgentItem(): ContextMenuItem | null {
-  if (!agentEnabled.value) return null
-  return { id: 'sendToAgent', label: t('agent.send_to') }
-}
-
-const summaryMenuItems = computed<ContextMenuItem[]>(() => {
-  const items: ContextMenuItem[] = []
-  if (canOpenDetail.value) items.push({ id: 'readFull', label: t('release.read_full') })
-  items.push({ id: 'copyContent', label: t('context.copy_content') })
-  if (canTranslate.value) items.push({ id: 'translate', label: t('context.translate') })
-  const agentItem = sendToAgentItem()
-  if (agentItem) items.push(agentItem)
-  return items
-})
-
 const DEFAULT_FLAG = 1
 
-const releaseMenuItems = computed<ContextMenuItem[]>(() => {
-  const items: ContextMenuItem[] = [
-    { id: 'openLink', label: t('context.open') },
-    { id: 'copyLink', label: t('context.copy_link') },
-  ]
-  if (contextMenu.value?.onCover && coverSourceUrl.value) {
-    items.push({ id: 'copyCoverImage', label: t('context.copy_cover_image') })
-    items.push({ id: 'copyCoverLink', label: t('context.copy_cover_image_link') })
-    items.push({ id: 'openCoverImage', label: t('context.open_cover_image') })
-  }
-  items.push({ id: 'divider-actions', label: '', divider: true })
-  const agentItem = sendToAgentItem()
-  if (agentItem) items.push(agentItem)
-  items.push({ id: 'deleteRelease', label: t('context.delete_release') })
-  return items
-})
-
-function handleSummaryContextMenu(e: MouseEvent, text: string | null) {
-  if (!text) return
-  closeAllContextMenus()
-  summaryContextMenu.value = { x: e.clientX, y: e.clientY, text }
-}
-
 async function handleCopySummary() {
-  if (!summaryContextMenu.value?.text) return
+  const text = previewContent.value
+  if (!text) return
   track('release.copy_content')
   try {
-    await copyTextToClipboard(summaryContextMenu.value.text)
+    await copyTextToClipboard(text)
   } catch (e: unknown) {
     showToast(t('release.copy_failed') + extractErrorMessage(e))
   }
-  summaryContextMenu.value = null
-}
-
-function handleSummaryMenuAction(actionId: string) {
-  if (actionId === 'readFull') openDetail()
-  else if (actionId === 'copyContent') void handleCopySummary()
-  else if (actionId === 'translate') void handleTranslateRelease()
-  else if (actionId === 'sendToAgent') handleSendToAgent()
 }
 
 async function handleDeleteRelease() {
-  const releaseId = contextMenu.value?.releaseId
-  if (releaseId === undefined) return
   closeMenus()
   track('release.delete')
   isUpdating.value = true
   try {
-    await deleteRelease(releaseId)
+    await deleteRelease(props.release.id)
     showToast(t('release.deleted_toast'))
     emit('update')
   } catch (e: unknown) {
@@ -245,16 +191,6 @@ async function handleDeleteRelease() {
   } finally {
     isUpdating.value = false
   }
-}
-
-async function handleReleaseMenuAction(actionId: string) {
-  if (actionId === 'openLink') handleOpenLink()
-  else if (actionId === 'copyLink') void handleCopyLink()
-  else if (actionId === 'copyCoverImage') void handleCopyCoverImage()
-  else if (actionId === 'copyCoverLink') void handleCopyCoverLink()
-  else if (actionId === 'openCoverImage') handleOpenCoverImage()
-  else if (actionId === 'sendToAgent') handleSendToAgent()
-  else if (actionId === 'deleteRelease') void handleDeleteRelease()
 }
 
 function toggleFlag() {
@@ -267,59 +203,134 @@ function handleDragStart(e: DragEvent) {
   if (e.dataTransfer) e.dataTransfer.effectAllowed = 'copy'
 }
 
-function releaseContextMenu(e: MouseEvent, url: string, onCover = false) {
-  closeAllContextMenus()
-  contextMenu.value = { x: e.clientX, y: e.clientY, url, releaseId: props.release.id, onCover }
+function buildReleaseMenuItems(onCover = false): AppMenuItem[] {
+  const items: AppMenuItem[] = []
+  if (canOpenDetail.value) {
+    items.push({ id: 'readFull', text: t('release.read_full'), iconHref: '/icons.svg#documentation-icon', action: () => openDetail() })
+  }
+  items.push(
+    { id: 'openLink', text: t('release.open_link'), iconHref: '/icons.svg#link-icon', action: () => handleOpenLink() },
+    { id: 'copyLink', text: t('context.copy_link'), iconHref: '/icons.svg#copy-icon', action: () => handleCopyLink() },
+    { type: 'separator' },
+  )
+
+  if (isUnreadStatus(props.release.notification_status, props.release.snooze_until)) {
+    items.push({
+      id: 'markRead',
+      text: t('release.mark_read'),
+      iconHref: '/icons.svg#check-icon',
+      enabled: !isUpdating.value,
+      action: () => updateReleaseStatus(props.release, 'clicked'),
+    })
+  }
+  if (isUnreadStatus(props.release.notification_status)) {
+    items.push({
+      id: 'ignore',
+      text: t('release.ignore'),
+      iconHref: '/icons.svg#ignore-icon',
+      enabled: !isUpdating.value,
+      action: () => updateReleaseStatus(props.release, 'ignored'),
+    })
+  }
+  if (isReadStatus(props.release.notification_status)) {
+    items.push({
+      id: 'snooze',
+      text: t('release.snooze'),
+      iconHref: '/icons.svg#bell-icon',
+      enabled: !isUpdating.value,
+      action: () => updateReleaseStatus(props.release, 'snoozed', SNOOZE_MINUTES),
+    })
+  }
+
+  items.push({
+    type: 'submenu',
+    id: 'flag-submenu',
+    text: t('release.flag'),
+    iconHref: '/icons.svg#flag-tag-icon',
+    iconColor: flagColor.value ?? undefined,
+    enabled: !isUpdating.value,
+    items: buildFlagMenuItems(props.release.flag, (f) => applyFlag(f)),
+  })
+
+  items.push({ type: 'separator' })
+  if (previewContent.value) {
+    items.push({ id: 'copyContent', text: t('context.copy_content'), iconHref: '/icons.svg#copy-icon', action: () => handleCopySummary() })
+  }
+  if (canTranslate.value) {
+    items.push({
+      id: 'translate',
+      text: t('context.translate'),
+      iconHref: '/icons.svg#language-icon',
+      enabled: !translating.value,
+      action: () => handleTranslateRelease(),
+    })
+  }
+  if (agentEnabled.value) {
+    items.push({ id: 'sendToAgent', text: t('agent.send_to'), iconHref: '/icons.svg#agent-icon', action: () => handleSendToAgent() })
+  }
+
+  if (onCover && coverSourceUrl.value) {
+    items.push(
+      { type: 'separator' },
+      { id: 'openCoverImage', text: t('context.open_cover_image'), iconHref: '/icons.svg#link-icon', action: () => handleOpenCoverImage() },
+      { id: 'copyCoverImage', text: t('context.copy_cover_image'), iconHref: '/icons.svg#copy-icon', action: () => handleCopyCoverImage() },
+      { id: 'copyCoverLink', text: t('context.copy_cover_image_link'), iconHref: '/icons.svg#copy-icon', action: () => handleCopyCoverLink() },
+    )
+  }
+
+  items.push(
+    { type: 'separator' },
+    {
+      id: 'deleteRelease',
+      text: t('context.delete_release'),
+      iconHref: '/icons.svg#trash-icon',
+      danger: true,
+      enabled: !isUpdating.value,
+      action: () => handleDeleteRelease(),
+    },
+  )
+  return items
 }
 
-function openFlagMenuAt(x: number, y: number, byKeyboard = false) {
-  closeAllContextMenus()
-  flagMenuKeyboardOpened = byKeyboard
-  flagMenu.value = { x, y }
+function handleCardContextMenu(e: MouseEvent, onCover = false) {
+  if (window.getSelection()?.toString().trim()) return
+  e.preventDefault()
+  e.stopPropagation()
+  if (props.selectable && props.checked) {
+    emit('bulk-context-menu', e)
+    return
+  }
+  void popupContextMenu(buildReleaseMenuItems(onCover), { position: anchorPositionFromEvent(e) })
 }
 
-function openFlagMenu(e: MouseEvent) {
-  openFlagMenuAt(e.clientX, e.clientY)
+function openFlagMenu(e: MouseEvent | KeyboardEvent) {
+  const isKeyboard = e instanceof KeyboardEvent
+  const position = anchorPositionFromEvent(e, flagButtonRef.value, { preferAnchor: isKeyboard })
+  void popupContextMenu(
+    buildFlagMenuItems(props.release.flag, (f) => applyFlag(f)),
+    { position, returnFocusEl: isKeyboard ? flagButtonRef.value : null },
+  )
 }
 
 function handleFlagTriggerKeydown(e: KeyboardEvent) {
   if (e.key !== 'ArrowDown' && e.key !== 'ContextMenu' && !(e.shiftKey && e.key === 'F10')) return
   e.preventDefault()
   e.stopPropagation()
-  const rect = (e.currentTarget as HTMLElement).getBoundingClientRect()
-  openFlagMenuAt(rect.left, rect.bottom, true)
-}
-
-const flagMenuItems = computed<ContextMenuItem[]>(() => {
-  const items: ContextMenuItem[] = FLAG_ITEMS.map((f) => ({
-    id: `flag-${f.value}`,
-    label: t(f.labelKey),
-    iconHref: '/icons.svg#flag-tag-icon',
-    color: f.color,
-    checked: props.release.flag === f.value,
-  }))
-  if (flagged.value) items.push({ id: 'flag-clear', label: t('release.flag_clear') })
-  return items
-})
-
-function handleFlagMenuAction(actionId: string) {
-  if (actionId === 'flag-clear') void applyFlag(0)
-  else if (actionId.startsWith('flag-')) void applyFlag(Number(actionId.slice(5)))
+  openFlagMenu(e)
 }
 
 async function handleCopyLink() {
   track('release.copy_link')
   try {
-    await copyTextToClipboard(contextMenu.value!.url)
+    await copyTextToClipboard(props.release.html_url)
   } catch (e: unknown) {
     showToast(t('release.copy_failed') + extractErrorMessage(e))
   }
-  closeMenus()
 }
 
 function handleOpenLink() {
-  void openReleaseUrl(contextMenu.value!.url)
-  closeMenus()
+  track('release.open_link')
+  void openReleaseUrl(props.release.html_url)
 }
 
 async function handleCopyCoverImage() {
@@ -528,6 +539,7 @@ onUnmounted(() => {
     ]"
     :draggable="agentEnabled && agentPanelOpen && !props.selectable"
     @dragstart="handleDragStart"
+    @contextmenu="handleCardContextMenu($event)"
   >
     <div class="release-header">
       <div class="release-heading">
@@ -593,7 +605,6 @@ onUnmounted(() => {
           :disabled="isUpdating"
           :title="flagTitle"
           aria-haspopup="menu"
-          :aria-expanded="flagMenu !== null"
           @click="toggleFlag"
           @contextmenu.prevent.stop="openFlagMenu"
           @keydown="handleFlagTriggerKeydown"
@@ -605,7 +616,6 @@ onUnmounted(() => {
           :disabled="isUpdating"
           :title="t('release.open_link')"
           @click="handleGoRelease(release)"
-          @contextmenu.prevent.stop="releaseContextMenu($event, release.html_url)"
         >
           <svg><use href="/icons.svg#link-icon" /></svg>
         </button>
@@ -629,9 +639,8 @@ onUnmounted(() => {
       :can-open-detail="canOpenDetail"
       :is-updating="isUpdating"
       @open-link="handleGoRelease(release)"
-      @cover-context-menu="releaseContextMenu($event, release.html_url, true)"
+      @cover-context-menu="handleCardContextMenu($event, true)"
       @open-detail="openDetail"
-      @summary-context-menu="handleSummaryContextMenu"
     />
 
     <ReleaseStandardCardBody
@@ -649,7 +658,6 @@ onUnmounted(() => {
       @summary-leave="hideSummaryTooltip"
       @summary-focus="handleSummaryFocus"
       @summary-blur="hideSummaryTooltip"
-      @summary-context-menu="handleSummaryContextMenu"
       @open-detail="openDetail"
     />
 
@@ -658,7 +666,6 @@ onUnmounted(() => {
       class="release-hit-snippet"
       :title="t('release.read_full')"
       @click="openDetail"
-      @contextmenu.prevent.stop="handleSummaryContextMenu($event, previewContent)"
     >
       <svg class="release-hit-snippet-icon"><use href="/icons.svg#search-icon" /></svg>
       <span class="release-hit-snippet-label">{{ t('release.search_hit_body') }}</span>
@@ -667,10 +674,6 @@ onUnmounted(() => {
       </span>
     </div>
   </div>
-
-  <ContextMenu v-if="contextMenu" :x="contextMenu.x" :y="contextMenu.y" :items="releaseMenuItems" @action="handleReleaseMenuAction" @close="closeMenus" />
-  <ContextMenu v-if="flagMenu" :x="flagMenu.x" :y="flagMenu.y" :items="flagMenuItems" @action="handleFlagMenuAction" @close="closeMenus" />
-  <ContextMenu v-if="summaryContextMenu" :x="summaryContextMenu.x" :y="summaryContextMenu.y" :items="summaryMenuItems" @action="handleSummaryMenuAction" @close="closeMenus" />
 
   <ImageLightbox
     v-if="coverLightbox"

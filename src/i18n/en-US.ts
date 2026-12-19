@@ -438,6 +438,10 @@ export default {
   'context.translate': 'Translate',
   'context.delete_release': 'Delete Version',
   'context.copy_code': 'Copy code',
+  'context.send_selection_to_agent': 'Send Selection to Agent',
+  'context.export_session': 'Export Session',
+  'context.expand_group': 'Expand Group',
+  'context.collapse_group': 'Collapse Group',
 
   'lightbox.title': 'Image preview',
   'lightbox.zoom_in': 'Zoom in',

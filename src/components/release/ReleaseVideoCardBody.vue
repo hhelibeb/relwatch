@@ -18,7 +18,6 @@ const emit = defineEmits<{
   openLink: []
   coverContextMenu: [e: MouseEvent]
   openDetail: []
-  summaryContextMenu: [e: MouseEvent, content: string | null]
 }>()
 </script>
 
@@ -45,7 +44,6 @@ const emit = defineEmits<{
         class="yt-desc"
         :title="t('release.read_full')"
         @click="emit('openDetail')"
-        @contextmenu.prevent.stop="emit('summaryContextMenu', $event, previewContent)"
       >
         <MarkdownContent :content="previewContent" />
       </div>

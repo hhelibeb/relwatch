@@ -84,6 +84,18 @@ vi.mock('../composables/useUsageTracking', () => ({
   flushUsageTrackingNow: vi.fn(),
 }))
 vi.mock('../composables/useEscapeToTray', () => ({ useEscapeToTray: vi.fn() }))
+const { mockPopupContextMenu, mockCloseActiveContextMenu } = vi.hoisted(() => ({
+  mockPopupContextMenu: vi.fn().mockResolvedValue(true),
+  mockCloseActiveContextMenu: vi.fn().mockResolvedValue(undefined),
+}))
+vi.mock('../composables/useAppContextMenu', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../composables/useAppContextMenu')>()
+  return {
+    ...actual,
+    popupContextMenu: mockPopupContextMenu,
+    closeActiveContextMenu: mockCloseActiveContextMenu,
+  }
+})
 
 import { listSources } from '../api/sources'
 import { getReleaseCatalog, getPollCountdown, triggerPoll } from '../api/releases'
@@ -91,7 +103,13 @@ import { getSettings } from '../api/settings'
 import { getAgentConfig } from '../api/agent'
 import { invoke } from '@tauri-apps/api/core'
 import { useEscapeToTray } from '../composables/useEscapeToTray'
-import { closeAllContextMenus } from '../composables/contextMenuBus'
+import { menuLabels, triggerMenuItem } from './helpers/contextMenuMock'
+import type { AppMenuItem } from '../composables/useAppContextMenu'
+
+function lastContextMenuItems(): AppMenuItem[] {
+  const call = mockPopupContextMenu.mock.calls.at(-1)
+  return (call?.[0] ?? []) as AppMenuItem[]
+}
 
 // ========== 子组件自定义 stub：通过真实 DOM 点击驱动 emit（事件入口） ==========
 const SourceTabStub = defineComponent({
@@ -137,16 +155,6 @@ const SettingsTabStub = defineComponent({
     </div>`,
 })
 
-const ContextMenuStub = defineComponent({
-  name: 'ContextMenu',
-  props: { x: Number, y: Number, items: Array },
-  emits: ['action', 'close'],
-  template: `
-    <div class="stub-context-menu">
-      <button v-for="item in items" :key="item.id" class="stub-menu-item" @click="$emit('action', item.id)">{{ item.label }}</button>
-    </div>`,
-})
-
 const TransitionStub = defineComponent({
   name: 'Transition',
   template: '<div><slot /></div>',
@@ -167,7 +175,6 @@ async function mountRealApp() {
         ReleaseTab: ReleaseTabStub,
         LogTab: LogTabStub,
         SettingsTab: SettingsTabStub,
-        ContextMenu: ContextMenuStub,
         Transition: TransitionStub,
         AgentWorkspace: true,
       },
@@ -266,21 +273,10 @@ describe('App.vue — 挂载初始化', () => {
     expect(mockListen).toHaveBeenCalledWith('focus-release', expect.any(Function))
   })
 
-  it('注册 contextMenuBus：菜单可被总线统一关闭', async () => {
+  it('卸载时清理全局上下文菜单状态', async () => {
     const wrapper = await mountRealApp()
-
-    // 通过 document 右键事件打开输入框菜单（走真实注册链路）
-    const inputEl = document.createElement('input')
-    document.body.appendChild(inputEl)
-    inputEl.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, clientX: 10, clientY: 20 }))
-    await wrapper.vm.$nextTick()
-    expect(wrapper.find('.stub-context-menu').exists()).toBe(true)
-
-    // 总线关闭所有菜单 → App 的菜单关闭（真实 registerCloser 链路）
-    closeAllContextMenus()
-    await wrapper.vm.$nextTick()
-    expect(wrapper.find('.stub-context-menu').exists()).toBe(false)
-    document.body.removeChild(inputEl)
+    wrapper.unmount()
+    expect(mockCloseActiveContextMenu).toHaveBeenCalled()
   })
 
   it('倒计时同步调用了 getPollCountdown', async () => {
@@ -296,7 +292,6 @@ describe('App.vue — 挂载初始化', () => {
       ReleaseTab: ReleaseTabStub,
       LogTab: LogTabStub,
       SettingsTab: SettingsTabStub,
-      ContextMenu: ContextMenuStub,
       Transition: TransitionStub,
     }
     const wrapper1 = mount(mod.default, { global: { stubs } })
@@ -1099,49 +1094,59 @@ describe('App.vue — 主内容滚动状态', () => {
 })
 
 describe('App.vue — 右键菜单（document 事件入口）', () => {
-  it('选中文本后右键 → 复制菜单，点击复制走 Rust 剪贴板命令', async () => {
+  it('选中文本后右键 → 复制 / 发送选中文本到 Agent，点击复制走 Rust 剪贴板命令', async () => {
     vi.mocked(invoke).mockResolvedValue(undefined)
     vi.spyOn(window, 'getSelection').mockReturnValue({ toString: () => '选中的文本' } as unknown as Selection)
 
-    const wrapper = await mountRealApp()
+    await mountRealApp()
 
     document.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, clientX: 50, clientY: 60 }))
-    await wrapper.vm.$nextTick()
-    expect(wrapper.find('.stub-context-menu').exists()).toBe(true)
+    expect(mockPopupContextMenu).toHaveBeenCalledTimes(1)
+    expect(menuLabels(lastContextMenuItems())).toEqual([
+      t('context.copy'),
+      t('context.send_selection_to_agent'),
+    ])
 
-    await wrapper.find('.stub-menu-item').trigger('click')
+    await triggerMenuItem(lastContextMenuItems(), 'selection-copy')
     await flushPromises()
 
-    // 不再走 navigator.clipboard（右键菜单场景不可靠），统一由 Rust 端写入
     expect(invoke).toHaveBeenCalledWith('set_clipboard_text', { text: '选中的文本' })
   })
 
+  it('选中文本右键点击「发送选中文本到 Agent」→ 打开 Agent 工作区并传递选中文本', async () => {
+    vi.spyOn(window, 'getSelection').mockReturnValue({ toString: () => '需要解释的代码片段' } as unknown as Selection)
+    const { useAgentStore } = await import('../stores/agent')
+
+    await mountRealApp()
+    const openSpy = vi.spyOn(useAgentStore(), 'openWorkspace')
+
+    document.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, clientX: 50, clientY: 60 }))
+    await triggerMenuItem(lastContextMenuItems(), 'selection-send-agent')
+    await flushPromises()
+
+    expect(openSpy).toHaveBeenCalledWith({ text: '需要解释的代码片段' })
+  })
+
   it('复制失败时提示 release.copy_failed（不再静默失败）', async () => {
-    // 不用 mockRejectedValueOnce：mountRealApp 期间可能有其他 invoke 调用抢先消费掉
-    // 队列里的 Once 实现，导致点击复制时反而走了成功路径。持续 reject，用例末尾恢复。
     vi.mocked(invoke).mockRejectedValue(new Error('clipboard busy'))
     vi.spyOn(window, 'getSelection').mockReturnValue({ toString: () => '选中的文本' } as unknown as Selection)
 
     const wrapper = await mountRealApp()
 
     document.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, clientX: 50, clientY: 60 }))
-    await wrapper.vm.$nextTick()
-    await wrapper.find('.stub-menu-item').trigger('click')
+    await triggerMenuItem(lastContextMenuItems(), 'selection-copy')
     await flushPromises()
 
     expect(wrapper.find('.toast').text()).toContain(t('release.copy_failed'))
-    // 恢复默认成功实现（afterEach 只清调用记录，不重置实现）
     vi.mocked(invoke).mockResolvedValue(undefined)
   })
 
-  it('无选中文本时右键不显示复制菜单', async () => {
+  it('无选中文本时右键不弹出上下文菜单', async () => {
     vi.spyOn(window, 'getSelection').mockReturnValue({ toString: () => '' } as unknown as Selection)
-    const wrapper = await mountRealApp()
+    await mountRealApp()
 
     document.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true }))
-    await wrapper.vm.$nextTick()
-
-    expect(wrapper.find('.stub-context-menu').exists()).toBe(false)
+    expect(mockPopupContextMenu).not.toHaveBeenCalled()
   })
 
   it('输入框内右键 → 剪切/复制/粘贴/全选菜单，点击执行对应动作', async () => {
@@ -1152,38 +1157,26 @@ describe('App.vue — 右键菜单（document 事件入口）', () => {
 
     const inputEl = document.createElement('input')
     document.body.appendChild(inputEl)
-    const wrapper = await mountRealApp()
+    await mountRealApp()
 
-    // 打开输入框菜单
     inputEl.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, clientX: 10, clientY: 20 }))
-    await wrapper.vm.$nextTick()
-    const menuItems = wrapper.findAll('.stub-menu-item')
-    expect(menuItems.map(i => i.text())).toEqual([
+    const items = lastContextMenuItems()
+    expect(menuLabels(items)).toEqual([
       t('context.cut'), t('context.copy'), t('context.paste'), t('context.select_all'),
     ])
 
-    // 复制
-    await menuItems[1].trigger('click')
+    await triggerMenuItem(items, 'input-copy')
     expect(execCommandMock).toHaveBeenCalledWith('copy')
 
-    // 再次打开 → 粘贴
-    inputEl.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, clientX: 10, clientY: 20 }))
-    await wrapper.vm.$nextTick()
-    await wrapper.findAll('.stub-menu-item')[2].trigger('click')
+    await triggerMenuItem(items, 'input-paste')
     await flushPromises()
     expect(readText).toHaveBeenCalled()
     expect(execCommandMock).toHaveBeenCalledWith('insertText', false, '粘贴的内容')
 
-    // 再次打开 → 全选
-    inputEl.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, clientX: 10, clientY: 20 }))
-    await wrapper.vm.$nextTick()
-    await wrapper.findAll('.stub-menu-item')[3].trigger('click')
+    await triggerMenuItem(items, 'input-select-all')
     expect(execCommandMock).toHaveBeenCalledWith('selectAll')
 
-    // 再次打开 → 剪切
-    inputEl.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, clientX: 10, clientY: 20 }))
-    await wrapper.vm.$nextTick()
-    await wrapper.findAll('.stub-menu-item')[0].trigger('click')
+    await triggerMenuItem(items, 'input-cut')
     expect(execCommandMock).toHaveBeenCalledWith('cut')
 
     document.body.removeChild(inputEl)
@@ -1196,14 +1189,12 @@ describe('App.vue — 右键菜单（document 事件入口）', () => {
 
     const inputEl = document.createElement('input')
     document.body.appendChild(inputEl)
-    const wrapper = await mountRealApp()
+    await mountRealApp()
 
     inputEl.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, clientX: 10, clientY: 20 }))
-    await wrapper.vm.$nextTick()
-    await wrapper.findAll('.stub-menu-item')[2].trigger('click')
+    await triggerMenuItem(lastContextMenuItems(), 'input-paste')
     await flushPromises()
 
-    // 不抛错即通过
     document.body.removeChild(inputEl)
   })
 })

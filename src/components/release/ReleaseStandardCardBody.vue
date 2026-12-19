@@ -20,7 +20,6 @@ const emit = defineEmits<{
   summaryLeave: []
   summaryFocus: [e: FocusEvent, content: string | null]
   summaryBlur: []
-  summaryContextMenu: [e: MouseEvent, content: string | null]
   openDetail: []
 }>()
 </script>
@@ -38,7 +37,6 @@ const emit = defineEmits<{
         @mouseleave="emit('summaryLeave')"
         @focus="emit('summaryFocus', $event, previewContent)"
         @blur="emit('summaryBlur')"
-        @contextmenu.prevent.stop="emit('summaryContextMenu', $event, previewContent)"
       >{{ summaryDisplay ?? previewContent }}</span>
       <button v-if="canOpenDetail" class="btn-sm release-expand-btn" @click="emit('openDetail')">
         {{ t('release.read_full') }}
@@ -49,7 +47,6 @@ const emit = defineEmits<{
       class="release-body-text"
       :title="t('release.read_full')"
       @click="emit('openDetail')"
-      @contextmenu.prevent.stop="emit('summaryContextMenu', $event, previewContent)"
     >
       <MarkdownContent :content="previewContent" />
     </div>

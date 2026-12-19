@@ -115,7 +115,11 @@ onMounted(async () => {
 
   await nextTick()
   if (wsDisposed) return
-  agent.focusComposer()
+  if (props.seed?.text?.trim()) {
+    agent.focusAtEnd()
+  } else {
+    agent.focusComposer()
+  }
   document.addEventListener('pointerdown', agent.handleDocumentPointerDown, true)
 })
 
