@@ -1,9 +1,9 @@
 import { invokeI18nFn } from './client'
 import { commands } from '../bindings'
-import type { AppSettings, InstallCliResult, LocalApiCliInfo } from '../bindings'
+import type { AppSettings, InstallCliResult, LocalApiCliInfo, WindowsPathResult } from '../bindings'
 
 // 类型由 tauri-specta 从 Rust 生成（src/bindings.ts），此处 re-export 保持调用方路径不变
-export type { AppSettings, InstallCliResult, LocalApiCliInfo } from '../bindings'
+export type { AppSettings, InstallCliResult, LocalApiCliInfo, WindowsPathResult } from '../bindings'
 
 /** 凭据 kind：与后端 `CREDENTIAL_KINDS` 注册表一一对应。 */
 export type CredentialKind = 'deepseek_api_key' | 'github_token' | 'youtube_api_key' | 'bilibili_cookie'
@@ -118,6 +118,10 @@ export async function getLocalApiCliInfo(): Promise<LocalApiCliInfo> {
 
 export async function installLocalApiCli(): Promise<InstallCliResult> {
   return invokeI18nFn(commands.installLocalApiCli)
+}
+
+export async function setLocalApiCliWindowsPath(enabled: boolean): Promise<WindowsPathResult> {
+  return invokeI18nFn(() => commands.setLocalApiCliWindowsPath(enabled))
 }
 
 export async function exportLocalApiSkill(): Promise<string> {

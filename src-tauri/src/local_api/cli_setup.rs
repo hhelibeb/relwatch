@@ -23,6 +23,8 @@ pub struct LocalApiCliInfo {
     pub preferred_cli_exists: bool,
     pub can_install_unix_cli: bool,
     pub installed_cli_outdated: bool,
+    pub can_manage_windows_path: bool,
+    pub windows_cli_in_user_path: bool,
     pub mcp_config_json: String,
 }
 
@@ -31,6 +33,13 @@ pub struct InstallCliResult {
     pub installed_path: String,
     pub mode: String,
     pub in_path: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type, PartialEq, Eq)]
+pub struct WindowsPathResult {
+    pub cli_dir: String,
+    pub in_user_path: bool,
+    pub changed: bool,
 }
 
 pub fn build_mcp_config_json(cli_command: &str) -> String {
@@ -143,6 +152,32 @@ pub fn resolve_cli_info_from(
     home_dir: Option<&Path>,
     path_env: Option<&std::ffi::OsStr>,
 ) -> LocalApiCliInfo {
+    let windows_in_user_path = if platform == "windows" {
+        detect_bundled_cli(exe_path, platform)
+            .and_then(|p| p.parent().map(Path::to_path_buf))
+            .map(|dir| dir_in_path(&dir, path_env))
+            .unwrap_or(false)
+    } else {
+        false
+    };
+    resolve_cli_info_with_win_path(
+        platform,
+        is_appimage,
+        exe_path,
+        home_dir,
+        path_env,
+        windows_in_user_path,
+    )
+}
+
+pub fn resolve_cli_info_with_win_path(
+    platform: &str,
+    is_appimage: bool,
+    exe_path: Option<&Path>,
+    home_dir: Option<&Path>,
+    path_env: Option<&std::ffi::OsStr>,
+    windows_in_user_path: bool,
+) -> LocalApiCliInfo {
     let bundled = detect_bundled_cli(exe_path, platform);
     let unix_target = if platform == "windows" {
         None
@@ -197,6 +232,8 @@ pub fn resolve_cli_info_from(
     let can_install_unix_cli = platform != "windows"
         && bundled.is_some()
         && (bundled_is_transient || !bundled_in_path || installed_cli_outdated);
+    let can_manage_windows_path = platform == "windows" && bundled.is_some();
+    let windows_cli_in_user_path = can_manage_windows_path && windows_in_user_path;
     let mcp_config_json = build_mcp_config_json(&preferred_cli_path);
 
     LocalApiCliInfo {
@@ -208,6 +245,8 @@ pub fn resolve_cli_info_from(
         preferred_cli_exists,
         can_install_unix_cli,
         installed_cli_outdated,
+        can_manage_windows_path,
+        windows_cli_in_user_path,
         mcp_config_json,
     }
 }
@@ -274,15 +313,27 @@ pub(crate) fn resolve_runtime_cli_path_from(
 }
 
 pub fn get_cli_info() -> LocalApiCliInfo {
+    let platform = current_platform();
+    let is_appimage = is_appimage_env();
     let exe = std::env::current_exe().ok();
     let home = dirs::home_dir();
     let path_env = std::env::var_os("PATH");
-    resolve_cli_info_from(
-        current_platform(),
-        is_appimage_env(),
+    // Windows 下直接查 HKCU\Environment\Path，避免受当前进程启动时的 PATH 快照误导
+    let windows_in_user_path = if platform == "windows" {
+        detect_bundled_cli(exe.as_deref(), platform)
+            .and_then(|p| p.parent().map(Path::to_path_buf))
+            .and_then(|dir| relwatch_ipc::user_path_contains_dir(&dir.to_string_lossy()).ok())
+            .unwrap_or(false)
+    } else {
+        false
+    };
+    resolve_cli_info_with_win_path(
+        platform,
+        is_appimage,
         exe.as_deref(),
         home.as_deref(),
         path_env.as_deref(),
+        windows_in_user_path,
     )
 }
 
@@ -479,6 +530,74 @@ pub fn install_unix_cli() -> AppResult<InstallCliResult> {
     install_cli_to(&bundled, &target, force_copy, path_env.as_deref())
 }
 
+pub fn set_windows_cli_in_user_path(enabled: bool) -> AppResult<WindowsPathResult> {
+    if !cfg!(windows) {
+        return Err(AppError::validation("err.local_api_cli_windows_only"));
+    }
+    let exe = std::env::current_exe().ok();
+    let bundled = detect_bundled_cli(exe.as_deref(), "windows")
+        .ok_or_else(|| AppError::validation("err.local_api_cli_not_found"))?;
+    let dir = bundled
+        .parent()
+        .ok_or_else(|| AppError::validation("err.local_api_cli_not_found"))?;
+    let dir_str = dir.to_string_lossy().to_string();
+    apply_windows_cli_user_path(&dir_str, enabled)
+}
+
+fn dirs_differ_ci(prev: &str, current: &str) -> bool {
+    match (
+        relwatch_ipc::normalize_windows_dir(prev),
+        relwatch_ipc::normalize_windows_dir(current),
+    ) {
+        (Ok(a), Ok(b)) => !a.eq_ignore_ascii_case(&b),
+        _ => false,
+    }
+}
+
+fn apply_windows_cli_user_path(dir: &str, enabled: bool) -> AppResult<WindowsPathResult> {
+    let prev_dir = relwatch_ipc::read_installer_cli_path_dir();
+    let prev_differs = prev_dir
+        .as_deref()
+        .map(|prev| dirs_differ_ci(prev, dir))
+        .unwrap_or(false);
+
+    if enabled {
+        if prev_differs {
+            if let Some(prev) = prev_dir.as_deref() {
+                let _ = relwatch_ipc::remove_dir_from_user_path(prev);
+            }
+        }
+        let res = relwatch_ipc::add_dir_to_user_path(dir).map_err(|e| {
+            AppError::validation_args("err.local_api_cli_path_update_failed", [e.to_string()])
+        })?;
+        relwatch_ipc::sync_installer_cli_path_state(true, Some(&res.dir));
+        Ok(WindowsPathResult {
+            cli_dir: res.dir,
+            in_user_path: true,
+            changed: res.changed,
+        })
+    } else {
+        let mut changed = false;
+        if prev_differs {
+            if let Some(prev) = prev_dir.as_deref() {
+                if let Ok(r) = relwatch_ipc::remove_dir_from_user_path(prev) {
+                    changed |= r.changed;
+                }
+            }
+        }
+        let res = relwatch_ipc::remove_dir_from_user_path(dir).map_err(|e| {
+            AppError::validation_args("err.local_api_cli_path_update_failed", [e.to_string()])
+        })?;
+        changed |= res.changed;
+        relwatch_ipc::sync_installer_cli_path_state(false, None);
+        Ok(WindowsPathResult {
+            cli_dir: res.dir,
+            in_user_path: false,
+            changed,
+        })
+    }
+}
+
 pub fn write_skill_markdown(dest: &Path) -> AppResult<String> {
     if let Some(parent) = dest.parent() {
         fs::create_dir_all(parent).map_err(|e| {
@@ -534,10 +653,41 @@ mod tests {
         assert!(win_info.preferred_cli_exists);
         assert!(!win_info.can_install_unix_cli);
         assert!(!win_info.installed_cli_outdated);
+        assert!(win_info.can_manage_windows_path);
+        assert!(!win_info.windows_cli_in_user_path);
         assert_eq!(
             win_info.preferred_cli_path,
             win_cli.to_string_lossy().to_string()
         );
+
+        let win_in_path_info = resolve_cli_info_with_win_path(
+            "windows",
+            false,
+            Some(&win_exe),
+            Some(&tmp),
+            None,
+            true,
+        );
+        assert!(win_in_path_info.can_manage_windows_path);
+        assert!(win_in_path_info.windows_cli_in_user_path);
+
+        // Windows 无同目录 relwatch-cli.exe 时不可管理用户 PATH
+        let win_no_cli_dir = tmp.join("win-no-cli");
+        fs::create_dir_all(&win_no_cli_dir).unwrap();
+        let win_only_exe = win_no_cli_dir.join("relwatch.exe");
+        fs::write(&win_only_exe, b"exe").unwrap();
+        let win_no_cli_info = resolve_cli_info_with_win_path(
+            "windows",
+            false,
+            Some(&win_only_exe),
+            Some(&tmp),
+            None,
+            true,
+        );
+        assert!(!win_no_cli_info.can_manage_windows_path);
+        assert!(!win_no_cli_info.windows_cli_in_user_path);
+        assert!(dirs_differ_ci(r"C:\Old\RelWatch\", r"C:\New\RelWatch"));
+        assert!(!dirs_differ_ci(r"C:\RelWatch\", r"c:\relwatch"));
 
         // Linux AppImage：未安装到 ~/.local/bin 前不应暴露临时挂载路径
         let appdir = tmp.join("appdir");

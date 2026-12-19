@@ -143,6 +143,7 @@ fn specta_builder() -> Builder<tauri::Wry> {
         commands::test_run_automation_rule,
         commands::get_local_api_cli_info,
         commands::install_local_api_cli,
+        commands::set_local_api_cli_windows_path,
         commands::export_local_api_skill,
     ])
 }

@@ -1,6 +1,8 @@
 use tauri_plugin_dialog::DialogExt;
 
-use crate::local_api::cli_setup::{self, InstallCliResult, LocalApiCliInfo};
+use crate::local_api::cli_setup::{
+    self, InstallCliResult, LocalApiCliInfo, WindowsPathResult,
+};
 
 async fn save_skill_dialog(app: &tauri::AppHandle) -> Option<tauri_plugin_dialog::FilePath> {
     let (tx, rx) = tokio::sync::oneshot::channel();
@@ -28,6 +30,15 @@ pub async fn install_local_api_cli() -> Result<InstallCliResult, String> {
     tauri::async_runtime::spawn_blocking(cli_setup::install_unix_cli)
         .await
         .map_err(|e| format!("err.local_api_cli_install_failed|{e}"))?
+        .map_err(|e| e.to_ipc_string())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn set_local_api_cli_windows_path(enabled: bool) -> Result<WindowsPathResult, String> {
+    tauri::async_runtime::spawn_blocking(move || cli_setup::set_windows_cli_in_user_path(enabled))
+        .await
+        .map_err(|e| format!("err.local_api_cli_path_update_failed|{e}"))?
         .map_err(|e| e.to_ipc_string())
 }
 

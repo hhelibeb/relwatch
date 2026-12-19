@@ -142,6 +142,7 @@ export const commands = {
 	testRunAutomationRule: (ruleId: number, releaseId: number) => __TAURI_INVOKE<AutomationTestRunResult>("test_run_automation_rule", { ruleId, releaseId }),
 	getLocalApiCliInfo: () => __TAURI_INVOKE<LocalApiCliInfo>("get_local_api_cli_info"),
 	installLocalApiCli: () => __TAURI_INVOKE<InstallCliResult>("install_local_api_cli"),
+	setLocalApiCliWindowsPath: (enabled: boolean) => __TAURI_INVOKE<WindowsPathResult>("set_local_api_cli_windows_path", { enabled }),
 	exportLocalApiSkill: () => __TAURI_INVOKE<string>("export_local_api_skill"),
 };
 
@@ -668,6 +669,8 @@ export type LocalApiCliInfo = {
 	preferred_cli_exists: boolean,
 	can_install_unix_cli: boolean,
 	installed_cli_outdated: boolean,
+	can_manage_windows_path: boolean,
+	windows_cli_in_user_path: boolean,
 	mcp_config_json: string,
 };
 
@@ -856,6 +859,12 @@ export type UsageStatRow = {
 	total_count: number,
 	last_day: string,
 	daily: UsageDaily[],
+};
+
+export type WindowsPathResult = {
+	cli_dir: string,
+	in_user_path: boolean,
+	changed: boolean,
 };
 
 /* Tauri Specta runtime */

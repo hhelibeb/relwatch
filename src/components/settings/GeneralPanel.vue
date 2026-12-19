@@ -7,11 +7,13 @@ defineProps<{
   dirtyFields: Set<string>
   localApiCliInfo?: LocalApiCliInfo | null
   installingCli?: boolean
+  updatingWindowsPath?: boolean
   exportingSkill?: boolean
 }>()
 
 const emit = defineEmits<{
   installLocalApiCli: []
+  toggleWindowsCliPath: [enabled: boolean]
   copyMcpConfig: []
   exportLocalApiSkill: []
 }>()
@@ -122,6 +124,16 @@ const emit = defineEmits<{
       >
         {{ t('settings.local_api_cli_outdated_hint') }}
       </span>
+      <span
+        v-else-if="localApiCliInfo?.can_manage_windows_path"
+        class="setting-hint local-api-win-path-hint"
+      >
+        {{
+          localApiCliInfo.windows_cli_in_user_path
+            ? t('settings.local_api_win_path_enabled_hint')
+            : t('settings.local_api_win_path_disabled_hint')
+        }}
+      </span>
       <div class="local-api-actions">
         <button
           v-if="localApiCliInfo?.can_install_unix_cli"
@@ -135,6 +147,20 @@ const emit = defineEmits<{
             localApiCliInfo.installed_cli_path
               ? t('settings.local_api_update_cli_btn')
               : t('settings.local_api_install_cli_btn')
+          }}
+        </button>
+        <button
+          v-if="localApiCliInfo?.can_manage_windows_path"
+          type="button"
+          class="btn-secondary"
+          data-testid="local-api-win-path-btn"
+          :disabled="updatingWindowsPath"
+          @click="emit('toggleWindowsCliPath', !localApiCliInfo.windows_cli_in_user_path)"
+        >
+          {{
+            localApiCliInfo.windows_cli_in_user_path
+              ? t('settings.local_api_win_path_remove_btn')
+              : t('settings.local_api_win_path_add_btn')
           }}
         </button>
         <button

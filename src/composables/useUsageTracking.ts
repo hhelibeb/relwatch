@@ -141,6 +141,7 @@ export type UsageEventKey =
   | 'settings.ai_usage_open'
   | 'settings.search_select'
   | 'settings.local_api_cli_install'
+  | 'settings.local_api_cli_path_toggle'
   | 'settings.local_api_mcp_copy'
   | 'settings.local_api_skill_export'
   | 'settings.theme'

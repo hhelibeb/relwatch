@@ -17,6 +17,7 @@ import {
   importBackup,
   getLocalApiCliInfo,
   installLocalApiCli,
+  setLocalApiCliWindowsPath,
   exportLocalApiSkill,
 } from '../api/settings'
 import { copyTextToClipboard } from '../api/client'
@@ -38,6 +39,8 @@ const { DEFAULT_CLI_INFO } = vi.hoisted(() => ({
     preferred_cli_exists: true,
     can_install_unix_cli: false,
     installed_cli_outdated: false,
+    can_manage_windows_path: true,
+    windows_cli_in_user_path: false,
     mcp_config_json: '{"mcpServers":{"relwatch":{"command":"C:\\\\RelWatch\\\\relwatch-cli.exe","args":["mcp"]}}}',
   } as LocalApiCliInfo,
 }))
@@ -56,6 +59,11 @@ vi.mock('../api/settings', async (importOriginal) => {
       installed_path: '/home/user/.local/bin/relwatch-cli',
       mode: 'copied',
       in_path: true,
+    }),
+    setLocalApiCliWindowsPath: vi.fn().mockResolvedValue({
+      cli_dir: 'C:\\RelWatch',
+      in_user_path: true,
+      changed: true,
     }),
     exportLocalApiSkill: vi.fn().mockResolvedValue('/tmp/SKILL.md'),
   }
@@ -81,6 +89,7 @@ const setCredentialMock = vi.mocked(setCredential)
 const importBackupMock = vi.mocked(importBackup)
 const getLocalApiCliInfoMock = vi.mocked(getLocalApiCliInfo)
 const installLocalApiCliMock = vi.mocked(installLocalApiCli)
+const setLocalApiCliWindowsPathMock = vi.mocked(setLocalApiCliWindowsPath)
 const exportLocalApiSkillMock = vi.mocked(exportLocalApiSkill)
 const copyTextToClipboardMock = vi.mocked(copyTextToClipboard)
 const confirmMock = vi.mocked(confirm)
@@ -146,6 +155,11 @@ beforeEach(() => {
     installed_path: '/home/user/.local/bin/relwatch-cli',
     mode: 'copied',
     in_path: true,
+  })
+  setLocalApiCliWindowsPathMock.mockResolvedValue({
+    cli_dir: 'C:\\RelWatch',
+    in_user_path: true,
+    changed: true,
   })
   exportLocalApiSkillMock.mockResolvedValue('/tmp/SKILL.md')
   copyTextToClipboardMock.mockResolvedValue(undefined)
@@ -250,6 +264,8 @@ describe('SettingsTab — 表单保护性行为', () => {
       preferred_cli_exists: false,
       can_install_unix_cli: true,
       installed_cli_outdated: false,
+      can_manage_windows_path: false,
+      windows_cli_in_user_path: false,
       mcp_config_json: '{"mcpServers":{"relwatch":{"command":"/home/user/.local/bin/relwatch-cli","args":["mcp"]}}}',
     }
     const installedInfo: LocalApiCliInfo = {
@@ -295,6 +311,8 @@ describe('SettingsTab — 表单保护性行为', () => {
       preferred_cli_exists: true,
       can_install_unix_cli: true,
       installed_cli_outdated: true,
+      can_manage_windows_path: false,
+      windows_cli_in_user_path: false,
       mcp_config_json: '{"mcpServers":{}}',
     })
     exportLocalApiSkillMock.mockRejectedValueOnce(new Error(t('err.local_api_skill_export_cancelled')))
@@ -306,6 +324,57 @@ describe('SettingsTab — 表单保护性行为', () => {
     await wrapper.get('[data-testid="local-api-export-skill-btn"]').trigger('click')
     await flushPromises()
     expect(exportLocalApiSkillMock).toHaveBeenCalledOnce()
+    wrapper.unmount()
+  })
+
+  it('常规分组：Windows 下可在设置页一键将 relwatch-cli 添加或移出用户 PATH', async () => {
+    const addedInfo: LocalApiCliInfo = {
+      ...DEFAULT_CLI_INFO,
+      windows_cli_in_user_path: true,
+    }
+    getLocalApiCliInfoMock
+      .mockResolvedValueOnce(DEFAULT_CLI_INFO)
+      .mockResolvedValueOnce(addedInfo)
+      .mockResolvedValueOnce(DEFAULT_CLI_INFO)
+    setLocalApiCliWindowsPathMock
+      .mockResolvedValueOnce({
+        cli_dir: 'C:\\RelWatch',
+        in_user_path: true,
+        changed: true,
+      })
+      .mockResolvedValueOnce({
+        cli_dir: 'C:\\RelWatch',
+        in_user_path: false,
+        changed: true,
+      })
+
+    const wrapper = mountSettings()
+    await flushPromises()
+
+    const winPathBtn = wrapper.get('[data-testid="local-api-win-path-btn"]')
+    expect(winPathBtn.text()).toBe(t('settings.local_api_win_path_add_btn'))
+    expect(wrapper.get('.local-api-win-path-hint').text()).toBe(
+      t('settings.local_api_win_path_disabled_hint'),
+    )
+
+    await winPathBtn.trigger('click')
+    await flushPromises()
+
+    expect(setLocalApiCliWindowsPathMock).toHaveBeenNthCalledWith(1, true)
+    expect(wrapper.get('[data-testid="local-api-win-path-btn"]').text()).toBe(
+      t('settings.local_api_win_path_remove_btn'),
+    )
+    expect(wrapper.get('.local-api-win-path-hint').text()).toBe(
+      t('settings.local_api_win_path_enabled_hint'),
+    )
+
+    await wrapper.get('[data-testid="local-api-win-path-btn"]').trigger('click')
+    await flushPromises()
+
+    expect(setLocalApiCliWindowsPathMock).toHaveBeenNthCalledWith(2, false)
+    expect(wrapper.get('[data-testid="local-api-win-path-btn"]').text()).toBe(
+      t('settings.local_api_win_path_add_btn'),
+    )
     wrapper.unmount()
   })
 

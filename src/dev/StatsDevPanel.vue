@@ -206,6 +206,7 @@ const EVENT_LABELS: Record<KnownUsageEventKey, string> = {
   'settings.ai_usage_open': '查看 AI 用量',
   'settings.search_select': '搜索跳转设置',
   'settings.local_api_cli_install': '安装 relwatch-cli',
+  'settings.local_api_cli_path_toggle': '切换 CLI 用户 PATH',
   'settings.local_api_mcp_copy': '复制 MCP 配置',
   'settings.local_api_skill_export': '导出控制面 Skill',
   'settings.theme': '主题选择',

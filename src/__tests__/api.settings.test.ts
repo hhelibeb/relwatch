@@ -20,6 +20,7 @@ import {
   importBackup,
   getLocalApiCliInfo,
   installLocalApiCli,
+  setLocalApiCliWindowsPath,
   exportLocalApiSkill,
 } from '../api/settings'
 import type { AppSettings } from '../api/settings'
@@ -222,6 +223,8 @@ describe('Local API CLI helpers', () => {
       preferred_cli_exists: false,
       can_install_unix_cli: true,
       installed_cli_outdated: false,
+      can_manage_windows_path: false,
+      windows_cli_in_user_path: false,
       mcp_config_json: '{"mcpServers":{}}',
     }
     vi.mocked(invoke).mockResolvedValueOnce(cliInfo)
@@ -236,6 +239,15 @@ describe('Local API CLI helpers', () => {
     vi.mocked(invoke).mockResolvedValueOnce(installRes)
     expect(await installLocalApiCli()).toEqual(installRes)
     expect(invoke).toHaveBeenCalledWith('install_local_api_cli')
+
+    const winPathRes = {
+      cli_dir: 'C:\\RelWatch',
+      in_user_path: true,
+      changed: true,
+    }
+    vi.mocked(invoke).mockResolvedValueOnce(winPathRes)
+    expect(await setLocalApiCliWindowsPath(true)).toEqual(winPathRes)
+    expect(invoke).toHaveBeenCalledWith('set_local_api_cli_windows_path', { enabled: true })
 
     vi.mocked(invoke).mockResolvedValueOnce('/home/user/SKILL.md')
     expect(await exportLocalApiSkill()).toBe('/home/user/SKILL.md')

@@ -37,6 +37,8 @@ vi.mock('../api/settings', async (importOriginal) => {
       preferred_cli_exists: true,
       can_install_unix_cli: false,
       installed_cli_outdated: false,
+      can_manage_windows_path: true,
+      windows_cli_in_user_path: false,
       mcp_config_json: '{"mcpServers":{}}',
     }),
     installLocalApiCli: vi.fn().mockResolvedValue({

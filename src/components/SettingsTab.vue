@@ -11,6 +11,7 @@ import {
   importBackup,
   getLocalApiCliInfo,
   installLocalApiCli,
+  setLocalApiCliWindowsPath,
   exportLocalApiSkill,
 } from '../api/settings'
 import { copyTextToClipboard, openReleaseUrl } from '../api/client'
@@ -93,6 +94,7 @@ const testingDeepseek = ref(false)
 const showAiUsage = ref(false)
 const localApiCliInfo = ref<LocalApiCliInfo | null>(null)
 const installingCli = ref(false)
+const updatingWindowsPath = ref(false)
 const exportingSkill = ref(false)
 const prevPollInterval = ref(props.settings.poll_interval_minutes)
 const appearancePanelRef = ref<InstanceType<typeof AppearancePanel> | null>(null)
@@ -654,6 +656,25 @@ async function handleInstallLocalApiCli() {
   }
 }
 
+async function handleToggleWindowsCliPath(enabled: boolean) {
+  if (updatingWindowsPath.value) return
+  updatingWindowsPath.value = true
+  track('settings.local_api_cli_path_toggle')
+  try {
+    const res = await setLocalApiCliWindowsPath(enabled)
+    await refreshLocalApiCliInfo()
+    ui.showToast(
+      res.in_user_path
+        ? t('settings.local_api_win_path_added', res.cli_dir)
+        : t('settings.local_api_win_path_removed', res.cli_dir),
+    )
+  } catch (e: unknown) {
+    ui.showToast(extractErrorMessage(e) || t('settings.local_api_win_path_failed'))
+  } finally {
+    updatingWindowsPath.value = false
+  }
+}
+
 async function handleCopyMcpConfig() {
   const snippet = localApiCliInfo.value?.mcp_config_json
   if (!snippet) return
@@ -757,8 +778,10 @@ async function handleImportBackup() {
           :dirty-fields="dirtyFields"
           :local-api-cli-info="localApiCliInfo"
           :installing-cli="installingCli"
+          :updating-windows-path="updatingWindowsPath"
           :exporting-skill="exportingSkill"
           @install-local-api-cli="handleInstallLocalApiCli"
+          @toggle-windows-cli-path="handleToggleWindowsCliPath"
           @copy-mcp-config="handleCopyMcpConfig"
           @export-local-api-skill="handleExportLocalApiSkill"
         />
