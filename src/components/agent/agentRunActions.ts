@@ -74,7 +74,7 @@ export function createAgentRunActions(deps: {
     deps.files.value = runFiles(run)
   }
 
-  async function handleSubmit(): Promise<void> {
+  async function handleSubmit(opts?: { trackKey?: 'agent.submit' | 'agent.retry' }): Promise<void> {
     if (deps.showSkillMenu.value || deps.showEntityMenu.value) return
     const key = deps.activeKey.value
     const st = deps.stateOf(key)
@@ -118,7 +118,7 @@ export function createAgentRunActions(deps: {
       })
       st.submittedRunId = runId
       claimStreamRun(st, runId)
-      track('agent.submit')
+      track(opts?.trackKey ?? 'agent.submit')
       const title = cleaned.trim() ? [...cleaned.trim()].slice(0, 40).join('') : deps.sessionTitle.value
       if (deps.activeKey.value === key) {
         deps.instruction.value = ''
@@ -148,6 +148,7 @@ export function createAgentRunActions(deps: {
     const st = deps.stateOf(deps.activeKey.value)
     if (deps.activeRunId.value === null || st.cancelling) return
     st.cancelling = true
+    track('agent.cancel')
     try {
       await cancelAgentRun(deps.activeRunId.value)
       deps.showToast(t('agent.cancelling'))
@@ -164,7 +165,7 @@ export function createAgentRunActions(deps: {
       return
     }
     applyRunToComposer(run)
-    await handleSubmit()
+    await handleSubmit({ trackKey: 'agent.retry' })
   }
 
   function handleRetryEdit(run: AgentRunSummary): void {
@@ -173,6 +174,7 @@ export function createAgentRunActions(deps: {
       return
     }
     applyRunToComposer(run)
+    track('agent.retry_edit')
     nextTick(() => deps.focusAtEnd())
   }
 

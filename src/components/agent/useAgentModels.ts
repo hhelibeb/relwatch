@@ -5,6 +5,7 @@
 import { computed, ref } from 'vue'
 import type { AgentModelRef, RpcAvailableModel } from '../../api/agent'
 import { t } from '../../i18n'
+import { track } from '../../composables/useUsageTracking'
 import type { SessionSwitchMode } from './useAgentSessions'
 
 export function useAgentModels(deps: {
@@ -86,6 +87,7 @@ export function useAgentModels(deps: {
   function pickModel(m: RpcAvailableModel | null) {
     const ref_value = m ? { provider: m.provider, model_id: m.id } : null
     showModelMenu.value = false
+    track('agent.model_pick')
     if (modelOnce.value) {
       oneShotModel.value = ref_value
       return
@@ -98,6 +100,7 @@ export function useAgentModels(deps: {
   /** 切换「仅本次」：关掉时丢弃一次性选择，回落会话默认（避免残留一个隐形覆盖）。 */
   function toggleModelOnce() {
     modelOnce.value = !modelOnce.value
+    track('agent.model_once_toggle')
     if (!modelOnce.value) oneShotModel.value = null
   }
 

@@ -115,7 +115,7 @@ const repoContextMenuItems = computed<ContextMenuItem[]>(() => [
 ])
 
 function handleOpenUrl(url: string) {
-  track('release.open')
+  track('release.open_link')
   openReleaseUrl(url)
 }
 </script>

@@ -1,5 +1,6 @@
 import { nextTick, onMounted, onUnmounted, ref, watch, type Ref } from 'vue'
 import { registerFindHandler } from './contextMenuBus'
+import { track, type UsageEventKey } from './useUsageTracking'
 import { tokenizeQuery } from '../utils'
 import {
   clearActiveHighlight,
@@ -25,6 +26,8 @@ export interface UseElementFindOptions {
    * 避免霸占全局 Ctrl+F、把版本页搜索挤掉。
    */
   shouldHandle?: () => boolean
+  /** 打开查找栏时上报的统计事件 key；默认记为 `release.find_open`。 */
+  trackOpenKey?: UsageEventKey
 }
 
 const MAX_PREFILL_SELECTION_LEN = 200
@@ -253,6 +256,7 @@ export function useElementFind(options: UseElementFindOptions) {
     }
     open.value = true
     if (!wasOpen) {
+      track(options.trackOpenKey ?? 'release.find_open')
       applyHighlight({ scroll: true, preserveIndex: false })
     }
     focusInput()

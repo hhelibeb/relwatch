@@ -101,16 +101,17 @@ function clearTransientMarks() {
 onMounted(() => document.addEventListener('pointerdown', clearTransientMarks))
 onUnmounted(() => document.removeEventListener('pointerdown', clearTransientMarks))
 
-function moveSelection(delta: number) {
+function moveSelection(delta: number): boolean {
   const n = sortedReleases.value.length
   if (n === 0) {
     selectedId.value = null
-    return
+    return false
   }
   const current = selectedIndex.value
   const next = current < 0 ? (delta > 0 ? 0 : n - 1) : Math.min(Math.max(current + delta, 0), n - 1)
   selectedId.value = sortedReleases.value[next].id
   virtualList.value?.scrollToIndex(next)
+  return true
 }
 
 function selectFirst(): boolean {
@@ -120,10 +121,11 @@ function selectFirst(): boolean {
   return true
 }
 
-function openSelected() {
+function openSelected(): boolean {
   const release = sortedReleases.value[selectedIndex.value]
-  if (!release || !(release.body || release.body_translated)) return
+  if (!release || !(release.body || release.body_translated)) return false
   emit('open-detail', release, sortedReleases.value)
+  return true
 }
 
 defineExpose({ focusReleaseId, moveSelection, selectFirst, openSelected })

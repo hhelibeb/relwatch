@@ -92,7 +92,7 @@ export const useAgentStore = defineStore('agent', () => {
     openWorkspace()
     await nextTick()
     if (sessionsApi.activeKey.value !== sessionKey) {
-      switchSession(sessionKey)
+      switchSession(sessionKey, { silent: true })
     } else {
       void loadChat()
     }
@@ -513,9 +513,9 @@ export const useAgentStore = defineStore('agent', () => {
     sessionCache.resetState(sessionsApi.activeKey.value)
   }
 
-  function switchSession(key: string): void {
+  function switchSession(key: string, opts?: { silent?: boolean }): void {
     if (key === sessionsApi.activeKey.value) return
-    sessionsApi.switchTo(key)
+    sessionsApi.switchTo(key, opts)
     resetChatForSessionSwitch('switch')
     modelsApi.resetForSessionSwitch(
       'switch',
@@ -526,10 +526,10 @@ export const useAgentStore = defineStore('agent', () => {
     sessionsApi.resetForSessionSwitch('switch')
   }
 
-  function startNewSession(): void {
+  function startNewSession(opts?: { silent?: boolean }): void {
     const curMeta = sessionsApi.currentMeta()
     if (curMeta?.draft && messages.value.length === 0 && runs.value.length === 0) return
-    sessionsApi.registerNew()
+    sessionsApi.registerNew(opts)
     composer.resetForSessionSwitch('new')
     modelsApi.resetForSessionSwitch('new', null)
     sessionsApi.resetForSessionSwitch('new')

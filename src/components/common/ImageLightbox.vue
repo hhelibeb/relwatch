@@ -3,6 +3,7 @@ import { ref, computed, onMounted, onUnmounted } from 'vue'
 import { t } from '../../i18n'
 import { openReleaseUrl } from '../../api/client'
 import { useOverlayEscape } from '../../composables/useOverlayEscape'
+import { track } from '../../composables/useUsageTracking'
 
 const props = defineProps<{ src: string; originalUrl: string }>()
 const emit = defineEmits<{ close: [] }>()
@@ -55,10 +56,12 @@ function zoomAt(next: number, px?: number, py?: number) {
 }
 
 function zoomStep(factor: number) {
+  track('lightbox.zoom')
   zoomAt(scale.value * factor)
 }
 
 function rotateStep() {
+  track('lightbox.rotate')
   rotation.value = (rotation.value + 90) % 360
 }
 
@@ -68,9 +71,21 @@ function resetView() {
   offset.value = { x: 0, y: 0 }
 }
 
+const WHEEL_ZOOM_TRACK_COOLDOWN_MS = 400
+let lastWheelZoomTrackAt = 0
+
+function trackWheelZoom() {
+  const now = Date.now()
+  if (now - lastWheelZoomTrackAt < WHEEL_ZOOM_TRACK_COOLDOWN_MS) return
+  lastWheelZoomTrackAt = now
+  track('lightbox.zoom')
+}
+
 function onWheel(e: WheelEvent) {
   e.preventDefault()
-  zoomAt(scale.value * (e.deltaY < 0 ? 1.15 : 1 / 1.15), e.clientX, e.clientY)
+  const prev = scale.value
+  zoomAt(prev * (e.deltaY < 0 ? 1.15 : 1 / 1.15), e.clientX, e.clientY)
+  if (scale.value !== prev) trackWheelZoom()
 }
 
 let panStart: { x: number; y: number; ox: number; oy: number } | null = null
@@ -114,6 +129,7 @@ function onPointerUp() {
 
 function onDblClick(e: MouseEvent) {
   if ((e.target as HTMLElement).closest('.lightbox-toolbar')) return
+  track('lightbox.zoom')
   if (scale.value === 1) zoomAt(2.5, e.clientX, e.clientY)
   // 缩回只复位缩放：双击是“在缩放之间切换”，顺带把角度归零会让旋转过的图片突然弹回
   else zoomAt(1)
@@ -144,6 +160,7 @@ useOverlayEscape({
 })
 
 function handleOpenOriginal() {
+  track('lightbox.open_original')
   void openReleaseUrl(props.originalUrl)
 }
 

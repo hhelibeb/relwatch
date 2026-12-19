@@ -115,6 +115,7 @@ export function useAgentFind(options: UseAgentFindOptions) {
     contentSource: () => findContentSource.value,
     isStreaming: options.isStreaming,
     shouldHandle: () => findScopeInside.value,
+    trackOpenKey: 'agent.find_open',
   })
 
   function setFindInputEl(el: HTMLInputElement | null) {

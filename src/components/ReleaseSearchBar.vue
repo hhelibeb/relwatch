@@ -362,7 +362,7 @@ function selectVersionFilter(value: ReleaseVersionFilter) {
 function selectViewMode(value: ViewMode) {
   emit('update:viewMode', value)
   filterDropdown.close()
-  track('release.view_' + value)
+  track(`release.view_${value}`)
 }
 
 // 一键清空漏斗面板管理的全部筛选维度（不动搜索词：输入框自带清空按钮）

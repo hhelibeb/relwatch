@@ -44,7 +44,7 @@ function handleOpenInBrowser(): void {
     </div>
     <div class="update-notes-body">
       <div v-if="body" class="update-notes-markdown">
-        <MarkdownContent :content="body" />
+        <MarkdownContent :content="body" copy-code-track-key="update.copy_code" />
       </div>
       <EmptyState v-else class="update-notes-empty" :title="t('update.notes_empty')" compact />
     </div>

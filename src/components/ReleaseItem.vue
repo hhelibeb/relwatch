@@ -214,7 +214,7 @@ function handleSummaryContextMenu(e: MouseEvent, text: string | null) {
 
 async function handleCopySummary() {
   if (!summaryContextMenu.value?.text) return
-  track('release.copy')
+  track('release.copy_content')
   try {
     await copyTextToClipboard(summaryContextMenu.value.text)
   } catch (e: unknown) {
@@ -308,7 +308,7 @@ function handleFlagMenuAction(actionId: string) {
 }
 
 async function handleCopyLink() {
-  track('release.copy')
+  track('release.copy_link')
   try {
     await copyTextToClipboard(contextMenu.value!.url)
   } catch (e: unknown) {
@@ -332,7 +332,7 @@ async function handleCopyCoverLink() {
   const url = coverSourceUrl.value
   closeMenus()
   if (!url) return
-  track('release.copy')
+  track('release.copy_image_link')
   try {
     await copyTextToClipboard(url)
   } catch (e: unknown) {
@@ -346,7 +346,7 @@ function handleOpenCoverImage() {
   const src = youtubeThumb.value
   closeMenus()
   if (!originalUrl || !src) return
-  track('release.open')
+  track('release.open_image')
   coverLightbox.value = { src, originalUrl }
 }
 
@@ -355,7 +355,7 @@ async function updateReleaseStatus(_release: ReleaseInfo, status: NotificationSt
 }
 
 async function handleGoRelease(release: ReleaseInfo) {
-  track('release.open')
+  track('release.open_link')
   if (isReadStatus(release.notification_status) || autoReadDetail.value === 'off') {
     void openReleaseUrl(release.html_url)
     return

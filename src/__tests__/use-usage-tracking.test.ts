@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import type { UsageEventKey } from '../composables/useUsageTracking'
 
 vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn() }))
 
@@ -43,16 +44,16 @@ describe('useUsageTracking', () => {
     const { invoke } = await import('@tauri-apps/api/core')
     ;(invoke as ReturnType<typeof vi.fn>).mockResolvedValue(undefined)
 
-    track('a')
+    track('source.add')
     await vi.advanceTimersByTimeAsync(2500)
-    track('b') // 定时器已挂，不重复挂
+    track('source.remove') // 定时器已挂，不重复挂
     await vi.advanceTimersByTimeAsync(2500)
 
     expect(invoke).toHaveBeenCalledTimes(1)
     expect(invoke).toHaveBeenCalledWith('record_usage', {
       events: [
-        ['a', 1],
-        ['b', 1],
+        ['source.add', 1],
+        ['source.remove', 1],
       ],
     })
   })
@@ -101,7 +102,7 @@ describe('useUsageTracking', () => {
     const { invoke } = await import('@tauri-apps/api/core')
     ;(invoke as ReturnType<typeof vi.fn>).mockResolvedValue(undefined)
 
-    track('')
+    track('' as unknown as UsageEventKey)
     flushUsageTrackingNow()
     expect(invoke).not.toHaveBeenCalled()
   })

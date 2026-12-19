@@ -9,6 +9,7 @@ import {
 import { t } from '../i18n'
 import { formatDate, skillShortName } from '../utils'
 import { confirmAction, extractErrorMessage } from '../services/feedback'
+import { track } from '../composables/useUsageTracking'
 import { useAutomationStore } from '../stores/automation'
 import { useCatalogStore } from '../stores/catalog'
 import { useUiStore } from '../stores/ui'
@@ -61,6 +62,7 @@ watch(
 
 watch(subtab, (next) => {
   if (next === 'runs') {
+    track('automation.view_runs')
     void automation.loadRuns({ offset: 0 })
   }
 })
@@ -79,9 +81,11 @@ async function handleSaveRule(payload: AutomationRuleInput) {
   try {
     if (editingRule.value) {
       await automation.editRule(editingRule.value.id, payload)
+      track('automation.rule_edit')
       ui.showToast(t('automation.rule_updated'))
     } else {
       await automation.addRule(payload)
+      track('automation.rule_create')
       ui.showToast(t('automation.rule_created'))
     }
     editorOpen.value = false
@@ -94,6 +98,7 @@ async function handleSaveRule(payload: AutomationRuleInput) {
 async function handleToggleRule(rule: AutomationRule) {
   try {
     await automation.toggleRule(rule.id, !rule.enabled)
+    track('automation.rule_toggle')
   } catch (e) {
     ui.showToast(extractErrorMessage(e))
   }
@@ -107,6 +112,7 @@ async function handleDeleteRule(rule: AutomationRule) {
   if (!ok) return
   try {
     await automation.removeRule(rule.id)
+    track('automation.rule_delete')
     ui.showToast(t('automation.rule_deleted'))
   } catch (e) {
     ui.showToast(extractErrorMessage(e))
@@ -117,6 +123,7 @@ async function handleTogglePaused() {
   const next = !paused.value
   try {
     await automation.togglePaused(next)
+    track('automation.pause_toggle')
     ui.showToast(next ? t('automation.paused_toast') : t('automation.resumed_toast'))
   } catch (e) {
     ui.showToast(extractErrorMessage(e))
@@ -128,6 +135,7 @@ async function handleTestRun(releaseId: number) {
   if (!rule) return
   try {
     const res = await automation.runTest(rule.id, releaseId)
+    track('automation.test_run')
     testingRule.value = null
     ui.showToast(t('automation.test_started'))
     await agentStore.focusSessionByKey(res.session_key, {
@@ -143,6 +151,7 @@ async function handleTestRun(releaseId: number) {
 
 function openSession(sessionKey: string | null | undefined, ruleId?: number, ruleName?: string) {
   if (!sessionKey) return
+  track('automation.open_session')
   void agentStore.focusSessionByKey(sessionKey, {
     ruleId: ruleId ?? null,
     ruleName: ruleName ?? null,
@@ -151,6 +160,7 @@ function openSession(sessionKey: string | null | undefined, ruleId?: number, rul
 
 function openRelease(releaseId: number | null) {
   if (!releaseId) return
+  track('automation.open_release')
   releaseFilter.focusReleaseById(releaseId)
 }
 

@@ -4,6 +4,7 @@ import { storeToRefs } from 'pinia'
 import { t } from '../../i18n'
 import { copyTextToClipboard } from '../../api/client'
 import { extractErrorMessage } from '../../services/feedback'
+import { track } from '../../composables/useUsageTracking'
 import MarkdownContent from '../common/MarkdownContent.vue'
 import type { AgentChatBlock } from '../../bindings'
 import type { AgentChatMessage, AgentRunSummary } from '../../api/agent'
@@ -75,6 +76,9 @@ function isCopied(key: string): boolean {
 
 async function copyWithFeedback(key: string, text: string): Promise<void> {
   if (!text) return
+  if (key.startsWith('tool-args-')) track('agent.copy_tool_args')
+  else if (key.startsWith('tool-res-') || key.startsWith('bash-live-')) track('agent.copy_tool_output')
+  else track('agent.copy_message')
   try {
     await copyTextToClipboard(text)
     copiedKeys.value = { ...copiedKeys.value, [key]: true }
@@ -241,14 +245,19 @@ function bashLiveText(block: { command: string; output: string }): string {
           <div class="agent-ws-bubble agent-ws-bubble-assistant">
             <div v-if="msg.model" class="agent-ws-bubble-model">{{ msg.model }}</div>
             <template v-for="(block, bi) in msg.blocks" :key="bi">
-              <MarkdownContent v-if="block.kind === 'text'" :content="block.text" :no-cache="agent.isLiveMessage(msg)" />
+              <MarkdownContent
+                v-if="block.kind === 'text'"
+                :content="block.text"
+                :no-cache="agent.isLiveMessage(msg)"
+                copy-code-track-key="agent.copy_code"
+              />
               <details v-else-if="block.kind === 'thinking'" class="agent-ws-fold agent-ws-fold-thinking">
                 <summary>{{ t('agent.thinking') }}</summary>
                 <pre class="agent-ws-fold-body">{{ block.text }}</pre>
               </details>
               <div v-else-if="block.kind === 'toolCall'" class="agent-ws-tool-card">
                 <details v-if="toolCallView(block).hasArgs" class="agent-ws-tool-details">
-                  <summary class="agent-ws-tool-head" :title="toolCallSummaryTitle(block)">
+                  <summary class="agent-ws-tool-head" :title="toolCallSummaryTitle(block)" @click="track('agent.tool_toggle')">
                     <svg class="agent-ws-tool-chevron" aria-hidden="true"><use href="/icons.svg#chevron-right-icon" /></svg>
                     <svg class="agent-ws-tool-icon" aria-hidden="true"><use href="/icons.svg#terminal-icon" /></svg>
                     <span class="agent-ws-tool-name">{{ block.name }}</span>
@@ -320,7 +329,7 @@ function bashLiveText(block: { command: string; output: string }): string {
 
         <div v-else-if="msg.role === 'toolResult' || msg.role === 'bash'" class="agent-ws-tool-card" :class="{ 'tool-error': isToolError(msg) }">
           <details v-if="toolResultView(msg).body" class="agent-ws-tool-details">
-            <summary class="agent-ws-tool-head" :title="toolResultSummaryTitle(msg)">
+            <summary class="agent-ws-tool-head" :title="toolResultSummaryTitle(msg)" @click="track('agent.tool_toggle')">
               <svg class="agent-ws-tool-chevron" aria-hidden="true"><use href="/icons.svg#chevron-right-icon" /></svg>
               <svg class="agent-ws-tool-icon" aria-hidden="true"><use href="/icons.svg#terminal-icon" /></svg>
               <span class="agent-ws-tool-name">{{ toolCardName(msg) }}</span>

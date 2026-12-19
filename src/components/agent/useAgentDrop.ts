@@ -1,5 +1,6 @@
 import { ref, type Ref } from 'vue'
 import type { AgentEntityRefSeed } from '../../types/agent'
+import { track } from '../../composables/useUsageTracking'
 import { isEntityDrag, parseEntityDrag } from './agentChatUtils'
 
 export interface UseAgentDropOptions {
@@ -28,7 +29,10 @@ export function useAgentDrop(options: UseAgentDropOptions) {
     e.preventDefault()
     dragOver.value = false
     const entity = parseEntityDrag(e)
-    if (entity) options.onAttachEntity(entity)
+    if (entity) {
+      track('agent.drop_entity')
+      options.onAttachEntity(entity)
+    }
   }
 
   function onHeaderDragOver(e: DragEvent) {
@@ -53,6 +57,7 @@ export function useAgentDrop(options: UseAgentDropOptions) {
     headerDropOver.value = false
     const entity = parseEntityDrag(e)
     if (entity) {
+      track('agent.drop_new_session')
       options.onStartNewSession()
       options.onAttachEntity(entity)
     }

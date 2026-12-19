@@ -44,6 +44,7 @@ export function useReleaseDetailNav(opts: {
     if (!isUnreadStatus(release.notification_status, release.snooze_until)) return
     if (autoMarkingIds.has(release.id)) return
     autoMarkingIds.add(release.id)
+    track('release.auto_mark_read')
     setNotificationState(release.id, 'clicked')
       .then(() => opts.onUpdated())
       .catch(() => {})

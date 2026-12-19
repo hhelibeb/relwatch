@@ -70,9 +70,15 @@ import hljs from 'highlight.js/lib/common'
 import { copyTextToClipboard } from '../../api/client'
 import { useUiStore } from '../../stores/ui'
 import { extractErrorMessage } from '../../services/feedback'
+import { track, type UsageEventKey } from '../../composables/useUsageTracking'
 import { t } from '../../i18n'
 
-const props = defineProps<{ content: string | null; noCache?: boolean }>()
+const props = defineProps<{
+  content: string | null
+  noCache?: boolean
+  /** 复制围栏代码块时上报的统计事件 key；默认记为 `release.copy_code`。 */
+  copyCodeTrackKey?: UsageEventKey
+}>()
 const ui = useUiStore()
 const showToast = (msg: string) => ui.showToast(msg)
 
@@ -120,6 +126,7 @@ function highlightCode(code: HTMLElement): string | null {
 }
 
 async function handleCopyCode(code: HTMLElement, btn: HTMLButtonElement) {
+  track(props.copyCodeTrackKey ?? 'release.copy_code')
   try {
     // marked 的围栏代码块 textContent 带尾随换行，复制时去掉（与 GitHub 复制行为一致）
     await copyTextToClipboard((code.textContent ?? '').replace(/\n$/, ''))

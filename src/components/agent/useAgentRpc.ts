@@ -9,6 +9,7 @@ import { computed, ref } from 'vue'
 import { getAgentRpcStatus, restartAgentRpc, type AgentRpcStatus } from '../../api/agent'
 import { t } from '../../i18n'
 import { extractErrorMessage } from '../../services/feedback'
+import { track } from '../../composables/useUsageTracking'
 import { useAnchoredMenu } from './useAnchoredMenu'
 
 export function useAgentRpc(deps: {
@@ -59,6 +60,7 @@ export function useAgentRpc(deps: {
   async function handleRestartRpc() {
     if (rpcRestarting.value) return
     rpcRestarting.value = true
+    track('agent.rpc_restart')
     try {
       const restarted = await restartAgentRpc()
       // false = 有 run 正在执行，后端拒绝重启（kill 会中断生成、烧掉已有词元）

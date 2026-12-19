@@ -141,26 +141,37 @@ async function handleBodyMenuAction(actionId: string) {
   bodyMenu.value = null
   switch (actionId) {
     case 'openLink':
-      if (m.link) openReleaseUrl(m.link)
+      if (m.link) {
+        track('release.open_link')
+        openReleaseUrl(m.link)
+      }
       break
     case 'copyLink':
-      track('release.copy')
-      if (m.link) await copyText(m.link)
+      if (m.link) {
+        track('release.copy_link')
+        await copyText(m.link)
+      }
       break
     case 'openImage':
-      track('release.open')
-      if (m.imgSrc) openReleaseUrl(m.imgSrc)
+      if (m.imgSrc) {
+        track('release.open_image')
+        openReleaseUrl(m.imgSrc)
+      }
       break
     case 'copyImageLink':
-      track('release.copy')
-      if (m.imgSrc) await copyText(m.imgSrc)
+      if (m.imgSrc) {
+        track('release.copy_image_link')
+        await copyText(m.imgSrc)
+      }
       break
     case 'copyImage':
       await copyImage(m.imgSrc)
       break
     case 'copySelection':
-      track('release.copy')
-      if (m.selection) await copyText(m.selection)
+      if (m.selection) {
+        track('release.copy_selection')
+        await copyText(m.selection)
+      }
       break
     case 'copyContent':
       await handleCopyContent()
@@ -292,12 +303,12 @@ watch(streamText, () => {
 async function handleCopyContent() {
   const content = currentContent.value
   if (!content) return
-  track('release.copy')
+  track('release.copy_content')
   await copyText(content)
 }
 
 function handleOpenLink() {
-  track('release.open')
+  track('release.open_link')
   openReleaseUrl(props.release.html_url)
 }
 
@@ -402,6 +413,7 @@ function handleBodyClick(e: MouseEvent) {
   if (!img || !bodyEl.value?.contains(img)) return
   const src = img.getAttribute('src') ?? ''
   if (!src) return
+  track('release.open_image')
   lightbox.value = { src, originalUrl: fromMediaUrl(src) }
 }
 

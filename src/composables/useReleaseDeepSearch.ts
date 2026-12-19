@@ -6,6 +6,7 @@ import {
   type ReleaseSearchBody,
 } from '../api/releases'
 import { mergeBodyIndex, type BodyIndex } from '../utils'
+import { track } from './useUsageTracking'
 
 const TIER2_CHAR_BUDGET = 1_500_000
 const TIER2_CHUNK_CHARS = 512 * 1024
@@ -194,14 +195,18 @@ export function useReleaseDeepSearch(options: UseReleaseDeepSearchOptions) {
   }
 
   async function onDeepSearchToggle(on: boolean) {
+    const wasOn = deepSearch.value
     deepSearch.value = on
     if (!on) return
+    if (!wasOn) track('release.deep_search')
     await nextTick()
     void runDeepSearch()
   }
 
   function enableDeepSearch() {
+    const wasOn = deepSearch.value
     deepSearch.value = true
+    if (!wasOn) track('release.deep_search')
     void runDeepSearch()
   }
 

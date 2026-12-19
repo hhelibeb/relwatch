@@ -10,6 +10,7 @@ import { t } from '../../i18n'
 import { getSourceTypeDef } from '../../api/source-registry'
 import { extractErrorMessage, openFileDialog } from '../../services/feedback'
 import { usePromptMentions } from '../../composables/usePromptMentions'
+import { track } from '../../composables/useUsageTracking'
 import type { AgentEntityRefSeed } from '../../types/agent'
 import type { SessionSwitchMode } from './useAgentSessions'
 
@@ -51,7 +52,10 @@ export function useAgentComposer(deps: {
         files.value.push(p)
         added++
       }
-      if (added > 0) showToast(t('agent.file_attached', String(added)))
+      if (added > 0) {
+        track('agent.attach_file')
+        showToast(t('agent.file_attached', String(added)))
+      }
     } catch (e) {
       showToast(extractErrorMessage(e))
     }
@@ -230,6 +234,7 @@ export function useAgentComposer(deps: {
 
   function pickSkill(path: string) {
     mentions.pickSkill(path)
+    track('agent.mention_skill')
     // 仅命中 1 个 Skill 时同步到 skillPath（兼容单 Skill 调用）；多个时置 null，交由 activeSkills / 后端多 Skill 解析
     skillPath.value = inlineSkills.value.length <= 1 ? path : null
   }
@@ -259,6 +264,7 @@ export function useAgentComposer(deps: {
 
   function pickEntity(kind: 'source' | 'release', id: number) {
     mentions.pickEntity(kind, id)
+    track('agent.mention_entity')
   }
 
   /** 聚焦输入框（编排层 onMounted / startNewSession 用）。 */

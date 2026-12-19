@@ -9,6 +9,7 @@ import { getVersion } from '@tauri-apps/api/app'
 import { invokeI18nFn, openReleaseUrl } from '../api/client'
 import { commands, type UpdaterMetadata } from '../bindings'
 import { confirmAction, extractErrorMessage } from '../services/feedback'
+import { track } from './useUsageTracking'
 import { t, tm } from '../i18n'
 
 export type UpdateStatus =
@@ -153,6 +154,7 @@ export function useAppUpdate(
     status.value = 'checking'
     errorDetail.value = ''
     retryTarget.value = 'check'
+    track('update.check')
     try {
       const { mode, url } = getProxy()
       const meta = await invokeI18nFn(() => commands.updaterCheck(CHECK_TIMEOUT_MS, mode, url))
@@ -186,6 +188,7 @@ export function useAppUpdate(
       done.value = 0
       total.value = undefined
       retryTarget.value = 'download'
+      track('update.download')
       commands.updaterDownloadStarted(u.version).catch(() => null).finally(() => onLogWritten?.())
       try {
         await u.downloadAndInstall(onProgress)

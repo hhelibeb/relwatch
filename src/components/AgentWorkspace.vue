@@ -79,7 +79,7 @@ const {
     agent.ensureEntityKnown(entity)
     agent.afterAttach(entity, agent.addEntity(entity))
   },
-  onStartNewSession: agent.startNewSession,
+  onStartNewSession: () => agent.startNewSession({ silent: true }),
 })
 
 const fallbackUnlisteners: UnlistenFn[] = []

@@ -18,6 +18,7 @@ import {
   type AgentRunSummary,
 } from '../../api/agent'
 import { t } from '../../i18n'
+import { track } from '../../composables/useUsageTracking'
 import { errorKey as errorKeyOf } from './agentChatUtils'
 import { useAnchoredMenu } from './useAnchoredMenu'
 
@@ -60,6 +61,7 @@ export function useAgentSessions(deps: {
   function toggleSidebar() {
     sidebarOpen.value = !sidebarOpen.value
     localStorage.setItem(SIDEBAR_STORAGE_KEY, sidebarOpen.value ? '1' : '0')
+    track('agent.session_sidebar_toggle')
   }
 
   function loadSessions(): SessionMeta[] {
@@ -155,17 +157,19 @@ export function useAgentSessions(deps: {
 
   /** 切换激活会话的会话域部分（activeKey 赋值 + 恢复标记清除）；
    * 各域状态清空与 loadChat 由编排层按 mode 组合。 */
-  function switchTo(key: string) {
+  function switchTo(key: string, opts?: { silent?: boolean }) {
     activeKey.value = key
     clearRecoveredFlag(key)
+    if (!opts?.silent) track('agent.session_switch')
   }
 
   /** 新建即登记：立即写入索引并持久化、切换 activeKey，未提交的会话也可见、可恢复。 */
-  function registerNew(): string {
+  function registerNew(opts?: { silent?: boolean }): string {
     const key = newSessionKey()
     sessions.value.unshift({ key, title: t('agent.session_new'), updatedAt: Date.now(), draft: true })
     persistSessions()
     activeKey.value = key
+    if (!opts?.silent) track('agent.session_new')
     return key
   }
 
@@ -244,6 +248,7 @@ export function useAgentSessions(deps: {
     if (idx >= 0 && title) {
       sessions.value[idx] = { ...sessions.value[idx], title }
       persistSessions()
+      track('agent.session_rename')
     }
     renamingKey.value = null
   }
@@ -305,6 +310,7 @@ export function useAgentSessions(deps: {
     const title = sessions.value.find((s) => s.key === key)?.title ?? t('agent.session_untitled')
     try {
       const path = await exportAgentSession(key, title, format)
+      track(format === 'md' ? 'agent.session_export_md' : 'agent.session_export_json')
       showToast(t('agent.export_done', path))
     } catch (e) {
       // 用户取消保存对话框也走 Err 分支（err.agent.export_cancelled）——不算失败，不弹报错。
@@ -366,6 +372,7 @@ export function useAgentSessions(deps: {
     try {
       // 后端统一处理：先取消活跃 run（若有），再删除会话记录
       await deleteAgentSession(key)
+      track('agent.session_delete')
       const idx = sessions.value.findIndex((s) => s.key === key)
       if (idx >= 0) sessions.value.splice(idx, 1)
       persistSessions()
@@ -410,6 +417,7 @@ export function useAgentSessions(deps: {
     if (!confirmed) return
     try {
       const result = await pruneAgentSessions([...targetKeys])
+      track('agent.session_clear')
       const failedSet = new Set(result.failed_keys)
       sessions.value = sessions.value.filter((s) => s.key === activeKey.value || failedSet.has(s.key))
       persistSessions()

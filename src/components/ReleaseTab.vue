@@ -22,7 +22,7 @@ import { useBulkSelection } from '../composables/useBulkSelection'
 import { useReleaseDeepSearch } from '../composables/useReleaseDeepSearch'
 import { useReleaseDetailNav } from '../composables/useReleaseDetailNav'
 import { useListKeyboardNav } from '../composables/useListKeyboardNav'
-import { track } from '../composables/useUsageTracking'
+import { track, type UsageEventKey } from '../composables/useUsageTracking'
 import { confirmAction, extractErrorMessage } from '../services/feedback'
 import { useUiStore } from '../stores/ui'
 import { useSettingsStore } from '../stores/settings'
@@ -33,8 +33,8 @@ import ErrorBlock from './common/ErrorBlock.vue'
 type ReleaseSimpleListHandle = InstanceType<typeof ReleaseSimpleList> & {
   focusReleaseId: (id: number) => boolean
   selectFirst: () => boolean
-  moveSelection: (delta: number) => void
-  openSelected: () => void
+  moveSelection: (delta: number) => boolean
+  openSelected: () => boolean
 }
 type AggregatedListInstance = InstanceType<typeof ReleaseAggregatedList> & {
   expandAll: () => void
@@ -387,7 +387,7 @@ async function runBulkAction(
   }
 }
 
-async function confirmAndMarkRead(ids: number[], confirmMsg: string, titleKey: string, trackEvent: string) {
+async function confirmAndMarkRead(ids: number[], confirmMsg: string, titleKey: string, trackEvent: UsageEventKey) {
   if (ids.length === 0 || bulkBusy.value) return
   const confirmed = await confirmAction(confirmMsg, { title: t(titleKey), kind: 'info' })
   if (!confirmed) return

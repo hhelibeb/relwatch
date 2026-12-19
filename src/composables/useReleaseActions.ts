@@ -61,7 +61,7 @@ export function useReleaseActions(options: UseReleaseActionsOptions) {
 
   async function copyImage(url: string | null | undefined) {
     if (!url) return
-    track('release.copy')
+    track('release.copy_image')
     try {
       await copyImageToClipboard(url)
       options.showToast?.(t('release.copied'))

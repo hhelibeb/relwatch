@@ -431,6 +431,7 @@ function flashSettingRow(el: HTMLElement, shouldFocus: boolean) {
 }
 
 async function handleSearchSelect(match: SettingSearchMatch) {
+  track('settings.search_select')
   clearFlashHighlight()
   settingsTab.value = match.entry.tab
   await nextTick()
@@ -635,7 +636,9 @@ onMounted(() => {
 })
 
 async function handleInstallLocalApiCli() {
+  if (installingCli.value) return
   installingCli.value = true
+  track('settings.local_api_cli_install')
   try {
     const res = await installLocalApiCli()
     await refreshLocalApiCliInfo()
@@ -654,6 +657,7 @@ async function handleInstallLocalApiCli() {
 async function handleCopyMcpConfig() {
   const snippet = localApiCliInfo.value?.mcp_config_json
   if (!snippet) return
+  track('settings.local_api_mcp_copy')
   try {
     await copyTextToClipboard(snippet)
     ui.showToast(t('settings.local_api_mcp_copied'))
@@ -663,9 +667,11 @@ async function handleCopyMcpConfig() {
 }
 
 async function handleExportLocalApiSkill() {
+  if (exportingSkill.value) return
   exportingSkill.value = true
   try {
     const savedPath = await exportLocalApiSkill()
+    track('settings.local_api_skill_export')
     ui.showToast(t('settings.local_api_skill_exported') + savedPath)
   } catch (e: unknown) {
     const msg = extractErrorMessage(e)
