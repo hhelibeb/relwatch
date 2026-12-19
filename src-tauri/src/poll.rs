@@ -289,9 +289,9 @@ async fn do_poll_async(app: tauri::AppHandle) {
             .unwrap_or(0);
         if retention_days > 0 {
             db::logs::delete_old_logs(&conn, retention_days);
-            // 使用统计与操作日志共用同一保留天数设置，同步清理过期分桶
-            db::usage::prune_old_usage_stats(&conn, retention_days);
         }
+        // 使用统计采用独立保留期，且按自然日每天最多清理一次，避免每轮轮询全表扫删争抢写锁
+        db::usage::prune_old_usage_stats_daily(&conn, db::usage::DEFAULT_USAGE_RETENTION_DAYS);
     }
 
     // 自动禁用连续失败过多的监控源（断路器）

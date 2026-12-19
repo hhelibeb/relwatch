@@ -53,6 +53,7 @@ pub(crate) fn activate_main_window(app: &AppHandle, release_id: i64) {
     } else {
         log::error!("通知回调无法获取数据库连接");
     }
+    crate::db::usage::record_event_buffered(&state.db, "notify.click");
     let _ = crate::events::FocusRelease(release_id).emit(app);
 }
 
@@ -71,6 +72,8 @@ pub(crate) fn activate_agent_session_window(app: &AppHandle, session_key: &str) 
         }
         .emit(app);
     }
+    let state = app.state::<crate::types::AppState>();
+    crate::db::usage::record_event_buffered(&state.db, "notify.automation_click");
 }
 
 pub(crate) fn automation_notification_title(rule_name: &str, success: bool) -> String {
@@ -205,16 +208,27 @@ pub(crate) fn handle_notification_action(
         let rel = crate::db::releases::get_release(&conn, release_id)
             .ok()
             .flatten();
-        let (status, snooze_until, key, unknown_key) = match action {
-            NotificationAction::Go => ("clicked", None, "release.go", "release.go_unknown"),
-            NotificationAction::Ignore => {
-                ("ignored", None, "release.ignored", "release.ignored_unknown")
-            }
+        let (status, snooze_until, key, unknown_key, usage_key) = match action {
+            NotificationAction::Go => (
+                "clicked",
+                None,
+                "release.go",
+                "release.go_unknown",
+                "notify.go",
+            ),
+            NotificationAction::Ignore => (
+                "ignored",
+                None,
+                "release.ignored",
+                "release.ignored_unknown",
+                "notify.ignore",
+            ),
             NotificationAction::Snooze => (
                 "snoozed",
                 Some((chrono::Utc::now() + chrono::Duration::hours(24)).to_rfc3339()),
                 "release.snoozed",
                 "release.snoozed_unknown",
+                "notify.snooze",
             ),
         };
         let _ = crate::db::releases::set_notification_state(
@@ -223,6 +237,7 @@ pub(crate) fn handle_notification_action(
             status,
             snooze_until.as_deref(),
         );
+        crate::db::usage::record_event_buffered(&state.db, usage_key);
         crate::source::write_release_log(
             &conn,
             rel.as_ref(),

@@ -5,10 +5,7 @@ use crate::error::DbResult;
 use crate::types::AppState;
 
 fn record_usage_inner(conn: &rusqlite::Connection, events: &[(String, u32)]) -> DbResult<()> {
-    if !db::settings::get_setting_bool(conn, db::settings::KEY_ENABLE_USAGE_STATS, true)? {
-        return Ok(());
-    }
-    db::usage::record_usage(conn, events)
+    db::usage::record_usage_if_enabled(conn, events)
 }
 
 #[tauri::command]
@@ -29,6 +26,7 @@ pub async fn get_usage_stats(
     days: Option<u32>,
 ) -> Result<Vec<UsageStatRow>, String> {
     db::run_blocking(&state.db, move |conn| {
+        db::usage::flush_buffered_on_conn(conn);
         Ok(db::usage::get_usage_stats(conn, days)?)
     })
     .await
@@ -38,6 +36,7 @@ pub async fn get_usage_stats(
 #[tauri::command]
 #[specta::specta]
 pub async fn clear_usage_stats(state: tauri::State<'_, AppState>) -> Result<(), String> {
+    db::usage::clear_buffered();
     db::run_blocking(&state.db, |conn| Ok(db::usage::clear_usage_stats(conn)?))
         .await
         .map_err(|e| e.to_ipc_string())

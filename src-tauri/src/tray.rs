@@ -30,6 +30,11 @@ fn cached_tray_icon(has_badge: bool) -> Option<tauri::image::Image<'static>> {
     }
 }
 
+fn record_tray_usage(app: &tauri::AppHandle, key: &str) {
+    let state = app.state::<AppState>();
+    crate::db::usage::record_event_buffered(&state.db, key);
+}
+
 pub fn create_tray(app: &tauri::AppHandle) -> Result<(), Box<dyn std::error::Error>> {
     let sources = MenuItemBuilder::with_id("tray_sources", "监控源").build(app)?;
     let releases = MenuItemBuilder::with_id("tray_releases", "版本列表").build(app)?;
@@ -72,27 +77,32 @@ pub fn create_tray(app: &tauri::AppHandle) -> Result<(), Box<dyn std::error::Err
                         crate::focus::show_and_focus(&window);
                         let _ = crate::events::Navigate("sources".to_string()).emit(app);
                     }
+                    record_tray_usage(app, "tray.sources");
                 }
                 "tray_releases" => {
                     if let Some(window) = app.get_webview_window("main") {
                         crate::focus::show_and_focus(&window);
                         let _ = crate::events::Navigate("releases".to_string()).emit(app);
                     }
+                    record_tray_usage(app, "tray.releases");
                 }
                 "tray_settings" => {
                     if let Some(window) = app.get_webview_window("main") {
                         crate::focus::show_and_focus(&window);
                         let _ = crate::events::Navigate("settings".to_string()).emit(app);
                     }
+                    record_tray_usage(app, "tray.settings");
                 }
                 "tray_check_now" => {
                     crate::poll::trigger_poll_async(app.clone());
+                    record_tray_usage(app, "tray.check_now");
                 }
                 #[cfg(debug_assertions)]
                 "tray_test_notification" => {
                     crate::notify::send_test_notification(app);
                 }
                 "quit" => {
+                    record_tray_usage(app, "tray.quit");
                     crate::poll::stop_poll();
                     app.exit(0);
                 }
@@ -120,6 +130,7 @@ pub fn create_tray(app: &tauri::AppHandle) -> Result<(), Box<dyn std::error::Err
                         crate::focus::show_and_focus(&window);
                     }
                 }
+                record_tray_usage(app, "tray.toggle_window");
             }
         })
         .build(app)?;

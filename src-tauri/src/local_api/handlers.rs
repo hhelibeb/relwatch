@@ -342,6 +342,15 @@ pub async fn dispatch_authorized(
         ),
     };
 
+    if resp.error.as_ref().map(|e| e.code.as_str()) != Some(error_codes::METHOD_NOT_FOUND) {
+        let caller_key = match auth.origin {
+            CallerOrigin::External => "local_api.caller.external",
+            CallerOrigin::InternalAgent => "local_api.caller.internal",
+        };
+        let method_key = format!("local_api.{method}");
+        db::usage::record_buffered(&ctx.db, &[(caller_key, 1), (&method_key, 1)]);
+    }
+
     if auth.capability.scope == CapabilityScope::Write {
         write_audit_log(
             ctx,

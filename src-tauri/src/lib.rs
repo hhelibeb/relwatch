@@ -528,10 +528,12 @@ pub fn run() {
                 let state = app_handle.state::<AppState>();
                 let rpc = state.agent_rpc.clone();
                 let local_api = state.local_api.clone();
+                let exit_db = state.db.clone();
                 let closed = await_bounded(
                     async move {
                         local_api.shutdown_for_exit().await;
                         rpc.shutdown().await;
+                        db::usage::flush_buffered_async(exit_db).await;
                     },
                     EXIT_SHUTDOWN_BUDGET,
                 );
