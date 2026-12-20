@@ -198,6 +198,8 @@ onBeforeUnmount(() => {
   line-height: 1.6;
   color: var(--text);
   word-break: break-word;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .markdown-body :deep(p) {
@@ -293,6 +295,9 @@ onBeforeUnmount(() => {
 }
 
 .markdown-body :deep(table) {
+  display: block;
+  max-width: 100%;
+  overflow-x: auto;
   border-collapse: collapse;
   margin: 8px 0;
   font-size: var(--fs-meta);

@@ -405,6 +405,7 @@ function bashLiveText(block: { command: string; output: string }): string {
 .agent-ws-msg-row {
   display: flex;
   flex-direction: column;
+  min-width: 0;
 }
 .agent-ws-msg-row.role-user {
   align-items: flex-end;
@@ -416,6 +417,8 @@ function bashLiveText(block: { command: string; output: string }): string {
 /* 气泡 */
 .agent-ws-bubble {
   max-width: 86%;
+  min-width: 0;
+  box-sizing: border-box;
   border-radius: var(--radius-lg);
   padding: 9px 12px;
   font-size: var(--fs-body);
@@ -428,8 +431,9 @@ function bashLiveText(block: { command: string; output: string }): string {
   color: var(--text);
 }
 .agent-ws-bubble-assistant {
-  /* 覆盖 .agent-ws-bubble 的 max-width:86%——右侧留白由 margin-right 保证与左侧 padding(14px) 一致 */
-  max-width: none;
+  /* 覆盖 .agent-ws-bubble 的 max-width:86%——右侧留白由 margin-right 保证与左侧 padding(14px) 一致，
+     同时必须保留 calc(100% - 14px) 上限，避免历史消息里的代码块/工具卡片把消息列表撑出横向滚动条 */
+  max-width: calc(100% - 14px);
   margin-right: 14px;
   background: var(--surface);
   border: 1px solid var(--border);
