@@ -363,13 +363,15 @@ pub fn run() {
             });
         })
         .setup(|app| {
-            // 仅在开发期启用 mcp-bridge 时动态授予主窗口 `mcp-bridge:default` 权限，
-            // 避免把调试权限写进生产 `capabilities/default.json`；需在建窗前注入，
-            // 防止首屏注入的 `bridge.js` 调用 `request_script_injection` 时被 ACL 拒绝。
+            // 仅在开发期启用 mcp-bridge 时动态授予主窗口与版本详情独立窗口
+            // `mcp-bridge:default` 权限，避免把调试权限写进生产 `capabilities/default.json`；
+            // 需在建窗前注入，防止首屏注入的 `bridge.js` 调用 `request_script_injection` 时被 ACL 拒绝。
+            // 窗口名按 glob 匹配：独立窗口由 `commands::window::release_detail_window_label` 动态建窗，
+            // 漏掉该模式会导致对其 screenshot / execute_js 落 `script_result` 时被 ACL 拒绝。
             #[cfg(all(debug_assertions, feature = "mcp-bridge"))]
             app.add_capability(
                 tauri::ipc::CapabilityBuilder::new("mcp-bridge")
-                    .window("main")
+                    .windows(["main", "release-detail-*"])
                     .permission("mcp-bridge:default"),
             )?;
 
