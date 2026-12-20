@@ -59,6 +59,7 @@ fn hide_main_window<R: tauri::Runtime>(app: &impl tauri::Manager<R>) -> Result<(
 #[tauri::command]
 #[specta::specta]
 pub fn hide_to_tray(app: tauri::AppHandle) -> Result<(), String> {
+    crate::window_state::persist_main_window_state(&app);
     hide_main_window(&app)
 }
 

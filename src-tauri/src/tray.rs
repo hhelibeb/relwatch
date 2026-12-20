@@ -102,6 +102,7 @@ pub fn create_tray(app: &tauri::AppHandle) -> Result<(), Box<dyn std::error::Err
                     crate::notify::send_test_notification(app);
                 }
                 "quit" => {
+                    crate::window_state::persist_main_window_state(app);
                     record_tray_usage(app, "tray.quit");
                     crate::poll::stop_poll();
                     app.exit(0);
@@ -123,6 +124,7 @@ pub fn create_tray(app: &tauri::AppHandle) -> Result<(), Box<dyn std::error::Err
                     let visible = window.is_visible().unwrap_or(false);
                     let minimized = window.is_minimized().unwrap_or(false);
                     if visible && !minimized {
+                        crate::window_state::persist_main_window_state(app);
                         let _ = window.hide();
                     } else {
                         // 托盘点击的输入归属 explorer.exe，SetForegroundWindow 会被系统

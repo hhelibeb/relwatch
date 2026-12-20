@@ -40,6 +40,8 @@ pub const KEY_YOUTUBE_API_KEY: &str = "youtube_api_key";
 /// B 站登录 Cookie（SESSDATA，可选，加密存储，降低风控概率）。
 pub const KEY_BILIBILI_COOKIE: &str = "bilibili_cookie";
 pub const KEY_NEXT_POLL_AT: &str = "next_poll_at";
+/// 主窗口位置、尺寸与最大化状态快照（JSON，物理像素）。
+pub const KEY_MAIN_WINDOW_STATE: &str = "main_window_state";
 
 // ── Agent 全局配置键（不走 SETTING_SPECS 注册表：含 JSON 数组字段，
 // 由 db::agent 的 load/save_agent_config 统一读写）──

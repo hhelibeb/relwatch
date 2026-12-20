@@ -1,4 +1,5 @@
 import { computed, onMounted, onUnmounted, ref, watch, type Ref } from 'vue'
+import { emit } from '@tauri-apps/api/event'
 import { currentMonitor, getCurrentWindow, LogicalSize } from '@tauri-apps/api/window'
 import { commands } from '../bindings'
 import type { AgentWorkspaceSeed } from '../types/agent'
@@ -10,6 +11,7 @@ export const AGENT_PANEL_MIN_WIDTH = 280
 export const MAIN_MIN_WIDTH = 710
 export const MAIN_MIN_HEIGHT = 450
 export const AGENT_DIVIDER_WIDTH = 1
+export const AGENT_PANEL_LAYOUT_EVENT = 'relwatch://agent-panel-layout'
 
 export function clampMainWidth(w: number, totalW: number): number {
   const maxW = Math.max(MAIN_MIN_WIDTH, totalW - AGENT_DIVIDER_WIDTH - AGENT_PANEL_MIN_WIDTH)
@@ -39,6 +41,8 @@ export function useAgentPanelLayout(options: UseAgentPanelLayoutOptions) {
   let panelBusy = false
   let panelWidthSaveTimer: ReturnType<typeof setTimeout> | null = null
   let lastMinWidth = -1
+  let pendingMinWidth: number | null = null
+  let minWidthSeq = 0
 
   function cancelPanelWidthSave() {
     if (panelWidthSaveTimer) {
@@ -68,6 +72,9 @@ export function useAgentPanelLayout(options: UseAgentPanelLayoutOptions) {
     if (w <= 0) return
     viewportWidth.value = w
     if (panelBusy) return
+    if (pendingMinWidth !== null) {
+      void setWindowMinWidth(getCurrentWindow(), pendingMinWidth)
+    }
     if (!agentPanelOpen.value) {
       mainWidth.value = viewportWidth.value
       return
@@ -79,6 +86,13 @@ export function useAgentPanelLayout(options: UseAgentPanelLayoutOptions) {
   let dividerStartX = 0
   let dividerStartMainWidth = 0
 
+  function notifyWindowStateLayout() {
+    void emit(AGENT_PANEL_LAYOUT_EVENT, {
+      open: agentPanelVisible.value,
+      mainWidth: Math.round(Math.max(mainWidth.value, MAIN_MIN_WIDTH)),
+    }).catch(() => {})
+  }
+
   function endDividerDrag() {
     if (!dividerDragging.value) return
     dividerDragging.value = false
@@ -88,6 +102,7 @@ export function useAgentPanelLayout(options: UseAgentPanelLayoutOptions) {
     document.body.classList.remove('agent-resizing')
     schedulePanelWidthSave()
     syncWindowMinWidth()
+    notifyWindowStateLayout()
   }
 
   function onDividerMouseMove(e: MouseEvent) {
@@ -131,6 +146,21 @@ export function useAgentPanelLayout(options: UseAgentPanelLayoutOptions) {
   }
 
   async function setWindowMinWidth(win: ReturnType<typeof getCurrentWindow>, width: number) {
+    const seq = ++minWidthSeq
+    let maximized = false
+    try {
+      maximized = await win.isMaximized()
+    } catch {
+      // 拿不到最大化状态时按非最大化处理，不阻断约束更新
+    }
+    if (seq !== minWidthSeq) return
+    if (maximized) {
+      // Windows 下 tao 的 set_min_inner_size 内部会执行 SetWindowPos，
+      // 会取消窗口最大化并把最大化尺寸固化为普通窗口尺寸；延后到退出最大化后再补设。
+      pendingMinWidth = width
+      return
+    }
+    pendingMinWidth = null
     if (width === lastMinWidth) return
     lastMinWidth = width
     try {
@@ -235,6 +265,7 @@ export function useAgentPanelLayout(options: UseAgentPanelLayoutOptions) {
 
   watch(agentPanelVisible, (visible) => {
     syncWindowMinWidth()
+    notifyWindowStateLayout()
     if (visible) return
     if (agentPanelOpen.value) void closeAgentPanel()
   }, { immediate: true })

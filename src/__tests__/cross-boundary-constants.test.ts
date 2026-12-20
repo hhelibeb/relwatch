@@ -7,7 +7,11 @@ import {
   AGENT_TIMEOUT_MIN,
 } from '../api/agent'
 import { DEEPSEEK_PROMPT_FIXED_SUFFIX } from '../api/settings'
-import { MAIN_MIN_HEIGHT, MAIN_MIN_WIDTH } from '../composables/useAgentPanelLayout'
+import {
+  AGENT_PANEL_LAYOUT_EVENT,
+  MAIN_MIN_HEIGHT,
+  MAIN_MIN_WIDTH,
+} from '../composables/useAgentPanelLayout'
 
 const root = process.cwd()
 
@@ -68,5 +72,12 @@ describe('跨端手工同步常量静态对拍', () => {
     )
     expect(literals.length).toBeGreaterThan(0)
     expect(DEEPSEEK_PROMPT_FIXED_SUFFIX).toBe(literals.join(''))
+  })
+
+  it('Agent 面板布局同步事件名：useAgentPanelLayout.ts ↔ src-tauri/src/window_state.rs', () => {
+    const be = readProjectFile('src-tauri/src/window_state.rs')
+    const m = be.match(/pub const EVENT_AGENT_PANEL_LAYOUT:\s*&str\s*=\s*"([^"]+)";/)
+    expect(m, 'window_state.rs 中应声明 EVENT_AGENT_PANEL_LAYOUT').not.toBeNull()
+    expect(AGENT_PANEL_LAYOUT_EVENT).toBe(m![1])
   })
 })

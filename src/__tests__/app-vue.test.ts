@@ -8,9 +8,10 @@ import { AGENT_DIVIDER_WIDTH } from '../composables/useAgentPanelLayout'
 import { defaultSettings } from './helpers'
 
 // ========== Tauri 边界 Mocks（应用内模块一律走真实实现） ==========
-const { mockUnlisten, mockListen, mockWindow, mockCurrentMonitor } = vi.hoisted(() => {
+const { mockUnlisten, mockListen, mockEmit, mockWindow, mockCurrentMonitor } = vi.hoisted(() => {
   const mockUnlisten = vi.fn()
   const mockListen = vi.fn((_event: string, _handler: (...args: unknown[]) => void) => Promise.resolve(mockUnlisten))
+  const mockEmit = vi.fn(() => Promise.resolve())
   const mockWindow = {
     innerSize: vi.fn(),
     scaleFactor: vi.fn(),
@@ -23,9 +24,9 @@ const { mockUnlisten, mockListen, mockWindow, mockCurrentMonitor } = vi.hoisted(
   }
   // null = 拿不到显示器信息：面板展开时不做屏幕空间截断
   const mockCurrentMonitor = vi.fn().mockResolvedValue(null)
-  return { mockUnlisten, mockListen, mockWindow, mockCurrentMonitor }
+  return { mockUnlisten, mockListen, mockEmit, mockWindow, mockCurrentMonitor }
 })
-vi.mock('@tauri-apps/api/event', () => ({ listen: mockListen }))
+vi.mock('@tauri-apps/api/event', () => ({ listen: mockListen, emit: mockEmit }))
 vi.mock('@tauri-apps/plugin-clipboard-manager', () => ({ readText: vi.fn() }))
 vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn() }))
 vi.mock('@tauri-apps/plugin-opener', () => ({ openUrl: vi.fn() }))
@@ -1361,6 +1362,31 @@ describe('App.vue — Agent 工作区窗口尺寸（L / R / W 三个宽度的账
     const wrapper = await mountRealApp()
     expect(mockWindow.setMinSize).toHaveBeenCalledWith(
       expect.objectContaining({ width: 710, height: 450 }),
+    )
+    wrapper.unmount()
+  })
+
+  it('最大化启动与最大化下开关面板不调用 setMinSize，退出最大化后延迟补同步', async () => {
+    setInnerWidth(1920)
+    trackWindow({ width: 1920, height: 1080 })
+    mockWindow.isMaximized.mockResolvedValue(true)
+
+    const wrapper = await mountRealApp()
+    expect(mockWindow.setMinSize).not.toHaveBeenCalled()
+
+    // 最大化下展开 Agent 面板：不触发 setMinSize，避免 tao SetWindowPos 打掉最大化
+    await wrapper.find('.release-agent-btn').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('.agent-divider').exists()).toBe(true)
+    expect(mockWindow.setMinSize).not.toHaveBeenCalled()
+
+    // 退出最大化并触发窗口 resize：补同步当前展开态对应的最小宽度
+    mockWindow.isMaximized.mockResolvedValue(false)
+    setInnerWidth(1400)
+    window.dispatchEvent(new Event('resize'))
+    await flushPromises()
+    expect(mockWindow.setMinSize).toHaveBeenLastCalledWith(
+      expect.objectContaining({ width: minWidthFor(1920 - 440 - AGENT_DIVIDER_WIDTH), height: 450 }),
     )
     wrapper.unmount()
   })

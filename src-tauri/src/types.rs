@@ -201,6 +201,8 @@ pub struct AppState {
     pub agent_runtime: std::sync::Arc<crate::agent_gate::AgentRuntimeTracker>,
     /// 本地控制面（外部 Agent + 内置 Agent 双通道，Named Pipe / Unix Socket，默认关闭，支持热切换）。
     pub local_api: std::sync::Arc<crate::local_api::LocalApiManager>,
+    /// 主窗口位置/尺寸/最大化状态追踪器（退出或隐藏到托盘时落盘，启动时恢复）。
+    pub window_state: std::sync::Arc<crate::window_state::MainWindowStateTracker>,
 }
 
 #[derive(Serialize, Type)]

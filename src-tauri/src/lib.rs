@@ -29,10 +29,11 @@ pub mod agent_rpc;
 pub mod agent_session;
 pub mod automation;
 pub mod local_api;
+pub mod window_state;
 
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::Arc;
-use tauri::Manager;
+use tauri::{Listener, Manager};
 use tauri_specta::{Builder, collect_commands};
 
 use types::AppState;
@@ -341,6 +342,7 @@ pub fn run() {
             agent_gate,
             automation_gate,
             local_api: std::sync::Arc::new(crate::local_api::LocalApiManager::new()),
+            window_state: std::sync::Arc::new(crate::window_state::MainWindowStateTracker::new()),
         })
         // 命令清单单一来源：invoke_handler 从同一个 specta Builder 生成，与 collect_commands! 共用一份清单。
         .invoke_handler(specta_builder().invoke_handler())
@@ -384,7 +386,9 @@ pub fn run() {
             let app_handle = app.handle().clone();
             // dev server 端口仅在 debug 构建下放行，生产构建强制为 None
             let dev_port = commands::window::app_dev_port(&app_handle);
-            tauri::WebviewWindowBuilder::new(
+            // 先以 visible(false) 建窗，待恢复上次位置与尺寸后再按需显示，避免默认居中闪屏，
+            // 同时与 --autostart 静默驻留托盘无缝衔接。
+            let main_window = tauri::WebviewWindowBuilder::new(
                 app,
                 "main",
                 tauri::WebviewUrl::App("index.html".into()),
@@ -394,11 +398,20 @@ pub fn run() {
             .min_inner_size(710.0, 450.0)
             .resizable(true)
             .center()
+            .visible(false)
             .disable_drag_drop_handler()
             .on_navigation(move |url| {
                 commands::window::handle_app_window_navigation(&app_handle, url, dev_port)
             })
             .build()?;
+
+            {
+                let state = app.state::<AppState>();
+                if let Ok(conn) = state.db.get() {
+                    window_state::restore_main_window_state(&main_window, &conn);
+                }
+                state.window_state.seed_from_window(&main_window);
+            }
 
             // 注册事件名映射（release 构建的 emit 同样依赖），必须在 emit 之前挂载
             specta_builder().mount_events(app);
@@ -439,17 +452,47 @@ pub fn run() {
             tray::update_tray_badge(app.handle());
             notify::request_permission(app.handle());
 
-            // 如果是从开机自启动启动的（带有 --autostart 参数），自动隐藏到托盘
-            if std::env::args().any(|a| a == "--autostart") {
-                if let Some(window) = app.get_webview_window("main") {
-                    let _ = window.hide();
-                }
+            // 监听前端 Agent 面板展开/收起及主区基准宽度，避免面板撑宽的临时尺寸污染主窗口记忆
+            {
+                let app_for_layout = app.handle().clone();
+                app.listen(window_state::EVENT_AGENT_PANEL_LAYOUT, move |event| {
+                    if let Ok(payload) = serde_json::from_str::<window_state::AgentPanelLayoutPayload>(
+                        event.payload(),
+                    ) {
+                        let scale = app_for_layout
+                            .get_webview_window("main")
+                            .and_then(|w| w.scale_factor().ok())
+                            .unwrap_or(1.0);
+                        let state = app_for_layout.state::<AppState>();
+                        state.window_state.set_agent_panel_layout(
+                            payload.open,
+                            payload.main_width,
+                            scale,
+                        );
+                    }
+                });
             }
 
-            if let Some(window) = app.get_webview_window("main") {
+            // 非开机自启动（不带 --autostart 参数）时才显示主窗口；自启动则直接保持隐藏在托盘
+            if !std::env::args().any(|a| a == "--autostart") {
+                let _ = main_window.show();
+            }
+
+            {
                 let app_clone = app.handle().clone();
-                window.on_window_event(move |event| {
-                    if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                main_window.on_window_event(move |event| match event {
+                    tauri::WindowEvent::Moved(pos) => {
+                        if let Some(w) = app_clone.get_webview_window("main") {
+                            app_clone.state::<AppState>().window_state.record_moved(&w, *pos);
+                        }
+                    }
+                    tauri::WindowEvent::Resized(size) => {
+                        if let Some(w) = app_clone.get_webview_window("main") {
+                            app_clone.state::<AppState>().window_state.record_resized(&w, *size);
+                        }
+                    }
+                    tauri::WindowEvent::CloseRequested { api, .. } => {
+                        window_state::persist_main_window_state(&app_clone);
                         let state = app_clone.state::<AppState>();
                         let close_secondary_windows = || {
                             for (label, w) in app_clone.webview_windows() {
@@ -485,6 +528,7 @@ pub fn run() {
                             close_secondary_windows();
                         }
                     }
+                    _ => {}
                 });
             }
 
@@ -538,10 +582,16 @@ pub fn run() {
                 let rpc = state.agent_rpc.clone();
                 let local_api = state.local_api.clone();
                 let exit_db = state.db.clone();
+                let window_snapshot = state.window_state.snapshot();
                 let closed = await_bounded(
                     async move {
                         local_api.shutdown_for_exit().await;
                         rpc.shutdown().await;
+                        if let Some(snap) = window_snapshot {
+                            if let Ok(conn) = exit_db.get() {
+                                let _ = window_state::save_state_to_db(&conn, &snap);
+                            }
+                        }
                         db::usage::flush_buffered_async(exit_db).await;
                     },
                     EXIT_SHUTDOWN_BUDGET,
