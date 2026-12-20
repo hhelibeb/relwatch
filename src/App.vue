@@ -413,6 +413,7 @@ onUnmounted(() => {
           <div v-show="activeTab === 'settings'">
             <SettingsTab
               :settings="settings"
+              :active="activeTab === 'settings'"
               @update="(pollChanged, forceReload) => { if (pollChanged) ui.startCountdown(); if (forceReload) { settingsStore.loadSettings(); catalog.loadSources(); catalog.loadReleases(); automationStore.loadSettings(); automationStore.loadRules(); } ui.refreshLogs(); applyTheme(settings.theme) }"
               @agent-config-changed="catalog.loadAgentConfig()"
               @update-log-written="ui.scheduleRefreshLogs()"

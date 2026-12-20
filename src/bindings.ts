@@ -74,6 +74,14 @@ export const commands = {
 	 *  `minimize_to_tray` 设置时才会被调用。
 	 */
 	hideToTray: () => __TAURI_INVOKE<null>("hide_to_tray"),
+	/**
+	 *  在独立原生窗口中打开指定 release 的详情页。
+	 * 
+	 *  同一 release 已打开独立窗口时直接聚焦复用，不重复建窗；不同 release 允许并行多开。
+	 *  必须在 async + spawn_blocking 中建窗：Windows 下 WebView2 build() 的 WaitWithPump
+	 *  在主线程或 tokio reactor 线程执行会导致自我死锁或阻塞事件循环。
+	 */
+	openReleaseDetailWindow: (releaseId: number, title: string) => __TAURI_INVOKE<null>("open_release_detail_window", { releaseId, title }),
 	fetchUrlBytes: (url: string) => __TAURI_INVOKE<number[]>("fetch_url_bytes", { url }),
 	/**
 	 *  写入文本到系统剪贴板。

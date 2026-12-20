@@ -124,6 +124,7 @@ const EVENT_LABELS: Record<KnownUsageEventKey, string> = {
   'release.detail_next': '详情-下一个',
   'release.detail_close': '关闭详情',
   'release.detail_mode': '详情-内容切换',
+  'release.detail_popout': '详情-独立窗口打开',
   'lightbox.zoom': '灯箱-缩放',
   'lightbox.rotate': '灯箱-旋转',
   'lightbox.open_original': '灯箱-打开原图',

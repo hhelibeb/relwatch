@@ -81,6 +81,7 @@ export type UsageEventKey =
   | 'release.detail_next'
   | 'release.detail_close'
   | 'release.detail_mode'
+  | 'release.detail_popout'
   | 'lightbox.zoom'
   | 'lightbox.rotate'
   | 'lightbox.open_original'

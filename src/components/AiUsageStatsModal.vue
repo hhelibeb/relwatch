@@ -1,8 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import { useUiStore } from '../stores/ui'
-import BaseModal from './ui/BaseModal.vue'
-import AppIcon from './ui/AppIcon.vue'
 import AiUsageHeatmap from './AiUsageHeatmap.vue'
 import AiUsageDonut from './AiUsageDonut.vue'
 import EmptyState from './common/EmptyState.vue'
@@ -18,21 +16,25 @@ import {
 } from '../composables/useAiUsageStats'
 import type { AiUsageSourceRow } from '../api/aiUsage'
 import { copyTextToClipboard } from '../api/client'
-import { useDragResize } from '../composables/useDragResize'
+import { useOverlayEscape } from '../composables/useOverlayEscape'
+import { isInExternalOverlayOrPane } from '../utils/dom'
 import { sourceDisplayName } from '../api/sources'
 import { extractErrorMessage } from '../services/feedback'
 import { track } from '../composables/useUsageTracking'
 import { t } from '../i18n'
 
+const props = withDefaults(defineProps<{ active?: boolean }>(), { active: true })
 const emit = defineEmits<{ close: [] }>()
 
 const ui = useUiStore()
-const baseModalRef = ref<InstanceType<typeof BaseModal> | null>(null)
-const modalEl = computed(() => baseModalRef.value?.modalEl ?? null)
-const { startDrag, startResize } = useDragResize(modalEl, {
-  minWidth: 520,
-  minHeight: 380,
-  persistKey: 'relwatch.ai-usage.rect',
+
+useOverlayEscape({
+  onEscape: (e) => {
+    if (isInExternalOverlayOrPane(e.target)) return
+    handleClose()
+  },
+  active: () => props.active && !isInExternalOverlayOrPane(),
+  stopPropagation: true,
 })
 
 const {
@@ -137,19 +139,14 @@ onMounted(() => {
 </script>
 
 <template>
-  <BaseModal
-    ref="baseModalRef"
-    overlay-class="ai-usage-overlay"
-    modal-class="ai-usage-modal"
-    :escape-stop-propagation="true"
-    @close="handleClose"
-  >
-        <div class="ai-usage-header" @pointerdown="startDrag">
-          <span class="ai-usage-title">{{ t('aiUsage.title') }}</span>
-          <button class="ai-usage-close" :title="t('release.detail_close')" @click="handleClose">
-            <AppIcon name="close-icon" />
-          </button>
-        </div>
+  <div class="ai-usage-view">
+    <div class="ai-usage-header">
+      <button type="button" class="ai-usage-back" @click="handleClose">
+        <svg viewBox="0 0 16 16" aria-hidden="true"><use href="/icons.svg#chevron-left-icon" /></svg>
+        <span>{{ t('aiUsage.back_settings') }}</span>
+      </button>
+      <span class="ai-usage-title">{{ t('aiUsage.title') }}</span>
+    </div>
 
         <div class="ai-usage-toolbar">
           <label class="ai-usage-filter">
@@ -265,60 +262,53 @@ onMounted(() => {
           </template>
         </div>
 
-        <div
-          v-for="dir in ['n', 's', 'e', 'w', 'ne', 'nw', 'se', 'sw']"
-          :key="dir"
-          class="resize-handle"
-          :class="`resize-handle-${dir}`"
-          @pointerdown="startResize($event, dir as 'n')"
-        ></div>
-  </BaseModal>
+  </div>
 </template>
 
 <style scoped>
-:global(.ai-usage-modal) {
-  position: relative;
-  width: min(760px, 100%);
-  max-height: calc(100vh - 48px);
+.ai-usage-view {
+  display: flex;
+  flex-direction: column;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  overflow: hidden;
 }
 
 .ai-usage-header {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  padding: 12px 16px;
+  gap: 10px;
+  padding: 10px 14px;
   border-bottom: 1px solid var(--border);
-  cursor: move;
-  user-select: none;
+}
+
+.ai-usage-back {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 10px;
+  border: none;
+  background: var(--bg-subtle);
+  color: var(--text);
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+  font-size: var(--fs-meta);
+  transition: background var(--dur-hover) var(--ease-out);
+}
+
+.ai-usage-back:hover {
+  background: var(--bg-hover);
+}
+
+.ai-usage-back svg {
+  width: 14px;
+  height: 14px;
 }
 
 .ai-usage-title {
   font-size: var(--fs-title);
   font-weight: 600;
-}
-
-.ai-usage-close {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 26px;
-  height: 26px;
-  padding: 0;
-  border: none;
-  background: transparent;
-  color: var(--text-muted);
-  border-radius: var(--radius);
-  cursor: pointer;
-}
-
-.ai-usage-close:hover {
-  background: var(--hover-surface);
-  color: var(--text);
-}
-
-.ai-usage-close svg {
-  width: 14px;
-  height: 14px;
 }
 
 .ai-usage-toolbar {
@@ -380,8 +370,6 @@ onMounted(() => {
 }
 
 .ai-usage-body {
-  flex: 1;
-  overflow-y: auto;
   padding: 14px 16px;
   display: flex;
   flex-direction: column;
@@ -452,6 +440,7 @@ onMounted(() => {
 
 .ai-usage-table-wrap {
   margin-top: 10px;
+  overflow-x: auto;
 }
 
 .ai-usage-table {
@@ -505,18 +494,4 @@ onMounted(() => {
   color: var(--text-muted);
 }
 
-/* resize 手柄：与 ReleaseDetailModal 同款八向布局 */
-.resize-handle {
-  position: absolute;
-  z-index: var(--z-sticky);
-}
-
-.resize-handle-n { top: -3px; left: 8px; right: 8px; height: 6px; cursor: n-resize; }
-.resize-handle-s { bottom: -3px; left: 8px; right: 8px; height: 6px; cursor: s-resize; }
-.resize-handle-e { right: -3px; top: 8px; bottom: 8px; width: 6px; cursor: e-resize; }
-.resize-handle-w { left: -3px; top: 8px; bottom: 8px; width: 6px; cursor: w-resize; }
-.resize-handle-ne { top: -3px; right: -3px; width: 10px; height: 10px; cursor: ne-resize; }
-.resize-handle-nw { top: -3px; left: -3px; width: 10px; height: 10px; cursor: nw-resize; }
-.resize-handle-se { bottom: -3px; right: -3px; width: 10px; height: 10px; cursor: se-resize; }
-.resize-handle-sw { bottom: -3px; left: -3px; width: 10px; height: 10px; cursor: sw-resize; }
 </style>

@@ -1,7 +1,5 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, ref, type Ref } from 'vue'
-import BaseModal from '../ui/BaseModal.vue'
-import AppIcon from '../ui/AppIcon.vue'
 import {
   ACTION_RUN_AGENT,
   AUTOMATION_MAX_AGE_HOURS_LIMIT,
@@ -27,14 +25,18 @@ import { formatDate, skillShortName } from '../../utils'
 import { extractErrorMessage } from '../../services/feedback'
 import { useOverlayEscape } from '../../composables/useOverlayEscape'
 import { usePromptMentions } from '../../composables/usePromptMentions'
+import { isInExternalOverlayOrPane } from '../../utils/dom'
 
-const props = defineProps<{
+const props = withDefaults(defineProps<{
   rule: AutomationRule | null
   sources: Source[]
   skills: string[]
   defaultSettings: AutomationSettings
   agentEnabled: boolean
-}>()
+  active?: boolean
+}>(), {
+  active: true,
+})
 
 const emit = defineEmits<{
   close: []
@@ -255,9 +257,16 @@ function handleInstructionKeydown(e: KeyboardEvent) {
 }
 
 useOverlayEscape({
-  active: () => showSkillMenu.value || showSourceMenu.value,
+  active: () => props.active && !isInExternalOverlayOrPane(),
   preventDefault: true,
-  onEscape: () => mentions.closeMenus(),
+  onEscape: (e) => {
+    if (isInExternalOverlayOrPane(e.target)) return
+    if (showSkillMenu.value || showSourceMenu.value) {
+      mentions.closeMenus()
+      return
+    }
+    emit('close')
+  },
 })
 
 const filtersSummary = computed(() => {
@@ -471,16 +480,13 @@ onMounted(async () => {
 </script>
 
 <template>
-  <BaseModal
-    modal-class="auto-editor-modal"
-    :aria-label="rule ? t('automation.editor_title_edit') : t('automation.editor_title_new')"
-    @close="emit('close')"
-  >
+  <div class="auto-editor-view">
     <div class="auto-modal-header">
-      <h3>{{ rule ? t('automation.editor_title_edit') : t('automation.editor_title_new') }}</h3>
-      <button type="button" class="auto-close-btn" :title="t('automation.cancel')" @click="emit('close')">
-        <AppIcon name="close-icon" :size="14" />
+      <button type="button" class="auto-back-btn" @click="emit('close')">
+        <svg viewBox="0 0 16 16" aria-hidden="true"><use href="/icons.svg#chevron-left-icon" /></svg>
+        <span>{{ t('automation.back_rules') }}</span>
       </button>
+      <h3>{{ rule ? t('automation.editor_title_edit') : t('automation.editor_title_new') }}</h3>
     </div>
 
     <div class="auto-modal-body" @pointerdown="handleModalPointerDown">
@@ -900,22 +906,49 @@ onMounted(async () => {
         <button type="button" class="btn-primary" @click="handleSubmit">{{ t('settings.save') }}</button>
       </div>
     </div>
-  </BaseModal>
+  </div>
 </template>
 
 <style scoped>
-:global(.auto-editor-modal) {
-  width: min(620px, 100%);
-  max-height: calc(100vh - 48px);
+.auto-editor-view {
+  display: flex;
+  flex-direction: column;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  overflow: hidden;
 }
 
 .auto-modal-header {
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  gap: 10px;
   flex-shrink: 0;
-  padding: 12px 16px;
+  padding: 10px 14px;
   border-bottom: 1px solid var(--border);
+}
+
+.auto-back-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 10px;
+  border: none;
+  background: var(--bg-subtle);
+  color: var(--text);
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+  font-size: var(--fs-meta);
+  transition: background var(--dur-hover) var(--ease-out);
+}
+
+.auto-back-btn:hover {
+  background: var(--bg-hover);
+}
+
+.auto-back-btn svg {
+  width: 14px;
+  height: 14px;
 }
 
 .auto-modal-header h3 {
@@ -924,33 +957,11 @@ onMounted(async () => {
   font-weight: 600;
 }
 
-.auto-close-btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 26px;
-  height: 26px;
-  background: transparent;
-  border: none;
-  color: var(--text-muted);
-  cursor: pointer;
-  padding: 0;
-  border-radius: var(--radius-sm);
-}
-
-.auto-close-btn:hover {
-  background: var(--hover-surface);
-  color: var(--text);
-}
-
 .auto-modal-body {
-  flex: 1;
-  min-height: 0;
-  padding: 12px 16px;
-  overflow-y: auto;
+  padding: 14px 16px;
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 12px;
 }
 
 .auto-section {

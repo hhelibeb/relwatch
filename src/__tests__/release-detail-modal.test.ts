@@ -85,6 +85,7 @@ const BODY_WITH_LINK_AND_IMAGE =
 
 function mountModal(body: string | null = BODY_WITH_LINK_AND_IMAGE) {
   return mount(ReleaseDetailModal, {
+    attachTo: document.body,
     props: { release: makeRelease(body), position: 1, total: 1, hasPrev: false, hasNext: false },
   })
 }
@@ -110,6 +111,7 @@ function mountModalWithRelease(release: ReleaseInfo, overrides: ModalStoreOverri
     useAgentStore().bindPanelHandlers({ open: overrides.openAgentWorkspace as never, toggle: vi.fn() })
   }
   return mount(ReleaseDetailModal, {
+    attachTo: document.body,
     props: { release, position: 1, total: 1, hasPrev: false, hasNext: false },
   })
 }
@@ -241,7 +243,7 @@ describe('ReleaseDetailModal 正文右键菜单', () => {
     wrapper.unmount()
   })
 
-  it('正文划词右键：显示「复制」与「发送选中文本到 Agent」，点击发送附带版本上下文并关闭弹窗', async () => {
+  it('正文划词右键：显示「复制」与「发送选中文本到 Agent」，点击发送附带版本上下文且保持详情页打开', async () => {
     const openWs = vi.fn()
     const release = { ...makeRelease(BODY_WITH_LINK_AND_IMAGE), id: 42 }
     const wrapper = mountModalWithRelease(release, { agentEnabled: true, openAgentWorkspace: openWs })
@@ -263,7 +265,7 @@ describe('ReleaseDetailModal 正文右键菜单', () => {
       entities: [{ kind: 'release', id: 42 }],
       text: 'Breaking change note',
     })
-    expect(wrapper.emitted('close')).toHaveLength(1)
+    expect(wrapper.emitted('close')).toBeUndefined()
     selSpy.mockRestore()
     wrapper.unmount()
   })
@@ -276,6 +278,7 @@ describe('ReleaseDetailModal 内容视图切换（摘要 / 译文 / 原文）', 
 
   function mountFull(release: ReleaseInfo) {
     return mount(ReleaseDetailModal, {
+      attachTo: document.body,
       props: { release, position: 1, total: 1, hasPrev: false, hasNext: false },
     })
   }
@@ -519,6 +522,7 @@ describe('ReleaseDetailModal — 弹窗内查找', () => {
 
   function mountFindable(body: string, extraProps: Record<string, unknown> = {}) {
     activeWrapper = mount(ReleaseDetailModal, {
+      attachTo: document.body,
       props: {
         release: makeRelease(body),
         position: 2,
@@ -835,6 +839,7 @@ describe('ReleaseDetailModal — 状态操作组', () => {
 
   it('翻页按钮图标化：无可视文字，靠 title/aria-label 表达语义', async () => {
     const wrapper = mount(ReleaseDetailModal, {
+      attachTo: document.body,
       props: { release: unreadRelease(), position: 2, total: 5, hasPrev: true, hasNext: true },
     })
     await nextTick()
@@ -860,6 +865,7 @@ describe('ReleaseDetailModal — 状态操作组', () => {
 
   it('上下文菜单打开时，ArrowLeft / ArrowRight 不穿透触发弹窗翻页', async () => {
     const wrapper = mount(ReleaseDetailModal, {
+      attachTo: document.body,
       props: { release: unreadRelease(), position: 2, total: 5, hasPrev: true, hasNext: true },
     })
     await nextTick()
@@ -887,7 +893,7 @@ describe('ReleaseDetailModal — 状态操作组', () => {
     wrapper.unmount()
   })
 
-  it('Agent 启用时点击「发送到 Agent」唤起工作区、预置当前版本引用并关窗', async () => {
+  it('Agent 启用时点击「发送到 Agent」唤起工作区并保持二级详情页打开', async () => {
     const openAgentWorkspace = vi.fn()
     const wrapper = mountModalWithRelease(unreadRelease(), {
       agentEnabled: true,
@@ -898,8 +904,54 @@ describe('ReleaseDetailModal — 状态操作组', () => {
     await flushPromises()
 
     expect(openAgentWorkspace).toHaveBeenCalledWith({ entities: [{ kind: 'release', id: 1 }] })
-    // 工作区在主窗口右侧常规文档流里，全屏遮罩不撤就点不到它
-    expect(wrapper.emitted('close')).toHaveLength(1)
+    expect(wrapper.emitted('close')).toBeUndefined()
+    wrapper.unmount()
+  })
+
+  it('独立窗口模式隐藏返回/翻页/弹出按钮与 Agent 入口', async () => {
+    const wrapper = mount(ReleaseDetailModal, {
+      attachTo: document.body,
+      props: {
+        release: unreadRelease(),
+        position: 1,
+        total: 3,
+        hasPrev: false,
+        hasNext: true,
+        standalone: true,
+      },
+    })
+    await nextTick()
+
+    expect(document.body.querySelector('.release-detail-back')).toBeNull()
+    expect(document.body.querySelector('.release-detail-popout')).toBeNull()
+    expect(document.body.querySelector('.release-detail-nav')).toBeNull()
+    expect(actionLabels()).not.toContain(t('agent.send_to'))
+    wrapper.unmount()
+  })
+
+  it('焦点位于 Agent 工作区或上层模态框时，Escape 与方向键不关闭/翻页二级详情页', async () => {
+    const wrapper = mount(ReleaseDetailModal, {
+      attachTo: document.body,
+      props: { release: unreadRelease(), position: 2, total: 5, hasPrev: true, hasNext: true },
+    })
+    await nextTick()
+
+    const agentPane = document.createElement('div')
+    agentPane.className = 'agent-ws'
+    const agentBtn = document.createElement('button')
+    agentPane.appendChild(agentBtn)
+    document.body.appendChild(agentPane)
+    agentBtn.focus()
+
+    agentBtn.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    agentBtn.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true }))
+    agentBtn.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }))
+    await nextTick()
+
+    expect(wrapper.emitted('close')).toBeUndefined()
+    expect(wrapper.emitted('navigate')).toBeUndefined()
+
+    agentPane.remove()
     wrapper.unmount()
   })
 })

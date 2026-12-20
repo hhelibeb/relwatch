@@ -31,3 +31,12 @@ export function isEditableTarget(el: EventTarget | null): boolean {
   if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true
   return isContentEditableElement(el)
 }
+
+/**
+ * 判定目标元素是否处于主内容区二级视图之外的并行面板（Agent 工作区）、
+ * 上层模态对话框或声明自行消费 Esc 的局部控件中。
+ */
+export function isInExternalOverlayOrPane(el: EventTarget | null = document.activeElement): boolean {
+  if (!(el instanceof Element)) return false
+  return el.closest('.agent-ws, [role="dialog"], [data-esc-local]') !== null
+}

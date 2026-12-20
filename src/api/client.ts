@@ -49,6 +49,10 @@ export async function openReleaseUrl(url: string): Promise<void> {
   await openUrl(url)
 }
 
+export async function openReleaseDetailWindow(releaseId: number, title: string): Promise<void> {
+  await invokeI18nFn(() => commands.openReleaseDetailWindow(releaseId, title))
+}
+
 // 复制文本到剪贴板：统一走 Rust 端写入（navigator.clipboard 依赖文档焦点/用户激活，
 // 右键菜单等场景下不可靠；Rust 端已处理 Windows 的线程约束）
 export async function copyTextToClipboard(text: string): Promise<void> {

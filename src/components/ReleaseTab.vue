@@ -138,6 +138,8 @@ async function doFocusTarget(targetId: number) {
     return
   }
 
+  if (detailReleaseId.value !== null) skipNextScrollRestore = true
+  closeReleaseDetail()
   filterStore.runWithoutPersist(() => {
     releaseSearch.value = ''
     statusFilter.value = 'all'
@@ -289,7 +291,27 @@ const {
   onUpdated: () => emit('update'),
 })
 
+let savedListScrollTop = 0
+let skipNextScrollRestore = false
+watch(detailReleaseId, (nextId, prevId) => {
+  const main = document.querySelector<HTMLElement>('.app-main')
+  if (!main) return
+  if (prevId === null && nextId !== null) {
+    savedListScrollTop = main.scrollTop
+    void nextTick(() => { main.scrollTop = 0 })
+  } else if (prevId !== null && nextId !== null) {
+    void nextTick(() => { main.scrollTop = 0 })
+  } else if (prevId !== null && nextId === null) {
+    if (skipNextScrollRestore) {
+      skipNextScrollRestore = false
+      return
+    }
+    void nextTick(() => { main.scrollTop = savedListScrollTop })
+  }
+})
+
 function focusSearch() {
+  if (detailReleaseId.value !== null) skipNextScrollRestore = true
   closeReleaseDetail()
   void nextTick(() => searchBar.value?.focusInput())
 }
@@ -510,6 +532,7 @@ onUnmounted(() => document.removeEventListener('click', closeFlagPopover))
 
 <template>
   <section class="tab-content">
+    <div v-show="!detailRelease">
     <ReleaseSearchBar
       ref="searchBar"
       v-model="releaseSearch"
@@ -705,6 +728,7 @@ onUnmounted(() => document.removeEventListener('click', closeFlagPopover))
         @select-date="selectedDate = $event"
       />
     </template>
+    </div>
 
     <ReleaseDetailModal
       v-if="detailRelease"
@@ -714,6 +738,7 @@ onUnmounted(() => document.removeEventListener('click', closeFlagPopover))
       :has-prev="detailIndex > 0"
       :has-next="detailIndex >= 0 && detailIndex < detailSequenceIds.length - 1"
       :search-query="releaseSearch"
+      :active="props.active"
       @close="closeReleaseDetail"
       @navigate="navigateReleaseDetail"
       @update="emit('update')"

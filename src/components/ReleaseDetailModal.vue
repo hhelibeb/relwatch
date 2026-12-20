@@ -1,7 +1,5 @@
 <script setup lang="ts">
 import { ref, computed, watch, nextTick, onMounted, onUnmounted } from 'vue'
-import BaseModal from './ui/BaseModal.vue'
-import AppIcon from './ui/AppIcon.vue'
 import MarkdownContent from './common/MarkdownContent.vue'
 import ImageLightbox from './common/ImageLightbox.vue'
 import FindBar from './common/FindBar.vue'
@@ -11,8 +9,8 @@ import { useCatalogStore } from '../stores/catalog'
 import { useAgentStore } from '../stores/agent'
 import { extractErrorMessage } from '../services/feedback'
 import { type ReleaseInfo } from '../api/releases'
-import { openReleaseUrl, copyTextToClipboard } from '../api/client'
-import { useDragResize, type ResizeDir } from '../composables/useDragResize'
+import { openReleaseUrl, copyTextToClipboard, openReleaseDetailWindow } from '../api/client'
+import { useOverlayEscape } from '../composables/useOverlayEscape'
 import { registerCloser, unregisterCloser } from '../composables/contextMenuBus'
 import { activeAppMenu, anchorPositionFromEvent, popupContextMenu, type AppMenuItem } from '../composables/useAppContextMenu'
 import { track } from '../composables/useUsageTracking'
@@ -21,21 +19,27 @@ import { useReleaseTranslate } from '../composables/useReleaseTranslate'
 import { useElementFind } from '../composables/useElementFind'
 import { t } from '../i18n'
 import { formatDate, statusClass, statusLabel, isUnreadStatus, isReadStatus, SNOOZE_MINUTES } from '../utils'
-import { isEditableTarget } from '../utils/dom'
+import { isEditableTarget, isInExternalOverlayOrPane } from '../utils/dom'
 import { releaseDisplayTitle, releaseImportanceText, releaseImportanceClass, canTranslateRelease } from '../utils/releaseDisplay'
 import { FLAG_ITEMS } from '../utils/releaseFlag'
 import { fromMediaUrl } from '../utils/imageProxy'
 import type { ReleaseContentMode } from './releaseTypes'
 import { getSourceTypeDef } from '../api/source-registry'
 
-const props = defineProps<{
+const props = withDefaults(defineProps<{
   release: ReleaseInfo
   position: number
   total: number
   hasPrev: boolean
   hasNext: boolean
   searchQuery?: string
-}>()
+  active?: boolean
+  standalone?: boolean
+}>(), {
+  searchQuery: undefined,
+  active: true,
+  standalone: false,
+})
 
 const emit = defineEmits<{
   close: []
@@ -51,23 +55,31 @@ const agentStore = useAgentStore()
 const showToast = (msg: string) => ui.showToast(msg)
 const aiEnabled = computed(() => settingsStore.aiEnabled)
 const showImportance = computed(() => settingsStore.showImportance)
-const agentEnabled = computed(() => catalogStore.agentEnabled)
+const agentEnabled = computed(() => !props.standalone && catalogStore.agentEnabled)
 const openAgentWorkspace = (seed?: Parameters<typeof agentStore.openWorkspace>[0]) => agentStore.openWorkspace(seed)
-
-const baseModalRef = ref<InstanceType<typeof BaseModal> | null>(null)
-const modalEl = computed(() => baseModalRef.value?.modalEl ?? null)
-const { startDrag, startResize } = useDragResize(modalEl, {
-  minWidth: 400,
-  minHeight: 300,
-  persistKey: 'relwatch.release-detail.rect',
-})
-const resizeDirs: ResizeDir[] = ['n', 's', 'e', 'w', 'ne', 'nw', 'se', 'sw']
 
 // ========== 正文右键菜单 ==========
 // 按右键落点区分链接 / 图片 / 文本选区 / 空白全文；划词时可一键附带当前版本上下文发送到 Agent。
 function handleClose() {
   track('release.detail_close')
   emit('close')
+}
+
+const poppingOut = ref(false)
+async function handlePopOut() {
+  if (poppingOut.value) return
+  poppingOut.value = true
+  track('release.detail_popout')
+  const repoPrefix = showReleaseRepo.value ? `${props.release.owner}/${props.release.repo} ` : ''
+  const title = `${repoPrefix}${props.release.tag_name} - RelWatch`
+  try {
+    await openReleaseDetailWindow(props.release.id, title)
+    emit('close')
+  } catch (e: unknown) {
+    showToast(t('release.open_window_failed') + extractErrorMessage(e))
+  } finally {
+    poppingOut.value = false
+  }
 }
 
 async function copyText(text: string) {
@@ -87,7 +99,6 @@ function handleSendSelectionToAgent(selection: string) {
     entities: [{ kind: 'release', id: props.release.id }],
     text: trimmed,
   })
-  emit('close')
 }
 
 function handleBodyContextMenu(e: MouseEvent) {
@@ -360,7 +371,6 @@ const {
   onBeforeAction: () => {
     flagPopoverOpen.value = false
   },
-  onAfterSendToAgent: () => emit('close'),
 })
 
 type StatusGroup = 'unread' | 'read' | null
@@ -384,19 +394,28 @@ function handleModalEscape() {
 }
 
 function handleModalKeydown(e: KeyboardEvent) {
-  if (activeAppMenu.value) return
+  if (activeAppMenu.value || isInExternalOverlayOrPane(e.target)) return
   if (e.key === 'F3' && findOpen.value) {
     e.preventDefault()
     if (e.shiftKey) prevFindMatch()
     else nextFindMatch()
-  } else if (e.key === 'ArrowLeft' && props.hasPrev) {
+  } else if (e.key === 'ArrowLeft' && props.hasPrev && !e.altKey && !e.ctrlKey && !e.metaKey) {
     if (isEditableTarget(e.target)) return
     emit('navigate', -1)
-  } else if (e.key === 'ArrowRight' && props.hasNext) {
+  } else if (e.key === 'ArrowRight' && props.hasNext && !e.altKey && !e.ctrlKey && !e.metaKey) {
     if (isEditableTarget(e.target)) return
     emit('navigate', 1)
   }
 }
+
+useOverlayEscape({
+  active: () => props.active && !lightbox.value && !activeAppMenu.value && !isInExternalOverlayOrPane(),
+  onEscape: (e) => {
+    if (isInExternalOverlayOrPane(e.target)) return
+    handleModalEscape()
+  },
+  onKeydown: handleModalKeydown,
+})
 
 function closeTransientMenus() {
   flagPopoverOpen.value = false
@@ -457,7 +476,7 @@ const {
   fallbackQuery: () => props.searchQuery ?? '',
   contentSource: () => currentContent.value,
   isStreaming: () => streamingContent.value,
-  isBlocked: () => lightbox.value !== null,
+  isBlocked: () => !props.active || lightbox.value !== null,
 })
 
 function setFindInputEl(el: HTMLInputElement | null) {
@@ -471,17 +490,12 @@ function toggleFind() {
 </script>
 
 <template>
-  <BaseModal
-    ref="baseModalRef"
-    overlay-class="release-detail-overlay"
-    modal-class="release-detail-modal"
-    :auto-focus="false"
-    :trap-focus="!lightbox && !activeAppMenu"
-    :on-escape="handleModalEscape"
-    :on-keydown="handleModalKeydown"
-    @close="handleClose"
-  >
-    <div class="release-detail-header" @pointerdown="startDrag">
+  <div class="release-detail-view" :class="{ 'is-standalone': standalone }">
+    <div class="release-detail-header">
+      <button v-if="!standalone" type="button" class="release-detail-back" @click="handleClose">
+        <svg viewBox="0 0 16 16" aria-hidden="true"><use href="/icons.svg#chevron-left-icon"/></svg>
+        <span>{{ t('release.back_list') }}</span>
+      </button>
       <div class="release-detail-heading">
         <span v-if="showReleaseRepo" class="release-detail-repo" :title="`${release.owner}/${release.repo}`">{{ release.owner }}/{{ release.repo }}</span>
         <span class="release-detail-tag" :class="{ 'is-prerelease': release.prerelease }" :title="release.tag_name">{{ release.tag_name }}</span>
@@ -490,20 +504,20 @@ function toggleFind() {
         <span class="status-inline" :class="statusClass(release.notification_status, release.snooze_until)">{{ statusLabel(release.notification_status, release.snooze_until) }}</span>
       </div>
       <button
+        type="button"
         class="release-detail-close release-detail-find-toggle"
         :class="{ active: findOpen }"
         :title="`${t('release.find_in_content')} (Ctrl+F)`"
         :aria-label="t('release.find_in_content')"
-        @pointerdown.stop
         @click.stop="toggleFind"
       >
         <svg viewBox="0 0 16 16"><use href="/icons.svg#search-icon"/></svg>
       </button>
       <div class="release-detail-flag-wrap">
-        <button class="release-detail-close release-detail-flag-btn" :class="{ flagged }" :style="flagColor ? { color: flagColor } : undefined" :title="flagTitle" @pointerdown.stop @click.stop="flagPopoverOpen = !flagPopoverOpen">
+        <button type="button" class="release-detail-close release-detail-flag-btn" :class="{ flagged }" :style="flagColor ? { color: flagColor } : undefined" :title="flagTitle" @click.stop="flagPopoverOpen = !flagPopoverOpen">
           <svg viewBox="0 0 16 16"><use href="/icons.svg#flag-tag-icon"/></svg>
         </button>
-        <div v-if="flagPopoverOpen" class="dropdown-panel filter-dropdown flag-popover" @click.stop @pointerdown.stop>
+        <div v-if="flagPopoverOpen" class="dropdown-panel filter-dropdown flag-popover" @click.stop>
           <button
             v-for="item in FLAG_ITEMS"
             :key="item.value"
@@ -521,8 +535,15 @@ function toggleFind() {
           </template>
         </div>
       </div>
-      <button class="release-detail-close" :title="t('release.detail_close')" @click="handleClose">
-        <AppIcon name="close-icon" />
+      <button
+        v-if="!standalone"
+        type="button"
+        class="release-detail-close release-detail-popout"
+        :title="t('release.open_in_window')"
+        :aria-label="t('release.open_in_window')"
+        @click="handlePopOut"
+      >
+        <svg viewBox="0 0 16 16"><use href="/icons.svg#popout-icon"/></svg>
       </button>
     </div>
     <div class="release-detail-meta">
@@ -567,7 +588,7 @@ function toggleFind() {
       </div>
     </div>
     <div class="release-detail-footer">
-      <div class="release-detail-nav">
+      <div v-if="!standalone" class="release-detail-nav">
         <button
           class="release-detail-icon-btn"
           :disabled="!hasPrev"
@@ -608,114 +629,29 @@ function toggleFind() {
         <button v-if="agentEnabled" class="btn-sm" @click="handleSendToAgent">{{ t('agent.send_to') }}</button>
       </div>
     </div>
-    <div
-      v-for="dir in resizeDirs"
-      :key="dir"
-      class="resize-handle"
-      :class="`resize-handle-${dir}`"
-      @pointerdown="startResize($event, dir)"
-    ></div>
-
-    <template #overlay-extra>
-      <ImageLightbox
-        v-if="lightbox"
-        :src="lightbox.src"
-        :original-url="lightbox.originalUrl"
-        @close="lightbox = null"
-      />
-    </template>
-  </BaseModal>
+    <ImageLightbox
+      v-if="lightbox"
+      :src="lightbox.src"
+      :original-url="lightbox.originalUrl"
+      @close="lightbox = null"
+    />
+  </div>
 </template>
 
 <style scoped>
-:global(.release-detail-modal) {
-  position: relative;
-  width: min(760px, 100%);
-  max-height: calc(100vh - 48px);
+.release-detail-view {
+  display: flex;
+  flex-direction: column;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
 }
 
-/* 八向 resize 手柄：透明的边缘/角落热区，右下角带可见握把 */
-.resize-handle {
-  position: absolute;
-  z-index: var(--z-sticky);
-  touch-action: none;
-}
-
-.resize-handle-n {
-  top: 0;
-  left: 12px;
-  right: 12px;
-  height: 5px;
-  cursor: ns-resize;
-}
-
-.resize-handle-s {
-  bottom: 0;
-  left: 12px;
-  right: 12px;
-  height: 5px;
-  cursor: ns-resize;
-}
-
-.resize-handle-e {
-  top: 12px;
-  bottom: 12px;
-  right: 0;
-  width: 4px;
-  cursor: ew-resize;
-}
-
-.resize-handle-w {
-  top: 12px;
-  bottom: 12px;
-  left: 0;
-  width: 4px;
-  cursor: ew-resize;
-}
-
-.resize-handle-ne {
-  top: 0;
-  right: 0;
-  width: 12px;
-  height: 12px;
-  cursor: nesw-resize;
-}
-
-.resize-handle-nw {
-  top: 0;
-  left: 0;
-  width: 12px;
-  height: 12px;
-  cursor: nwse-resize;
-}
-
-.resize-handle-sw {
-  bottom: 0;
-  left: 0;
-  width: 12px;
-  height: 12px;
-  cursor: nesw-resize;
-}
-
-.resize-handle-se {
-  bottom: 0;
-  right: 0;
-  width: 14px;
-  height: 14px;
-  cursor: nwse-resize;
-}
-
-.resize-handle-se::after {
-  content: '';
-  position: absolute;
-  inset: 3px;
-  background: repeating-linear-gradient(-45deg, var(--text-faint) 0 1px, transparent 1px 4px);
-  clip-path: polygon(100% 0, 100% 100%, 0 100%);
-  opacity: 0.6;
-}
-
-.resize-handle-se:hover::after {
-  opacity: 1;
+.release-detail-view.is-standalone {
+  height: 100vh;
+  border: none;
+  border-radius: 0;
+  overflow: hidden;
 }
 
 .release-detail-header {
@@ -723,9 +659,31 @@ function toggleFind() {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 14px 16px 0;
-  cursor: move;
-  touch-action: none;
+  padding: 12px 16px 0;
+}
+
+.release-detail-back {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 10px;
+  border: none;
+  background: var(--bg-subtle);
+  color: var(--text);
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+  font-size: var(--fs-meta);
+  flex-shrink: 0;
+  transition: background var(--dur-hover) var(--ease-out);
+}
+
+.release-detail-back:hover {
+  background: var(--bg-hover);
+}
+
+.release-detail-back svg {
+  width: 14px;
+  height: 14px;
 }
 
 .release-detail-heading {

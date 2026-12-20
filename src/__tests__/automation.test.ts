@@ -305,14 +305,18 @@ describe('automation feature', () => {
   it('automation modals use :global() rather than :deep() for teleported BaseModal sizing', async () => {
     const { readFileSync } = await import('node:fs')
     const { resolve } = await import('node:path')
-    for (const [file, cls] of [
-      ['src/components/automation/AutomationRuleEditorModal.vue', '.auto-editor-modal'],
-      ['src/components/automation/AutomationTestRunModal.vue', '.auto-test-modal'],
-    ] as const) {
-      const src = readFileSync(resolve(process.cwd(), file), 'utf8')
-      expect(src).toContain(`:global(${cls})`)
-      expect(src).not.toContain(`:deep(${cls})`)
-    }
+    const testRunSrc = readFileSync(
+      resolve(process.cwd(), 'src/components/automation/AutomationTestRunModal.vue'),
+      'utf8',
+    )
+    expect(testRunSrc).toContain(':global(.auto-test-modal)')
+    expect(testRunSrc).not.toContain(':deep(.auto-test-modal)')
+
+    const editorSrc = readFileSync(
+      resolve(process.cwd(), 'src/components/automation/AutomationRuleEditorModal.vue'),
+      'utf8',
+    )
+    expect(editorSrc).not.toContain('BaseModal')
   })
 
   it('focusSessionByKey does not create a ghost session when notification target is missing', async () => {

@@ -98,6 +98,7 @@ fn specta_builder() -> Builder<tauri::Wry> {
         commands::export_backup,
         commands::import_backup,
         commands::hide_to_tray,
+        commands::open_release_detail_window,
         commands::fetch_url_bytes,
         commands::set_clipboard_text,
         commands::set_clipboard_image,
@@ -379,8 +380,8 @@ pub fn run() {
             // 系统浏览器（与前端 useExternalLinkGuard 行为一致），其余（media
             // 等自定义协议域、file: 等）一律拦截并记日志。
             let app_handle = app.handle().clone();
-            // dev server 端口取自 build.devUrl（生产构建无 devUrl，为 None）
-            let dev_port = app.config().build.dev_url.as_ref().and_then(|u| u.port());
+            // dev server 端口仅在 debug 构建下放行，生产构建强制为 None
+            let dev_port = commands::window::app_dev_port(&app_handle);
             tauri::WebviewWindowBuilder::new(
                 app,
                 "main",
@@ -393,32 +394,7 @@ pub fn run() {
             .center()
             .disable_drag_drop_handler()
             .on_navigation(move |url| {
-                let scheme = url.scheme();
-                let host = url.host_str().unwrap_or_default();
-                // 自家 origin：tauri://localhost（macOS/Linux 生产）、
-                // http://tauri.localhost（Windows 生产）、devUrl（开发）
-                let is_own = (scheme == "tauri" && host == "localhost")
-                    || (scheme == "http" && host == "tauri.localhost" && url.port().is_none())
-                    || (scheme == "http"
-                        && host == "localhost"
-                        && dev_port.is_some()
-                        && url.port() == dev_port);
-                if is_own {
-                    return true;
-                }
-                if (scheme == "http" || scheme == "https") && !host.ends_with(".localhost") {
-                    // 外链：系统浏览器打开（*.localhost 是 media 等自定义协议域，
-                    // 不外开、直接拦）
-                    use tauri_plugin_opener::OpenerExt;
-                    if let Err(e) =
-                        app_handle.opener().open_url(url.as_str(), None::<&str>)
-                    {
-                        log::warn!("外链交系统浏览器失败: {} ({})", url, e);
-                    }
-                } else {
-                    log::warn!("已拦截主窗口的非自家 origin 导航: {}", url);
-                }
-                false
+                commands::window::handle_app_window_navigation(&app_handle, url, dev_port)
             })
             .build()?;
 
@@ -473,11 +449,19 @@ pub fn run() {
                 window.on_window_event(move |event| {
                     if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                         let state = app_clone.state::<AppState>();
+                        let close_secondary_windows = || {
+                            for (label, w) in app_clone.webview_windows() {
+                                if label != "main" {
+                                    let _ = w.close();
+                                }
+                            }
+                        };
                         let conn = match state.db.get() {
                             Ok(c) => c,
                             Err(e) => {
                                 log::error!("关闭窗口时数据库连接失败: {}", e);
                                 poll::stop_poll();
+                                close_secondary_windows();
                                 return;
                             }
                         };
@@ -496,6 +480,7 @@ pub fn run() {
                             }
                         } else {
                             poll::stop_poll();
+                            close_secondary_windows();
                         }
                     }
                 });

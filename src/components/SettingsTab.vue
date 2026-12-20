@@ -58,7 +58,7 @@ import AutomationPanel from './settings/AutomationPanel.vue'
 import AboutPanel from './settings/AboutPanel.vue'
 import AiUsageStatsModal from './AiUsageStatsModal.vue'
 
-const props = defineProps<{ settings: AppSettings }>()
+const props = withDefaults(defineProps<{ settings: AppSettings; active?: boolean }>(), { active: true })
 const emit = defineEmits<{
   update: [pollIntervalChanged: boolean, forceReload?: boolean]
   agentConfigChanged: []
@@ -80,7 +80,10 @@ watch(
   (requested) => {
     if (!requested) return
     const tab = ui.consumeRequestedSettingsTab()
-    if (tab) settingsTab.value = tab
+    if (tab) {
+      showAiUsage.value = false
+      settingsTab.value = tab
+    }
   },
   { immediate: true },
 )
@@ -392,7 +395,8 @@ const dirtyByTab = computed<Record<SettingsSubTab, number>>(() => {
 })
 
 const showSaveAction = computed(
-  () => SETTINGS_TABS.find((tab) => tab.id === settingsTab.value)?.hasSaveAction ?? false,
+  () => !(settingsTab.value === 'ai' && showAiUsage.value)
+    && (SETTINGS_TABS.find((tab) => tab.id === settingsTab.value)?.hasSaveAction ?? false),
 )
 
 const searchGateState = computed<SettingGateState>(() => ({
@@ -435,6 +439,7 @@ function flashSettingRow(el: HTMLElement, shouldFocus: boolean) {
 async function handleSearchSelect(match: SettingSearchMatch) {
   track('settings.search_select')
   clearFlashHighlight()
+  showAiUsage.value = false
   settingsTab.value = match.entry.tab
   await nextTick()
 
@@ -458,6 +463,7 @@ async function handleSearchSelect(match: SettingSearchMatch) {
 
 function selectSidebarTab(tabId: SettingsSubTab) {
   clearFlashHighlight()
+  showAiUsage.value = false
   settingsTab.value = tabId
 }
 
@@ -803,6 +809,11 @@ async function handleImportBackup() {
           @clear-bilibili-cookie="handleClearBilibiliCookie"
           @clear-credential="handleClearCredential"
         />
+        <AiUsageStatsModal
+          v-else-if="settingsTab === 'ai' && showAiUsage"
+          :active="props.active"
+          @close="showAiUsage = false"
+        />
         <AiPanel
           v-else-if="settingsTab === 'ai'"
           v-model:form="form"
@@ -831,8 +842,6 @@ async function handleImportBackup() {
         </div>
       </div>
     </div>
-
-    <AiUsageStatsModal v-if="showAiUsage" @close="showAiUsage = false" />
   </section>
 </template>
 

@@ -240,6 +240,19 @@ function runStatusClass(run: AutomationRun | { status: string }): string {
 
 <template>
   <section class="tab-content auto-tab">
+    <AutomationRuleEditorModal
+      v-if="editorOpen"
+      :rule="editingRule"
+      :sources="catalog.sources"
+      :skills="skills"
+      :default-settings="settings"
+      :agent-enabled="agentEnabled"
+      :active="props.active"
+      @close="editorOpen = false"
+      @save="handleSaveRule"
+    />
+
+    <template v-else>
     <div class="auto-toolbar">
       <div class="auto-subtabs">
         <button
@@ -440,17 +453,7 @@ function runStatusClass(run: AutomationRun | { status: string }): string {
         </div>
       </div>
     </template>
-
-    <AutomationRuleEditorModal
-      v-if="editorOpen"
-      :rule="editingRule"
-      :sources="catalog.sources"
-      :skills="skills"
-      :default-settings="settings"
-      :agent-enabled="agentEnabled"
-      @close="editorOpen = false"
-      @save="handleSaveRule"
-    />
+    </template>
 
     <AutomationTestRunModal
       v-if="testingRule"
