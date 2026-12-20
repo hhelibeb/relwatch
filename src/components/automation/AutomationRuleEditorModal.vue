@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, ref, type Ref } from 'vue'
+import AppIcon from '../ui/AppIcon.vue'
 import {
   ACTION_RUN_AGENT,
   AUTOMATION_MAX_AGE_HOURS_LIMIT,
