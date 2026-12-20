@@ -150,4 +150,44 @@ describe('MarkdownContent', () => {
     expect(html).not.toContain('alert(1)')
     expect(html).toContain('正常文本')
   })
+
+  it('noCache（流式路径）自动闭合未完成的加粗、行内代码与删除线', () => {
+    const md = '正在输出 **重点内容 和 `const a = 1'
+    const wrapper = mount(MarkdownContent, { props: { content: md, noCache: true } })
+    const html = wrapper.find('.markdown-body').element.innerHTML
+    expect(html).toContain('<strong>')
+    expect(html).toContain('<code>const a = 1</code>')
+  })
+
+  it('noCache（流式路径）未闭合链接渲染为纯文本而非死链', () => {
+    const md = '查看 [发布说明](https://github.com/owner/repo'
+    const wrapper = mount(MarkdownContent, { props: { content: md, noCache: true } })
+    const html = wrapper.find('.markdown-body').element.innerHTML
+    expect(html).not.toContain('<a ')
+    expect(html).not.toContain('streamdown:incomplete-link')
+    expect(html).toContain('发布说明')
+  })
+
+  it('noCache（流式路径）未闭合图片渲染为惰性占位文本而非破损 <img>', () => {
+    const md = '架构图：![系统架构](https://example.com/arch'
+    const wrapper = mount(MarkdownContent, { props: { content: md, noCache: true } })
+    expect(wrapper.find('img').exists()).toBe(false)
+    const placeholder = wrapper.find('.md-incomplete-image')
+    expect(placeholder.exists()).toBe(true)
+    expect(placeholder.text()).toBe('系统架构')
+  })
+
+  it('noCache（流式路径）无 alt 的未闭合图片不渲染破损 <img>', () => {
+    const md = '加载中 ![](https://example.com/arch'
+    const wrapper = mount(MarkdownContent, { props: { content: md, noCache: true } })
+    expect(wrapper.find('img').exists()).toBe(false)
+    expect(wrapper.find('.md-incomplete-image').exists()).toBe(false)
+  })
+
+  it('静态缓存路径不触发 remend 补全（保持原文语义）', () => {
+    const md = '未闭合 **星号'
+    const wrapper = mount(MarkdownContent, { props: { content: md } })
+    expect(wrapper.find('strong').exists()).toBe(false)
+    expect(wrapper.find('.markdown-body').text()).toContain('**星号')
+  })
 })

@@ -1,12 +1,37 @@
 <script lang="ts">
 import { marked } from 'marked'
 import DOMPurify from 'dompurify'
+import remend, { INCOMPLETE_IMAGE_PLACEHOLDER, type RemendOptions } from 'remend'
 import { toMediaUrl } from '../../utils/imageProxy'
 
 // marked 配置（渲染产物统一由 DOMPurify 清洗）
 marked.setOptions({
   breaks: true,      // 单换行转 <br>，符合 release note 阅读习惯
   gfm: true,         // GitHub Flavored Markdown
+})
+
+// 流式 Markdown 自愈配置：
+// - linkMode: 'text-only' 将未闭合链接直接显示为纯文本，避免渲染出死链占位 <a>
+// - katex: false 项目未接入 KaTeX，避免 shell/文本中的 $$ 被误判为数学块
+const STREAMING_REMEND_OPTIONS: RemendOptions = {
+  linkMode: 'text-only',
+  katex: false,
+}
+
+// remend 对未闭合图片会输出 INCOMPLETE_IMAGE_PLACEHOLDER（非标准协议，会被 DOMPurify
+// 剥离 src 留下破损 <img>）。在属性清洗前将其替换为惰性 <span>（有 alt 显示文本，无 alt 移除）。
+DOMPurify.addHook('beforeSanitizeAttributes', (node) => {
+  if (node.tagName === 'IMG' && node.getAttribute('src') === INCOMPLETE_IMAGE_PLACEHOLDER) {
+    const alt = node.getAttribute('alt')?.trim()
+    if (alt) {
+      const span = node.ownerDocument.createElement('span')
+      span.className = 'md-incomplete-image'
+      span.textContent = alt
+      node.replaceWith(span)
+    } else {
+      node.remove()
+    }
+  }
 })
 
 // 远程图片一律改走 media 网关：CSP 的 img-src 已不放行任意 https: 图片源（收紧后
@@ -41,11 +66,12 @@ function renderMarkdownHtml(content: string): string {
   return sanitized
 }
 
-/** 流式渲染路径：不读不写缓存。流式期间内容每个合帧批次都不同，
- *  写入只会以「内容前缀」形式灌满并冲刷掉列表/详情等静态场景的缓存
- *  （FIFO 100 条撑不过一次长输出的 delta 数），读则永远 miss。 */
+/** 流式渲染路径：先经 remend 闭合未完成的 Markdown 语法（防闪烁），且不读不写缓存。
+ *  流式期间内容每个合帧批次都不同，写入只会以「内容前缀」形式灌满并冲刷掉列表/详情等
+ *  静态场景的缓存（FIFO 100 条撑不过一次长输出的 delta 数），读则永远 miss。 */
 function renderMarkdownHtmlUncached(content: string): string {
-  return parseAndSanitize(content)
+  const healed = remend(content, STREAMING_REMEND_OPTIONS)
+  return parseAndSanitize(healed)
 }
 
 /** parse + 清洗（缓存读写之外的可复用部分）。 */
@@ -292,6 +318,16 @@ onBeforeUnmount(() => {
   max-width: 100%;
   height: auto;
   border-radius: var(--radius);
+}
+
+.markdown-body :deep(.md-incomplete-image) {
+  display: inline-block;
+  padding: 1px 6px;
+  font-size: var(--fs-meta);
+  color: var(--text-muted);
+  background: var(--bg-subtle);
+  border: 1px dashed var(--border);
+  border-radius: var(--radius-xs);
 }
 
 .markdown-body :deep(table) {
