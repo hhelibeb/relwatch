@@ -1,5 +1,6 @@
 import { computed, ref } from 'vue'
-import { defineStore } from 'pinia'
+import { defineStore, getActivePinia } from 'pinia'
+import { useQueryCache } from '@pinia/colada'
 import {
   createAutomationRule,
   defaultAutomationSettings,
@@ -21,11 +22,13 @@ import {
 } from '../api/automation'
 import { extractErrorMessage } from '../services/feedback'
 import { useUiStore } from './ui'
+import { queryKeys } from './colada'
 
 const REFRESH_DEBOUNCE_MS = 120
 
 export const useAutomationStore = defineStore('automation', () => {
   const ui = useUiStore()
+  const queryCache = useQueryCache(getActivePinia())
 
   const settings = ref<AutomationSettings>(defaultAutomationSettings())
   const settingsLoaded = ref(false)
@@ -85,7 +88,9 @@ export const useAutomationStore = defineStore('automation', () => {
     rulesError.value = null
     try {
       const res = await listAutomationRules()
-      rules.value = Array.isArray(res) ? res : []
+      const next = Array.isArray(res) ? res : []
+      rules.value = next
+      queryCache.setQueryData(queryKeys.automationRules(), next)
     } catch (e) {
       rulesError.value = extractErrorMessage(e)
     } finally {
@@ -100,8 +105,13 @@ export const useAutomationStore = defineStore('automation', () => {
     runsLoading.value = true
     try {
       const page = await listAutomationRuns(runsFilter.value)
-      runs.value = Array.isArray(page?.items) ? page.items : []
+      const items = Array.isArray(page?.items) ? page.items : []
+      runs.value = items
       runsTotal.value = page?.total ?? 0
+      queryCache.setQueryData(queryKeys.automationRuns(runsFilter.value), {
+        items,
+        total: runsTotal.value,
+      })
     } catch (e) {
       ui.showToast(extractErrorMessage(e))
     } finally {
@@ -122,16 +132,30 @@ export const useAutomationStore = defineStore('automation', () => {
   }
 
   async function toggleRule(id: number, nextEnabled: boolean): Promise<void> {
-    await setAutomationRuleEnabled(id, nextEnabled)
-    const idx = rules.value.findIndex((r) => r.id === id)
-    if (idx >= 0) {
-      rules.value[idx] = { ...rules.value[idx], enabled: nextEnabled }
+    const prevRule = rules.value.find((r) => r.id === id)
+    if (prevRule) {
+      const optimistic = rules.value.map((r) => (r.id === id ? { ...r, enabled: nextEnabled } : r))
+      rules.value = optimistic
+      queryCache.setQueryData(queryKeys.automationRules(), optimistic)
+    }
+    try {
+      await setAutomationRuleEnabled(id, nextEnabled)
+    } catch (err) {
+      // 乐观更新失败时仅回滚目标规则状态，避免覆盖并发期间对其他规则的修改或最新拉取结果
+      if (prevRule && rules.value.some((r) => r.id === id)) {
+        const rolledBack = rules.value.map((r) => (r.id === id ? { ...r, enabled: prevRule.enabled } : r))
+        rules.value = rolledBack
+        queryCache.setQueryData(queryKeys.automationRules(), rolledBack)
+      }
+      throw err
     }
   }
 
   async function removeRule(id: number): Promise<void> {
     await deleteAutomationRule(id)
-    rules.value = rules.value.filter((r) => r.id !== id)
+    const next = rules.value.filter((r) => r.id !== id)
+    rules.value = next
+    queryCache.setQueryData(queryKeys.automationRules(), next)
     if (runsFilter.value.rule_id === id) {
       runsFilter.value = { ...runsFilter.value, rule_id: null, offset: 0 }
     }

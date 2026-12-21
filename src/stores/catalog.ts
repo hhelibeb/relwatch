@@ -1,5 +1,6 @@
 import { computed, ref } from 'vue'
-import { defineStore } from 'pinia'
+import { defineStore, getActivePinia } from 'pinia'
+import { useQueryCache } from '@pinia/colada'
 import { type Source, listSources, sourceRepoKey } from '../api/sources'
 import { type ReleaseInfo, getReleaseCatalog, triggerPoll } from '../api/releases'
 import { type AgentConfig, getAgentConfig } from '../api/agent'
@@ -8,10 +9,13 @@ import { isUnreadStatus } from '../utils'
 import { extractErrorMessage } from '../services/feedback'
 import { track } from '../composables/useUsageTracking'
 import { useUiStore } from './ui'
+import { invalidateAndCollectErrors, queryKeys } from './colada'
 
 const REFRESH_DEBOUNCE_MS = 50
 
 export const useCatalogStore = defineStore('catalog', () => {
+  const queryCache = useQueryCache(getActivePinia())
+
   const sources = ref<Source[]>([])
   const releases = ref<ReleaseInfo[]>([])
   const agentConfig = ref<AgentConfig | null>(null)
@@ -57,6 +61,7 @@ export const useCatalogStore = defineStore('catalog', () => {
       const data = await listSources()
       if (reqId !== sourcesReqId) return
       sources.value = data
+      queryCache.setQueryData(queryKeys.sources(), data)
       sourcesLoaded.value = true
       sourcesError.value = ''
     } catch (e: unknown) {
@@ -78,6 +83,7 @@ export const useCatalogStore = defineStore('catalog', () => {
       const data = await getReleaseCatalog()
       if (reqId !== releasesReqId) return
       releases.value = data
+      queryCache.setQueryData(queryKeys.releases(), data)
       releasesLoaded.value = true
       releasesError.value = ''
     } catch (e: unknown) {
@@ -98,14 +104,20 @@ export const useCatalogStore = defineStore('catalog', () => {
       const cfg = await getAgentConfig()
       if (reqId !== agentConfigReqId) return
       agentConfig.value = cfg
+      queryCache.setQueryData(queryKeys.agentConfig(), cfg)
     } catch {
       if (reqId !== agentConfigReqId) return
       agentConfig.value = null
+      queryCache.setQueryData(queryKeys.agentConfig(), null)
     }
   }
 
   async function loadAllCatalog(): Promise<void> {
     await Promise.allSettled([loadSources(), loadReleases(), loadAgentConfig()])
+  }
+
+  async function invalidateCatalogCache(): Promise<unknown[]> {
+    return invalidateAndCollectErrors(queryCache, { key: queryKeys.catalog })
   }
 
   let sourcesRefreshTimer: ReturnType<typeof setTimeout> | null = null
@@ -152,13 +164,17 @@ export const useCatalogStore = defineStore('catalog', () => {
 
   function patchRelease(id: number, patch: Partial<ReleaseInfo>): void {
     if (!releases.value.some((r) => r.id === id)) return
-    releases.value = releases.value.map((r) => (r.id === id ? { ...r, ...patch } : r))
+    const next = releases.value.map((r) => (r.id === id ? { ...r, ...patch } : r))
+    releases.value = next
+    queryCache.setQueryData(queryKeys.releases(), next)
   }
 
   function patchReleases(ids: number[], patch: Partial<ReleaseInfo>): void {
     if (ids.length === 0) return
     const idSet = new Set(ids)
-    releases.value = releases.value.map((r) => (idSet.has(r.id) ? { ...r, ...patch } : r))
+    const next = releases.value.map((r) => (idSet.has(r.id) ? { ...r, ...patch } : r))
+    releases.value = next
+    queryCache.setQueryData(queryKeys.releases(), next)
   }
 
   async function handlePoll(): Promise<void> {
@@ -204,6 +220,7 @@ export const useCatalogStore = defineStore('catalog', () => {
     loadReleases,
     loadAgentConfig,
     loadAllCatalog,
+    invalidateCatalogCache,
     scheduleLoadSources,
     scheduleLoadReleases,
     scheduleRefreshCatalog,
