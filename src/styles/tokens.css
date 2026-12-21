@@ -1,92 +1,93 @@
 /* ── 设计变量 ─────────────────────────────────── */
+/* 明暗双色统一经 light-dark() 声明在 :root，由 color-scheme 驱动切换；
+   paper 主题作为独立暖色方案在 [data-theme="paper"] 覆盖，同样保持 color-scheme: light。 */
 :root {
   color-scheme: light;
 
   /* 基础色：极淡灰白画布 + 纯白卡片，自然拉开「纸张浮于桌面」的层次 */
-  --bg: #f5f6f8;
-  --bg-panel: #fafafc;
-  --bg-header-glass: rgba(245, 246, 248, 0.84);
-  --bg-subtle: #edeff2;
-  --bg-hover: #e4e7ed;
-  --surface: #ffffff;
-  --input-bg: #ffffff;
-  --control-active: #ffffff;
+  --bg: light-dark(#f5f6f8, #101013);
+  --bg-panel: light-dark(#fafafc, #131317);
+  --bg-header-glass: oklch(from var(--bg) l c h / 0.84);
+  --bg-subtle: light-dark(#edeff2, #1b1b20);
+  --bg-hover: light-dark(#e4e7ed, #26262c);
+  --surface: light-dark(#ffffff, #18181c);
+  --input-bg: light-dark(#ffffff, #1b1b20);
+  --control-active: light-dark(#ffffff, #2a2a31);
 
   /* 悬停面：所有 hover 的背景都取它，不复用 --bg-subtle。
-     浅色需同时压过 --surface(#ffffff) 与画布 --bg(#f5f6f8)，保证卡片与平铺行均有清晰反馈。 */
-  --hover-surface: #eef0f4;
+     浅色压过 --surface(#ffffff) 与画布 --bg(#f5f6f8)；深色压过 --surface(#18181c) 与画布 #101013，
+     深浅两套均保持约 1.10–1.12:1 对比。 */
+  --hover-surface: light-dark(#eef0f4, #222228);
 
-  /* 第二级悬停面：嵌在已抬升容器内的可点块（卡片里的摘要文本、行内按钮）。
-     深浅两套都保持相对 --hover-surface 约 1.10:1 的一步，与「底 → 一级悬停」同幅度。 */
-  --hover-surface-nested: #e2e5eb;
+  /* 第二级悬停面：嵌在已抬升容器内的可点块（卡片里的摘要文本、行内按钮），
+     深浅两套均保持相对 --hover-surface 约 1.10:1 的一步。 */
+  --hover-surface-nested: light-dark(#e2e5eb, #2a2a32);
 
   /* 唯一强调色：只用于链接、版本号、焦点与关键选中态 */
-  --primary: #3e63dd;
-  --primary-hover: #3457c9;
+  --primary: light-dark(#3e63dd, #9aaef2);
+  --primary-hover: light-dark(#3457c9, #b3c1f6);
   /* 压在主色实心底上的文字与图标。深色主题的 --primary 是浅蓝，
      沿用白字只有 2.1:1；与 --on-ink 同一套语义，不随主题漂移 */
-  --on-primary: #ffffff;
+  --on-primary: light-dark(#ffffff, #18181c);
   /* 兼容别名：历史上 13 处 var(--accent, #2e6fd0) 靠 fallback 存活，组件现已统一改用
-     --primary；保留定义是为了让任何遗漏/新增引用都落到品牌色，而不是回退成旧的第二套蓝。
-     能随主题切换的前提是 data-theme 挂在 <html>（与 :root 同一元素），
-     若主题改挂到 body 或某个包裹 div，这里会固化成浅色值并继承下去。 */
+     --primary；保留定义是为了让任何遗漏/新增引用都落到品牌色，而不是回退成旧的第二套蓝。 */
   --accent: var(--primary);
 
   /* 墨色实心按钮（主操作） */
-  --ink: #26262b;
-  --ink-hover: #17171a;
-  --on-ink: #ffffff;
+  --ink: light-dark(#26262b, #e4e4e7);
+  --ink-hover: light-dark(#17171a, #fafafa);
+  --on-ink: light-dark(#ffffff, #17171a);
 
-  --text: #1c1c1f;
-  --text-secondary: #3f3f46;
-  --text-muted: #64646e;
-  --text-faint: #a1a1aa;
-  --border: #e5e7ec;
-  --border-strong: #d1d5de;
+  --text: light-dark(#1c1c1f, #e4e4e7);
+  --text-secondary: light-dark(#3f3f46, #c4c4cc);
+  --text-muted: light-dark(#64646e, #9d9da6);
+  --text-faint: light-dark(#a1a1aa, #63636b);
+  --border: light-dark(#e5e7ec, #26262c);
+  --border-strong: light-dark(#d1d5de, #3b3b44);
 
   /* 语义色：低饱和，只以小圆点/小字出现 */
-  --success: #15803d;
-  --warning: #a16207;
-  --danger: #b91c1c;
+  --success: light-dark(#15803d, #4cc38a);
+  --warning: light-dark(#a16207, #e0b45c);
+  --danger: light-dark(#b91c1c, #e56d68);
   /* 危险实心按钮的 hover：浅色再压一档明度，深色反而提亮（与 --primary-hover 同向） */
-  --danger-hover: #991b1b;
+  --danger-hover: light-dark(#991b1b, #ef8f8b);
 
-  /* 语义软色对：徽章/提示的底与字，深浅主题各自取值 */
-  --primary-soft-bg: #eef1fc;
-  --primary-soft-border: #d3dcf4;
-  --primary-soft-text: #3457c9;
-  --success-soft-bg: #e8f3ec;
-  --success-soft-text: #15803d;
-  --warning-soft-bg: #f8efdb;
-  --warning-soft-text: #92610a;
-  --danger-soft-bg: #f9e9e7;
-  --danger-soft-text: #b91c1c;
-  --info-soft-bg: #eef1fc;
-  --info-soft-text: #3457c9;
-  --purple-soft-bg: #f0f0f2;
-  --purple-soft-text: #71717a;
-  --orange-soft-bg: #f0f0f2;
-  --orange-soft-text: #71717a;
-  --neutral-soft-bg: #f4f4f5;
-  --neutral-soft-text: #71717a;
+  /* 语义软色对：徽章/提示的底与字；深色主题用半透明底 + 亮色字保证对比度 */
+  --primary-soft-bg: light-dark(#eef1fc, rgba(154, 174, 242, 0.12));
+  --primary-soft-border: light-dark(#d3dcf4, rgba(154, 174, 242, 0.30));
+  --primary-soft-text: light-dark(#3457c9, #aebdf5);
+  --success-soft-bg: light-dark(#e8f3ec, rgba(76, 195, 138, 0.13));
+  --success-soft-text: light-dark(#15803d, #4cc38a);
+  --warning-soft-bg: light-dark(#f8efdb, rgba(224, 180, 92, 0.13));
+  --warning-soft-text: light-dark(#92610a, #e0b45c);
+  --danger-soft-bg: light-dark(#f9e9e7, rgba(229, 109, 104, 0.13));
+  --danger-soft-text: light-dark(#b91c1c, #e56d68);
+  --info-soft-bg: light-dark(#eef1fc, rgba(154, 174, 242, 0.12));
+  --info-soft-text: light-dark(#3457c9, #aebdf5);
+  --purple-soft-bg: light-dark(#f0f0f2, rgba(157, 157, 166, 0.14));
+  --purple-soft-text: light-dark(#71717a, #9d9da6);
+  --orange-soft-bg: light-dark(#f0f0f2, rgba(157, 157, 166, 0.14));
+  --orange-soft-text: light-dark(#71717a, #9d9da6);
+  --neutral-soft-bg: light-dark(#f4f4f5, rgba(157, 157, 166, 0.14));
+  --neutral-soft-text: light-dark(#71717a, #9d9da6);
 
   /* 日历热力色：单色相递进，避免彩虹热力图 */
-  --heat-1: #eef1fc;
-  --heat-2: #d3dcf4;
-  --heat-3: #a9baf0;
-  --heat-4: #7f98e8;
+  --heat-1: light-dark(#eef1fc, rgba(154, 174, 242, 0.14));
+  --heat-2: light-dark(#d3dcf4, rgba(154, 174, 242, 0.24));
+  --heat-3: light-dark(#a9baf0, rgba(154, 174, 242, 0.36));
+  --heat-4: light-dark(#7f98e8, rgba(154, 174, 242, 0.50));
 
   /* 图表系列色：与整体低饱和语言同源（色相取自语义色与旗标色板，压明度），
      但不复用 --primary / --danger 本身——那两个带交互与状态语义，
      画进图里会被读成「选中」或「出错」。
      「其他」固定中性灰并置于末位，不参与色相循环 */
-  --data-series-1: #4a6cc4;
-  --data-series-2: #2f7d78;
-  --data-series-3: #a2701c;
-  --data-series-4: #7d5cad;
-  --data-series-5: #2f7d4f;
-  --data-series-6: #9c5a4a;
-  --data-series-other: #8b8b94;
+  --data-series-1: light-dark(#4a6cc4, #8fa6e0);
+  --data-series-2: light-dark(#2f7d78, #62b0a8);
+  --data-series-3: light-dark(#a2701c, #d4a259);
+  --data-series-4: light-dark(#7d5cad, #a893d6);
+  --data-series-5: light-dark(#2f7d4f, #6cba8e);
+  --data-series-6: light-dark(#9c5a4a, #c98a78);
+  --data-series-other: light-dark(#8b8b94, #7c7c86);
 
   /* 等宽字族：工具输出、代码块、版本号、时间戳 */
   --mono-font: 'JetBrains Mono', 'Cascadia Code', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
@@ -147,112 +148,32 @@
 
   /* 旗标色板（1-6：红/橙/黄/绿/蓝/紫）：颜色不带语义，具体含义由用户自行赋予；
      图标为淡填充 + 描边（icons.svg#flag-tag-icon），取中明度保证描边可辨 */
-  --flag-1: #d13438;
-  --flag-2: #e8710a;
-  --flag-3: #b58a00;
-  --flag-4: #107c10;
-  --flag-5: #0f6cbd;
-  --flag-6: #8661c5;
+  --flag-1: light-dark(#d13438, #e56d68);
+  --flag-2: light-dark(#e8710a, #f2921b);
+  --flag-3: light-dark(#b58a00, #e0b45c);
+  --flag-4: light-dark(#107c10, #4cc38a);
+  --flag-5: light-dark(#0f6cbd, #6ba4e8);
+  --flag-6: light-dark(#8661c5, #a88fe0);
 
-  --focus-ring: 0 0 0 3px rgba(62, 99, 221, 0.20);
-  --accent-prerelease: #71717a;
-  --accent-medium: #a16207;
+  --focus-ring-color: light-dark(oklch(from #3e63dd l c h / 0.20), oklch(from #9aaef2 l c h / 0.28));
+  --focus-ring: 0 0 0 3px var(--focus-ring-color);
+  --accent-prerelease: light-dark(#71717a, #9d9da6);
+  --accent-medium: light-dark(#a16207, #e0b45c);
 
   /* 原生 select 触发器的下拉箭头：appearance:none 后自绘，颜色随主题取 muted 档 */
   --select-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12'%3E%3Cpath fill='none' stroke='%2371717a' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round' d='M3 4.5l3 3 3-3'/%3E%3C/svg%3E");
 }
 
+/* 深色主题：颜色变量已由 :root 的 light-dark() 随 color-scheme 自动切换，
+   此处仅覆盖非 <color> 类型的阴影与 SVG data URI。 */
 [data-theme="dark"] {
   color-scheme: dark;
-
-  --bg: #101013;
-  --bg-panel: #131317;
-  --bg-header-glass: rgba(16, 16, 19, 0.84);
-  --bg-subtle: #1b1b20;
-  --bg-hover: #26262c;
-  --surface: #18181c;
-  --input-bg: #1b1b20;
-  --control-active: #2a2a31;
-
-  /* 比 --bg-subtle 亮一档：值按「同时压过 --surface(#18181c) 与画布 #101013」
-     取，实测 1.12:1 / 1.20:1，与浅色下的 1.10:1 观感相当；再亮就接近 --bg-hover
-     (#26262c)，整行会显得过重。 */
-  --hover-surface: #222228;
-
-  /* 深色若沿用 --bg-hover(#26262c)，相对 --hover-surface 只有 1.05:1——行内按钮压上去
-     等于没反馈；#2a2a32 提到 1.11:1，与浅色的 1.10:1 对齐。 */
-  --hover-surface-nested: #2a2a32;
-
-  --primary: #9aaef2;
-  --primary-hover: #b3c1f6;
-  --on-primary: #18181c;
-
-  --ink: #e4e4e7;
-  --ink-hover: #fafafa;
-  --on-ink: #17171a;
-
-  --text: #e4e4e7;
-  --text-secondary: #c4c4cc;
-  --text-muted: #9d9da6;
-  --text-faint: #63636b;
-  --border: #26262c;
-  --border-strong: #3b3b44;
-
-  --success: #4cc38a;
-  --warning: #e0b45c;
-  --danger: #e56d68;
-  --danger-hover: #ef8f8b;
-
-  /* 软色对：深色主题用半透明底 + 亮色字，保证对比度 */
-  --primary-soft-bg: rgba(154, 174, 242, 0.12);
-  --primary-soft-border: rgba(154, 174, 242, 0.30);
-  --primary-soft-text: #aebdf5;
-  --success-soft-bg: rgba(76, 195, 138, 0.13);
-  --success-soft-text: #4cc38a;
-  --warning-soft-bg: rgba(224, 180, 92, 0.13);
-  --warning-soft-text: #e0b45c;
-  --danger-soft-bg: rgba(229, 109, 104, 0.13);
-  --danger-soft-text: #e56d68;
-  --info-soft-bg: rgba(154, 174, 242, 0.12);
-  --info-soft-text: #aebdf5;
-  --purple-soft-bg: rgba(157, 157, 166, 0.14);
-  --purple-soft-text: #9d9da6;
-  --orange-soft-bg: rgba(157, 157, 166, 0.14);
-  --orange-soft-text: #9d9da6;
-  --neutral-soft-bg: rgba(157, 157, 166, 0.14);
-  --neutral-soft-text: #9d9da6;
-
-  --heat-1: rgba(154, 174, 242, 0.14);
-  --heat-2: rgba(154, 174, 242, 0.24);
-  --heat-3: rgba(154, 174, 242, 0.36);
-  --heat-4: rgba(154, 174, 242, 0.50);
-
-  /* 深底上按同色相提亮、降饱和；黑底直接压深色会糊成一片 */
-  --data-series-1: #8fa6e0;
-  --data-series-2: #62b0a8;
-  --data-series-3: #d4a259;
-  --data-series-4: #a893d6;
-  --data-series-5: #6cba8e;
-  --data-series-6: #c98a78;
-  --data-series-other: #7c7c86;
 
   --shadow-sm: none;
   --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.22);
   --shadow-sticky: 0 6px 14px -6px rgba(0, 0, 0, 0.45);
   --shadow-md: 0 4px 16px -4px rgba(0, 0, 0, 0.5);
   --shadow-lg: 0 12px 32px -8px rgba(0, 0, 0, 0.6);
-
-  /* 暗色下用亮一档的同色相，保证描边与填充在深底上可辨 */
-  --flag-1: #e56d68;
-  --flag-2: #f2921b;
-  --flag-3: #e0b45c;
-  --flag-4: #4cc38a;
-  --flag-5: #6ba4e8;
-  --flag-6: #a88fe0;
-
-  --focus-ring: 0 0 0 3px rgba(154, 174, 242, 0.28);
-  --accent-prerelease: #9d9da6;
-  --accent-medium: #e0b45c;
 
   --select-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12'%3E%3Cpath fill='none' stroke='%239d9da6' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round' d='M3 4.5l3 3 3-3'/%3E%3C/svg%3E");
 }
@@ -262,7 +183,7 @@
 
   --bg: #f3f0e8;
   --bg-panel: #f6f3ec;
-  --bg-header-glass: rgba(243, 240, 232, 0.86);
+  --bg-header-glass: oklch(from var(--bg) l c h / 0.86);
   --bg-subtle: #ebe6db;
   --bg-hover: #e2dcd0;
   --surface: #faf8f3;
@@ -336,7 +257,8 @@
   --flag-5: #0f65b5;
   --flag-6: #7d59bd;
 
-  --focus-ring: 0 0 0 3px rgba(54, 89, 199, 0.20);
+  --focus-ring-color: oklch(from var(--primary) l c h / 0.20);
+  --focus-ring: 0 0 0 3px var(--focus-ring-color);
   --accent-prerelease: #666056;
   --accent-medium: #9a5d0c;
 

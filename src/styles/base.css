@@ -665,6 +665,15 @@ mark.search-hit {
   border-radius: var(--radius-sm);
   box-shadow: var(--shadow-md);
   z-index: var(--z-menu);
+  opacity: 1;
+  transition: opacity var(--dur-hover) var(--ease-out), transform var(--dur-hover) var(--ease-out);
+}
+
+@starting-style {
+  .dropdown-panel {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
 }
 
 .filter-dropdown {
@@ -674,6 +683,19 @@ mark.search-hit {
   min-width: 100%;
   padding: 4px;
   white-space: nowrap;
+}
+
+@starting-style {
+  .filter-dropdown {
+    opacity: 0;
+    transform: translateX(-50%) translateY(-4px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .dropdown-panel {
+    transition: none;
+  }
 }
 
 .filter-dropdown button {

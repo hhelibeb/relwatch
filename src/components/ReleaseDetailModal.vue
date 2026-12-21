@@ -645,6 +645,22 @@ function toggleFind() {
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: var(--radius);
+  opacity: 1;
+  transform: translateY(0);
+  transition: opacity var(--dur-state) var(--ease-out), transform var(--dur-state) var(--ease-out);
+}
+
+@starting-style {
+  .release-detail-view:not(.is-standalone) {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .release-detail-view {
+    transition: none;
+  }
 }
 
 .release-detail-view.is-standalone {

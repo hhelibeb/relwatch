@@ -22,6 +22,20 @@
   flex-direction: column;
   gap: 2px;
   z-index: var(--z-menu);
+  opacity: 1;
+  transform: translateY(0);
+  transition: opacity var(--dur-hover) var(--ease-out), transform var(--dur-hover) var(--ease-out);
+}
+@starting-style {
+  .agent-ws-menu {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .agent-ws-menu {
+    transition: none;
+  }
 }
 /* 分组标题 / 副信息 / 空态一律取 --text-muted 而不是给 --text 叠 opacity：
    叠透明度后浅色下只有 3.1~3.5:1，且父子容器连续叠会继续掉 */

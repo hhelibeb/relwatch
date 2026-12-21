@@ -406,6 +406,8 @@ function bashLiveText(block: { command: string; output: string }): string {
   display: flex;
   flex-direction: column;
   min-width: 0;
+  content-visibility: auto;
+  contain-intrinsic-size: auto 88px;
 }
 .agent-ws-msg-row.role-user {
   align-items: flex-end;

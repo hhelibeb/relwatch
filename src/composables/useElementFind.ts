@@ -45,6 +45,18 @@ function getRangeRect(range: Range): DOMRect | null {
       if (r.width > 0 || r.height > 0) return r
     }
   }
+  // content-visibility: auto 跳过的离屏子树内文本节点 rect 可能为空，
+  // 回退到最近可测量的祖先元素盒子（有 contain-intrinsic-size 占位）以触发滚入可视区。
+  let el: Element | null = range.startContainer instanceof Element
+    ? range.startContainer
+    : range.startContainer.parentElement
+  while (el) {
+    if (typeof el.getBoundingClientRect === 'function') {
+      const rect = el.getBoundingClientRect()
+      if (rect.width > 0 || rect.height > 0) return rect
+    }
+    el = el.parentElement
+  }
   return null
 }
 

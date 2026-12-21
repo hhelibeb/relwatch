@@ -711,6 +711,8 @@ onUnmounted(() => {
   box-shadow: var(--shadow-card);
   transition: background-color var(--dur-hover) var(--ease-out);
   container-type: inline-size;
+  content-visibility: auto;
+  contain-intrinsic-size: auto 116px;
 }
 
 .release-item:hover {

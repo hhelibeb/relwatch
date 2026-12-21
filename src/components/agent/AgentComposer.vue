@@ -318,6 +318,16 @@ useOverlayEscape({
   color: var(--text);
   line-height: 1.5;
   font-family: inherit;
+  field-sizing: content;
+  min-height: 66px;
+  max-height: min(220px, 35vh);
+  overflow-y: auto;
+}
+@supports not (field-sizing: content) {
+  .agent-ws-textarea {
+    /* 旧引擎（如旧版 WebKitGTK）由 useAgentComposer 同步 scrollHeight 兜底 */
+    height: auto;
+  }
 }
 .agent-ws-textarea:focus {
   outline: none;

@@ -86,13 +86,32 @@ function agentStyleSources(): Array<{ file: string; css: string }> {
   })
 }
 
-/** 取某个选择器块内声明的全部自定义属性名 */
-function declarationsIn(selector: string): string[] {
+/** 取某个选择器块内声明的全部自定义属性名与值 */
+function declarationMapIn(selector: string): Map<string, string> {
   const start = STYLE_CSS.indexOf(selector)
-  if (start === -1) return []
+  if (start === -1) return new Map()
   const open = STYLE_CSS.indexOf('{', start)
   const close = STYLE_CSS.indexOf('}', open)
-  return [...STYLE_CSS.slice(open, close).matchAll(/(--[a-z0-9-]+)\s*:/g)].map((m) => m[1])
+  const map = new Map<string, string>()
+  for (const m of STYLE_CSS.slice(open, close).matchAll(/(--[a-z0-9-]+)\s*:\s*([^;}]+)(?:;|$)/g)) {
+    map.set(m[1], m[2].trim())
+  }
+  return map
+}
+
+/** 解析指定主题块内 token 的十六进制色值（dark 未显式覆盖时回退 :root 的 light-dark 第二参） */
+function resolveThemeHex(themeBlock: string, token: string): string {
+  const own = declarationMapIn(themeBlock).get(token)
+  const raw = own ?? (themeBlock === '[data-theme="dark"] {' ? declarationMapIn(':root {').get(token) : undefined)
+  if (!raw) return ''
+  const ld = raw.match(/^light-dark\(\s*(#[0-9a-fA-F]{6})\s*,\s*(#[0-9a-fA-F]{6})\s*\)$/)
+  if (ld) return themeBlock === '[data-theme="dark"] {' ? ld[2] : ld[1]
+  return raw.match(/^(#[0-9a-fA-F]{6})$/)?.[1] ?? ''
+}
+
+/** 取某个选择器块内声明的全部自定义属性名 */
+function declarationsIn(selector: string): string[] {
+  return [...declarationMapIn(selector).keys()]
 }
 
 /** 全量样式源：尺度守卫要覆盖每个组件，不限于 Agent 面板 */
@@ -162,22 +181,35 @@ describe('设计 token 守卫', () => {
   })
 
   it('语义色在全部主题下成对定义', () => {
-    const light = declarationsIn(':root {')
-    const dark = declarationsIn('[data-theme="dark"] {')
-    const paper = declarationsIn('[data-theme="paper"] {')
-    expect(light.length).toBeGreaterThan(0)
-    expect(dark.length).toBeGreaterThan(0)
-    expect(paper.length).toBeGreaterThan(0)
-    expect(THEMED_TOKENS.filter((t) => !light.includes(t))).toEqual([])
-    expect(THEMED_TOKENS.filter((t) => !dark.includes(t))).toEqual([])
-    expect(THEMED_TOKENS.filter((t) => !paper.includes(t))).toEqual([])
-  })
-
-  it('paper 主题覆盖 dark 主题的全部 token 声明', () => {
+    const rootMap = declarationMapIn(':root {')
     const dark = new Set(declarationsIn('[data-theme="dark"] {'))
     const paper = new Set(declarationsIn('[data-theme="paper"] {'))
-    const missingInPaper = [...dark].filter((t) => !paper.has(t))
-    const extraInPaper = [...paper].filter((t) => !dark.has(t))
+    expect(rootMap.size).toBeGreaterThan(0)
+    expect(dark.size).toBeGreaterThan(0)
+    expect(paper.size).toBeGreaterThan(0)
+
+    const isAutoThemedInRoot = (token: string) => {
+      const value = rootMap.get(token) ?? ''
+      return value.includes('light-dark(') || value.includes('oklch(from var(')
+    }
+
+    expect(THEMED_TOKENS.filter((t) => !rootMap.has(t))).toEqual([])
+    expect(THEMED_TOKENS.filter((t) => !dark.has(t) && !isAutoThemedInRoot(t))).toEqual([])
+    expect(THEMED_TOKENS.filter((t) => !paper.has(t))).toEqual([])
+  })
+
+  it('paper 主题覆盖全部深浅主题 token 声明', () => {
+    const rootMap = declarationMapIn(':root {')
+    const dark = new Set(declarationsIn('[data-theme="dark"] {'))
+    const paper = new Set(declarationsIn('[data-theme="paper"] {'))
+    const themed = new Set<string>(dark)
+    for (const [token, value] of rootMap.entries()) {
+      if (value.includes('light-dark(') || value.includes('oklch(from var(') || token === '--focus-ring') {
+        themed.add(token)
+      }
+    }
+    const missingInPaper = [...themed].filter((t) => !paper.has(t))
+    const extraInPaper = [...paper].filter((t) => !themed.has(t))
     expect(missingInPaper).toEqual([])
     expect(extraInPaper).toEqual([])
   })
@@ -251,10 +283,11 @@ describe('尺度守卫', () => {
         .map((m) => m[0])
         .filter(
           (decl) =>
-            /\d+(?:\.\d+)?m?s\b/.test(decl.replace(/var\([^)]*\)/g, '')) ||
-            /cubic-bezier\(|(?<![\w-])ease(?![\w-])/.test(decl) ||
-            !decl.includes('var(--dur-') ||
-            !decl.includes('var(--ease-out)'),
+            !/^transition:\s*none\b/.test(decl) &&
+            (/\d+(?:\.\d+)?m?s\b/.test(decl.replace(/var\([^)]*\)/g, '')) ||
+              /cubic-bezier\(|(?<![\w-])ease(?![\w-])/.test(decl) ||
+              !decl.includes('var(--dur-') ||
+              !decl.includes('var(--ease-out)')),
         )
         .map((decl) => `${file}: ${decl}`),
     )
@@ -329,11 +362,7 @@ describe('列表 hover 语言守卫', () => {
    */
   const HOVER_TOKENS = { base: '--hover-surface', nested: '--hover-surface-nested' }
 
-  const tokenValue = (themeBlock: string, token: string) => {
-    const from = STYLE_CSS.indexOf(themeBlock)
-    const body = STYLE_CSS.slice(from, STYLE_CSS.indexOf('}', from))
-    return body.match(new RegExp(`${token}\\s*:\\s*(#[0-9a-fA-F]{6})`))?.[1] ?? ''
-  }
+  const tokenValue = resolveThemeHex
 
   const luminance = (hex: string) => {
     const channels = [1, 3, 5].map((i) => {
@@ -430,11 +459,7 @@ describe('图表系列色守卫', () => {
     '--data-series-other',
   ]
 
-  function hexOf(themeBlock: string, token: string): string {
-    const from = STYLE_CSS.indexOf(themeBlock)
-    const body = STYLE_CSS.slice(from, STYLE_CSS.indexOf('}', from))
-    return body.match(new RegExp(String.raw`${token}\s*:\s*(#[0-9a-fA-F]{6})`))?.[1] ?? ''
-  }
+  const hexOf = resolveThemeHex
 
   function luminance(hex: string): number {
     const channels = [1, 3, 5].map((i) => {
@@ -450,12 +475,12 @@ describe('图表系列色守卫', () => {
   }
 
   it('系列色在全部主题下成对定义', () => {
-    const light = declarationsIn(':root {')
-    const dark = declarationsIn('[data-theme="dark"] {')
-    const paper = declarationsIn('[data-theme="paper"] {')
-    expect(SERIES.filter((t) => !light.includes(t))).toEqual([])
-    expect(SERIES.filter((t) => !dark.includes(t))).toEqual([])
-    expect(SERIES.filter((t) => !paper.includes(t))).toEqual([])
+    const rootMap = declarationMapIn(':root {')
+    const dark = new Set(declarationsIn('[data-theme="dark"] {'))
+    const paper = new Set(declarationsIn('[data-theme="paper"] {'))
+    expect(SERIES.filter((t) => !rootMap.has(t))).toEqual([])
+    expect(SERIES.filter((t) => !dark.has(t) && !(rootMap.get(t) ?? '').includes('light-dark('))).toEqual([])
+    expect(SERIES.filter((t) => !paper.has(t))).toEqual([])
   })
 
   it('每段色块对所在主题的背景至少 3:1', () => {

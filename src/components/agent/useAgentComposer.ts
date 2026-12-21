@@ -210,8 +210,33 @@ export function useAgentComposer(deps: {
   // 提示会残留在界面上；引用集合一变化就视为提示失效。
   watch(entities, hideChipTooltip, { deep: true })
 
+  const TEXTAREA_MIN_HEIGHT = 66
+  const TEXTAREA_MAX_HEIGHT = 220
+
+  function supportsFieldSizing(): boolean {
+    return typeof CSS !== 'undefined' && typeof CSS.supports === 'function' && CSS.supports('field-sizing', 'content')
+  }
+
+  function syncTextareaHeight() {
+    if (supportsFieldSizing()) return
+    const el = textareaRef.value
+    if (!el) return
+    el.style.height = 'auto'
+    const viewportCap = typeof window !== 'undefined' && window.innerHeight > 0
+      ? Math.floor(window.innerHeight * 0.35)
+      : TEXTAREA_MAX_HEIGHT
+    const maxHeight = Math.max(TEXTAREA_MIN_HEIGHT, Math.min(TEXTAREA_MAX_HEIGHT, viewportCap))
+    const nextHeight = Math.max(TEXTAREA_MIN_HEIGHT, Math.min(el.scrollHeight, maxHeight))
+    el.style.height = `${nextHeight}px`
+  }
+
+  watch([instruction, textareaRef], () => {
+    void nextTick(syncTextareaHeight)
+  })
+
   function handleInput() {
     mentions.handleInput()
+    syncTextareaHeight()
   }
 
   /** 菜单项可读名（可读名优先，回退 ID）：按源类型注册表分发——
