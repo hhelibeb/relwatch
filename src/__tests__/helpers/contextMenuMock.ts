@@ -1,7 +1,5 @@
 import type { AppMenuItem } from '../../composables/useAppContextMenu'
 
-export type ActionableAppMenuItem = Extract<AppMenuItem, { action: () => void | Promise<void> }>
-
 export type NonSeparatorAppMenuItem = Exclude<AppMenuItem, { type: 'separator' }>
 
 /** 深度查找指定 id 或 text 的非分隔线菜单项（穿透 submenu）。 */

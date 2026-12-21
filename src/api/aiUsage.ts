@@ -4,7 +4,6 @@ import { commands } from '../bindings'
 // 类型由 tauri-specta 从 Rust 生成（src/bindings.ts），此处 re-export 保持调用方路径不变
 export type {
   AiUsageStats,
-  AiUsageDaily,
   AiUsageSourceRow,
   AiUsageActionRow,
 } from '../bindings'

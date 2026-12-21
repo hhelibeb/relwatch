@@ -12,7 +12,6 @@ import type {
 } from '../bindings'
 
 export type {
-  AutomationConditions,
   AutomationGuards,
   AutomationPreviewItem,
   AutomationPreviewResult,
@@ -21,10 +20,8 @@ export type {
   AutomationRun,
   AutomationRunFilter,
   AutomationRunsPage,
-  AutomationRunSummary,
   AutomationSettings,
   AutomationTestRunResult,
-  RunAgentActionConfig,
 } from '../bindings'
 
 export const TRIGGER_RELEASE_DETECTED = 'release.detected'

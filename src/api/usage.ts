@@ -3,7 +3,7 @@ import { commands } from '../bindings'
 import type { UsageStatRow } from '../bindings'
 
 // 类型由 tauri-specta 从 Rust 生成（src/bindings.ts），此处 re-export 保持调用方路径不变
-export type { UsageDaily, UsageStatRow } from '../bindings'
+export type { UsageStatRow } from '../bindings'
 
 /** 批量上报点击计数（前端 5s 节流聚合后调用）。 */
 export async function recordUsage(events: [string, number][]): Promise<void> {
