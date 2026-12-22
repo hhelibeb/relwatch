@@ -7,6 +7,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.26.0] - 2026-12-22
+
+### Added
+- 新增通用 RSS / Atom 订阅源支持，输入网页链接可自动发现订阅地址，并支持历史抓取与自动化规则联动。(`f60c485`, `74ddc3f`)
+- 监控源设置新增按源 AI 摘要开关，可单独设为「跟随全局 / 开启 / 关闭」。(`d8b4007`)
+- 版本详情支持在独立窗口中打开，便于多条更新说明并排对照阅读。(`bca4a2f`)
+- 新增选中文本右键直接发送到 Agent 的快捷入口，并统一应用内右键菜单体验。(`a04e261`)
+- 主窗口自动记忆并恢复位置、尺寸与最大化状态，拔除外接显示器时自动居中显示。(`343cbe6`)
+- Windows 版设置页支持一键将 `relwatch-cli` 添加或移出用户 PATH，安装与卸载过程同步自动维护。(`92bcabf`, `ece7e30`)
+
+### Changed
+- 版本详情、自动化规则编辑与 AI 用量统计由大弹窗改为内联二级视图，浏览与返回切换更连贯。(`bca4a2f`, `77b95b0`)
+- AI 翻译与 Agent 流式输出期间自动补全未闭合的 Markdown 语法，消除逐帧闪烁与破损链接图片。(`eeff95f`)
+- Windows 安装与卸载向导换用定制品牌图标、侧栏图与页眉图。(`7112d67`)
+- 依赖升级（`tauri`、`reqwest`、`rusqlite`、`vue`、`vite`、`highlight.js` 等前后端依赖）。(`c5d1c00`, `9f64c89`, `1f128aa`, `bdbf940`, `31f78f6`)
+
+### Fixed
+- 修复 Agent 回复气泡与 Markdown 表格撑宽容器导致出现横向滚动条的问题。(`0cfdf8d`)
+
+### Security
+- 升级 `rustix` 至 1.1.6，修复 RUSTSEC-2026-0486。(`c5d1c00`)
+- 升级 Tauri 至 2.13 并收敛依赖树，消除 `glib` RUSTSEC-2024-0429 告警。(`9f64c89`)
+
 ## [1.25.0] - 2026-12-15
 
 ### Added
@@ -641,7 +664,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 - Tab styling optimization and spacing unification.
 
-[Unreleased]: https://github.com/hhelibeb/relwatch/compare/v1.25.0...HEAD
+[Unreleased]: https://github.com/hhelibeb/relwatch/compare/v1.26.0...HEAD
+[1.26.0]: https://github.com/hhelibeb/relwatch/compare/v1.25.0...v1.26.0
 [1.25.0]: https://github.com/hhelibeb/relwatch/compare/v1.24.0...v1.25.0
 [1.24.0]: https://github.com/hhelibeb/relwatch/compare/v1.23.0...v1.24.0
 [1.23.0]: https://github.com/hhelibeb/relwatch/compare/v1.22.0...v1.23.0
