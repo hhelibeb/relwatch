@@ -899,6 +899,7 @@ describe('ReleaseSearchBar — 漏斗面板', () => {
       t('source.type_huggingface'),
       t('source.type_youtube'),
       t('source.type_bilibili'),
+      t('source.type_rss'),
     ])
   })
 

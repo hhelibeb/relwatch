@@ -104,6 +104,12 @@ pub enum SourceExtraMetadata {
         duration: Option<String>,
         view_count: Option<i64>,
     },
+    Rss {
+        site_url: Option<String>,
+        author: Option<String>,
+        categories: Vec<String>,
+        thumbnail: Option<String>,
+    },
 }
 
 impl SourceExtraMetadata {
@@ -141,6 +147,20 @@ impl SourceExtraMetadata {
                     "thumbnail": thumbnail,
                     "duration": duration,
                     "view_count": view_count,
+                })
+                .to_string(),
+            ),
+            SourceExtraMetadata::Rss {
+                site_url,
+                author,
+                categories,
+                thumbnail,
+            } => Some(
+                serde_json::json!({
+                    "site_url": site_url,
+                    "author": author,
+                    "categories": categories,
+                    "thumbnail": thumbnail,
                 })
                 .to_string(),
             ),
@@ -186,6 +206,7 @@ fn adapters() -> &'static [(&'static str, AdapterFactory)] {
             }),
             ("youtube", || Box::new(crate::adapters::youtube::YoutubeAdapter)),
             ("bilibili", || Box::new(crate::adapters::bilibili::BilibiliAdapter)),
+            ("rss", || Box::new(crate::adapters::rss::RssAdapter::default())),
         ]
     })
 }
@@ -203,7 +224,7 @@ pub fn tier1_body_source_types() -> Vec<&'static str> {
 }
 
 // clippy 1.99 的 double_must_use 打在 async_trait 展开的生成代码上
-#[allow(clippy::double_must_use)]
+#[allow(clippy::double_must_use, clippy::too_many_arguments)]
 #[async_trait]
 pub trait SourceAdapter: Send + Sync {
     fn source_type(&self) -> &'static str;
@@ -274,6 +295,31 @@ pub trait SourceAdapter: Send + Sync {
         token: Option<&str>,
     ) -> Result<Vec<FetchedRelease>, SourceError>;
 
+    async fn fetch_with_db(
+        &self,
+        client: &reqwest::Client,
+        _db: &crate::db::DbPool,
+        _proxy: &crate::db::settings::ProxyConfig,
+        source: &Source,
+        per_page: usize,
+        token: Option<&str>,
+        _use_cache: bool,
+    ) -> Result<Vec<FetchedRelease>, SourceError> {
+        self.fetch(client, source, per_page, token).await
+    }
+
+    async fn fetch_all_with_db(
+        &self,
+        client: &reqwest::Client,
+        _db: &crate::db::DbPool,
+        _proxy: &crate::db::settings::ProxyConfig,
+        source: &Source,
+        max_count: Option<usize>,
+        token: Option<&str>,
+    ) -> Result<Vec<FetchedRelease>, SourceError> {
+        self.fetch_all(client, source, max_count, token).await
+    }
+
     async fn save(
         &self,
         db: &r2d2::Pool<crate::db::SqliteConnectionManager>,
@@ -291,6 +337,17 @@ pub trait SourceAdapter: Send + Sync {
         token: Option<&str>,
     ) -> Result<String, SourceError>;
 
+    async fn verify_and_describe_with_proxy(
+        &self,
+        client: &reqwest::Client,
+        _proxy: &crate::db::settings::ProxyConfig,
+        owner: &str,
+        repo: &str,
+        token: Option<&str>,
+    ) -> Result<String, SourceError> {
+        self.verify_and_describe(client, owner, repo, token).await
+    }
+
     async fn resolve_owner(
         &self,
         _client: &reqwest::Client,
@@ -298,6 +355,16 @@ pub trait SourceAdapter: Send + Sync {
         _token: Option<&str>,
     ) -> Result<String, SourceError> {
         Ok(owner.to_string())
+    }
+
+    async fn resolve_owner_with_proxy(
+        &self,
+        client: &reqwest::Client,
+        _proxy: &crate::db::settings::ProxyConfig,
+        owner: &str,
+        token: Option<&str>,
+    ) -> Result<String, SourceError> {
+        self.resolve_owner(client, owner, token).await
     }
 }
 
@@ -425,7 +492,7 @@ mod tests {
     #[test]
     fn test_list_adapters_capabilities() {
         let adapters = list_adapters();
-        assert_eq!(adapters.len(), 4);
+        assert_eq!(adapters.len(), 5);
 
         let ineligible: Vec<&str> = adapters
             .iter()
@@ -453,7 +520,7 @@ mod tests {
             .filter(|a| !a.notification_show_tag())
             .map(|a| a.source_type())
             .collect();
-        assert_eq!(hide_tag, vec!["youtube", "bilibili"]);
+        assert_eq!(hide_tag, vec!["youtube", "bilibili", "rss"]);
 
         let github_adapter = adapters.iter().find(|a| a.source_type() == "github").unwrap();
         assert_eq!(

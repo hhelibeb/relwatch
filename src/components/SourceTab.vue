@@ -288,7 +288,7 @@ function unreadReleaseCount(source: Source): number {
 }
 
 function sourceHomeUrl(source: Source): string {
-  return getSourceTypeDef(source.source_type)?.homeUrl(source.owner, source.repo)
+  return getSourceTypeDef(source.source_type)?.homeUrl(source.owner, source.repo, source.config)
     ?? `https://github.com/${source.owner}/${source.repo}`
 }
 

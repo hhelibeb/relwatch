@@ -826,6 +826,165 @@ async fn read_limited_body(
     Ok((bytes, content_type))
 }
 
+#[derive(Debug, Clone)]
+pub struct PublicFeedResponse {
+    pub bytes: Vec<u8>,
+    pub content_type: Option<String>,
+    pub final_url: String,
+    pub etag: Option<String>,
+    pub last_modified: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub enum PublicFeedFetch {
+    NotModified,
+    Ok(PublicFeedResponse),
+}
+
+/// 读取 Feed 响应（生产 `fetch_public_feed` 与 wiremock 测试共用同一份实现）。
+pub(crate) async fn read_feed_response(
+    resp: reqwest::Response,
+    final_url: String,
+    max_bytes: usize,
+) -> Result<PublicFeedFetch, SourceError> {
+    let status = resp.status();
+    if status == reqwest::StatusCode::NOT_MODIFIED {
+        return Ok(PublicFeedFetch::NotModified);
+    }
+    if !status.is_success() {
+        return Err(SourceError::api_error(
+            status.as_u16(),
+            status.canonical_reason().unwrap_or("HTTP error"),
+        ));
+    }
+    if let Some(len) = resp.content_length() {
+        if len as usize > max_bytes {
+            return Err(SourceError::coded(
+                reqwest::StatusCode::PAYLOAD_TOO_LARGE.as_u16(),
+                "err.rss_too_large",
+                [max_bytes.to_string()],
+            ));
+        }
+    }
+    let content_type = resp
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.to_string());
+    let etag = resp
+        .headers()
+        .get(reqwest::header::ETAG)
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.to_string());
+    let last_modified = resp
+        .headers()
+        .get(reqwest::header::LAST_MODIFIED)
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.to_string());
+    let bytes = read_body_limited(resp, max_bytes)
+        .await
+        .map_err(|e| match e {
+            BodyReadError::Overflow(_) => SourceError::coded(
+                reqwest::StatusCode::PAYLOAD_TOO_LARGE.as_u16(),
+                "err.rss_too_large",
+                [max_bytes.to_string()],
+            ),
+            BodyReadError::Transport(msg) => SourceError::raw(0, msg),
+        })?;
+    Ok(PublicFeedFetch::Ok(PublicFeedResponse {
+        bytes,
+        content_type,
+        final_url,
+        etag,
+        last_modified,
+    }))
+}
+
+/// 带 SSRF 逐跳校验 + DNS 固定 + 条件请求（ETag / Last-Modified）的公网 Feed 抓取。
+pub async fn fetch_public_feed(
+    config: &HttpClientConfig<'_>,
+    url: &str,
+    max_bytes: usize,
+    etag: Option<&str>,
+    last_modified: Option<&str>,
+) -> Result<PublicFeedFetch, SourceError> {
+    let initial_url = reqwest::Url::parse(url.trim()).map_err(|_| SourceError::invalid_url())?;
+    if !matches!(initial_url.scheme(), "http" | "https") {
+        return Err(SourceError::invalid_url());
+    }
+    let initial_origin = initial_url.origin();
+    let allow_fake_ip = !matches!(
+        crate::net::ProxyPolicy::resolve(config.proxy_mode, config.proxy_url)
+            .map_err(|e| SourceError::raw(0, e))?,
+        crate::net::ProxyDecision::NoProxy
+    );
+    let mut current = initial_url.to_string();
+    let mut send_conditional = true;
+    for _ in 0..10 {
+        let target = resolve_public_host(&current, allow_fake_ip)
+            .await
+            .map_err(|e| SourceError::raw(0, e))?;
+        let overrides: Vec<(&str, &[std::net::IpAddr])> =
+            vec![(target.host.as_str(), target.ips.as_slice())];
+        let client = build_http_client_with_dns(
+            HttpClientConfig {
+                proxy_url: config.proxy_url,
+                proxy_mode: config.proxy_mode,
+                bearer_token: None,
+                timeout_secs: config.timeout_secs,
+                read_timeout_secs: config.read_timeout_secs,
+                content_type_json: false,
+                set_default_auth: false,
+                follow_redirects: false,
+            },
+            &overrides,
+        )
+        .map_err(|e| SourceError::raw(0, e))?;
+
+        let mut req = client.get(&current).header(
+            reqwest::header::ACCEPT,
+            "application/rss+xml, application/atom+xml, application/xml, text/xml;q=0.9, text/html;q=0.5, */*;q=0.1",
+        );
+        if send_conditional {
+            if let Some(tag) = etag.filter(|s| !s.is_empty()) {
+                req = req.header(reqwest::header::IF_NONE_MATCH, tag);
+            }
+            if let Some(lm) = last_modified.filter(|s| !s.is_empty()) {
+                req = req.header(reqwest::header::IF_MODIFIED_SINCE, lm);
+            }
+        }
+
+        let resp = req
+            .send()
+            .await
+            .map_err(|e| SourceError::raw(0, describe_request_error(&e)))?;
+
+        if resp.status().is_redirection() {
+            if let Some(loc) = resp
+                .headers()
+                .get(reqwest::header::LOCATION)
+                .and_then(|v| v.to_str().ok())
+            {
+                let next_url = reqwest::Url::parse(&current)
+                    .map_err(|_| SourceError::invalid_url())?
+                    .join(loc)
+                    .map_err(|_| SourceError::invalid_url())?;
+                if !matches!(next_url.scheme(), "http" | "https") {
+                    return Err(SourceError::invalid_url());
+                }
+                if next_url.origin() != initial_origin {
+                    // 跨 origin 重定向后不再发送原站点条件请求头，防止泄露缓存标识或误触发 304
+                    send_conditional = false;
+                }
+                current = next_url.to_string();
+                continue;
+            }
+        }
+        return read_feed_response(resp, current, max_bytes).await;
+    }
+    Err(SourceError::raw(0, "err.download_failed|too many redirects"))
+}
+
 pub fn extract_og_title(html: &str) -> Option<String> {
     let needle = "<meta property=\"og:title\" content=\"";
     let idx = html.find(needle)?;

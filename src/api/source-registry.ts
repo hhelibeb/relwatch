@@ -16,7 +16,7 @@
 import { commands } from '../bindings'
 import type { Source } from './sources'
 
-export type SourceType = 'github' | 'huggingface' | 'youtube' | 'bilibili'
+export type SourceType = 'github' | 'huggingface' | 'youtube' | 'bilibili' | 'rss'
 
 /** 输入解析结果：type 与后端 source_type 一致。 */
 export interface ParsedSource {
@@ -104,6 +104,55 @@ export function parseBilibiliUrl(raw: string): string | null {
   return null
 }
 
+/** 解析通用 RSS / Atom 订阅链接（支持 rss:/feed: 前缀与任意 http/https 链接）。 */
+export function parseRssUrl(raw: string): string | null {
+  const input = raw.trim().replace(/^(?:rss|feed):/i, '').trim()
+  if (!/^https?:\/\//i.test(input)) return null
+  try {
+    const url = new URL(input)
+    if (url.protocol !== 'http:' && url.protocol !== 'https:') return null
+    if (!url.hostname) return null
+    url.hash = ''
+    return url.toString()
+  } catch {
+    return null
+  }
+}
+
+function isExplicitFeedUrl(raw: string): boolean {
+  const input = raw.trim()
+  if (/^(?:rss|feed):/i.test(input)) return true
+  if (!/^https?:\/\//i.test(input)) return false
+  try {
+    const url = new URL(input)
+    return /\.(?:xml|rss|atom)$/i.test(url.pathname)
+  } catch {
+    return false
+  }
+}
+
+function rssHostFromUrl(raw: string): string {
+  try {
+    return new URL(raw).hostname || raw
+  } catch {
+    return raw
+  }
+}
+
+function rssSiteUrlFromConfig(config?: string | null): string | null {
+  if (!config) return null
+  try {
+    const parsed = JSON.parse(config)
+    const raw = typeof parsed?.site_url === 'string' ? parsed.site_url.trim() : ''
+    if (!raw) return null
+    const url = new URL(raw)
+    if (url.protocol !== 'http:' && url.protocol !== 'https:') return null
+    return url.toString()
+  } catch {
+    return null
+  }
+}
+
 /** 去掉旧版 "YouTube channel: " 前缀。 */
 function stripYtChannelPrefix(d: string): string {
   return d.startsWith('YouTube channel: ') ? d.slice('YouTube channel: '.length) : d
@@ -121,7 +170,7 @@ export interface SourceTypeDef {
   /** 源徽标图标 href。 */
   icon: string
   /** 源主页 URL。 */
-  homeUrl: (owner: string, repo: string) => string
+  homeUrl: (owner: string, repo: string, config?: string | null) => string
   /** 输入解析（链接与启发式共用），返回 null 表示不匹配。 */
   parse: (input: string) => { owner: string; repo: string } | null
   /** 明确特征匹配（域名 / @handle / 前缀），命中即优先尝试该类型。 */
@@ -252,6 +301,28 @@ export const sourceTypeDefs: SourceTypeDef[] = [
     // B 站视频封面布局（复用 YouTube 的封面 + 标题卡片）
     youtubeLayout: true,
   },
+  {
+    type: 'rss',
+    titleKey: 'source.type_rss',
+    icon: '/icons.svg#rss-icon',
+    homeUrl: (owner, _repo, config) => rssSiteUrlFromConfig(config) ?? owner,
+    parse: input => {
+      const url = parseRssUrl(input)
+      return url ? { owner: url, repo: '' } : null
+    },
+    matches: input => /^https?:\/\//i.test(input) || /^(?:rss|feed):/i.test(input),
+    displayName: (owner, _repo, description) => {
+      const d = (description ?? '').trim()
+      return d || rssHostFromUrl(owner)
+    },
+    searchQuery: (owner, _repo, description) => {
+      const d = (description ?? '').trim()
+      return d || rssHostFromUrl(owner)
+    },
+    aiSummary: true,
+    showRepoPrefix: true,
+    showTag: false,
+  },
 ]
 
 /** 按类型查注册表；未知类型返回 null（调用方回退默认行为）。 */
@@ -291,14 +362,27 @@ export function sourceRepoKey(sourceType: string, owner: string, repo: string): 
  */
 export function parseSourceUrl(raw: string): ParsedSource | null {
   const input = raw.trim()
-  // 1) 明确特征优先（YouTube 链接/@handle/UCxxx、github.com、huggingface.co）
+  // 0) 显式 RSS/Atom 链接（rss:/feed: 前缀或 .xml/.rss/.atom 结尾）优先于站点域名规则
+  if (isExplicitFeedUrl(input)) {
+    const rssUrl = parseRssUrl(input)
+    if (rssUrl) return { type: 'rss', owner: rssUrl, repo: '' }
+  }
+  // 1) 明确特征优先（github.com、huggingface.co、youtube.com、bilibili.com）
+  // 命中已知平台域名但该平台解析失败时直接返回 null，避免把视频页/保留路径误兜底为 RSS
   for (const def of sourceTypeDefs) {
+    if (def.type === 'rss') continue
     if (def.matches?.(input)) {
       const r = def.parse(input)
-      if (r) return { type: def.type, owner: r.owner, repo: r.repo }
+      return r ? { type: def.type, owner: r.owner, repo: r.repo } : null
     }
   }
-  // 2) 无特征纯文本按 fallback 顺序兜底（github owner/repo 短格式 → HF 组织名）
+  // 2) 其余任意 http(s) 链接走通用 RSS / Atom（后端支持直接解析与 HTML 自动发现）
+  const rssDef = getSourceTypeDef('rss')
+  if (rssDef?.matches?.(input)) {
+    const r = rssDef.parse(input)
+    if (r) return { type: 'rss', owner: r.owner, repo: r.repo }
+  }
+  // 3) 无特征纯文本按 fallback 顺序兜底（github owner/repo 短格式 → HF 组织名）
   for (const def of sourceTypeDefs) {
     if (!def.fallback) continue
     const r = def.parse(input)

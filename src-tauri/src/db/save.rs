@@ -41,14 +41,28 @@ pub fn save_entries_generic(
     source_id: i64,
     entries: &[SaveEntry],
     max_count: usize,
+    on_inserted: impl FnMut(&Connection, i64, &SaveEntry),
+    on_duplicate: impl FnMut(&Connection, i64, &SaveEntry),
+) -> Vec<(i64, Option<String>)> {
+    save_entries_generic_with_status(conn, source_id, entries, max_count, on_inserted, on_duplicate).0
+}
+
+/// 同 [`save_entries_generic`]，但额外返回 `had_db_error` 标记：
+/// 当写入途中遇到真正的 SQLite 错误而提前中断时为 `true`，供调用方决定是否提交辅助状态（如 Feed ETag 缓存）。
+pub fn save_entries_generic_with_status(
+    conn: &Connection,
+    source_id: i64,
+    entries: &[SaveEntry],
+    max_count: usize,
     mut on_inserted: impl FnMut(&Connection, i64, &SaveEntry),
     mut on_duplicate: impl FnMut(&Connection, i64, &SaveEntry),
-) -> Vec<(i64, Option<String>)> {
+) -> (Vec<(i64, Option<String>)>, bool) {
     let mut sorted: Vec<&SaveEntry> = entries.iter().collect();
     sorted.sort_by(|a, b| b.published.cmp(&a.published));
 
     let mut saved = Vec::new();
     let mut known_hits: usize = 0;
+    let mut had_db_error = false;
     let inserted_any = std::cell::Cell::new(false);
     // 循环以任意方式结束（耗尽 / 写入上限命中 / 连续已知条目停止）后统一收尾：
     // 本轮确有新插入时对该 source 全链重算一次 version_bump
@@ -91,7 +105,7 @@ pub fn save_entries_generic(
                 saved.push((id, entry.body.clone()));
                 if max_count > 0 && saved.len() >= max_count {
                     finalize();
-                    return saved;
+                    return (saved, had_db_error);
                 }
                 continue;
             }
@@ -108,12 +122,13 @@ pub fn save_entries_generic(
             // 已存在去刷写元数据），也不清 known_hits——避免故障期间继续向更旧的条目扫描。
             Err(e) => {
                 log::error!("insert_release failed (source_id={}, tag={}): {}", source_id, entry.tag, e);
+                had_db_error = true;
                 break;
             }
         }
     }
     finalize();
-    saved
+    (saved, had_db_error)
 }
 
 #[cfg(test)]

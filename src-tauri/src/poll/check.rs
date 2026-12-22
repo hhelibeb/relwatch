@@ -68,6 +68,7 @@ pub(super) struct CheckCtx<'a> {
     pub(super) db_pool: &'a r2d2::Pool<crate::db::SqliteConnectionManager>,
     pub(super) adapter: &'a dyn source::SourceAdapter,
     pub(super) client: &'a reqwest::Client,
+    pub(super) proxy: &'a db::settings::ProxyConfig,
     pub(super) token: Option<&'a str>,
     pub(super) fetch_history: bool,
     pub(super) fetch_history_count: usize,
@@ -102,9 +103,13 @@ pub(super) async fn check_one_source(ctx: &CheckCtx<'_>, source: &db::sources::S
         std::time::Duration::from_secs(SOURCE_FETCH_TIMEOUT_SECS),
         async {
             if needs_pagination {
-                ctx.adapter.fetch_all(ctx.client, source, max_count, ctx.token).await
+                ctx.adapter
+                    .fetch_all_with_db(ctx.client, ctx.db_pool, ctx.proxy, source, max_count, ctx.token)
+                    .await
             } else {
-                ctx.adapter.fetch(ctx.client, source, per_page, ctx.token).await
+                ctx.adapter
+                    .fetch_with_db(ctx.client, ctx.db_pool, ctx.proxy, source, per_page, ctx.token, !history_query)
+                    .await
             }
         },
     )
@@ -358,6 +363,7 @@ async fn check_single_source_inner(
         db_pool: &db_pool,
         adapter: adapter.as_ref(),
         client: &client,
+        proxy: &settings.proxy,
         token,
         fetch_history: settings.fetch_history,
         fetch_history_count: settings.fetch_history_count,
@@ -369,10 +375,10 @@ async fn check_single_source_inner(
     };
 
     // 检查成功后按源类型能力刷新描述（GitHub 仓库描述 / YouTube 真实频道名），
-    // 统一走 adapter.verify_and_describe，无需逐个 source_type 特判。
+    // 统一走 adapter.verify_and_describe_with_proxy，无需逐个 source_type 特判。
     if adapter.refresh_description_after_check() {
         if let Ok(desc) = adapter
-            .verify_and_describe(&client, &source_obj.owner, &source_obj.repo, token)
+            .verify_and_describe_with_proxy(&client, &settings.proxy, &source_obj.owner, &source_obj.repo, token)
             .await
         {
             let db_pool_blk = db_pool.clone();
@@ -476,6 +482,7 @@ pub(super) async fn poll_all_sources_async(
     for source in sources {
         let sem = semaphore.clone();
         let client = client.clone();
+        let proxy = settings.proxy.clone();
         let source_id = source.id;
         let source = source.clone();
         let db_pool = pool.clone();
@@ -506,6 +513,7 @@ pub(super) async fn poll_all_sources_async(
                 db_pool: &db_pool,
                 adapter: adapter.as_ref(),
                 client: &client,
+                proxy: &proxy,
                 token: token.as_deref(),
                 fetch_history,
                 fetch_history_count,

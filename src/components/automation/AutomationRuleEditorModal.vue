@@ -49,6 +49,7 @@ const SOURCE_TYPE_OPTIONS = [
   { value: 'huggingface', label: 'HuggingFace' },
   { value: 'youtube', label: 'YouTube' },
   { value: 'bilibili', label: 'Bilibili' },
+  { value: 'rss', label: 'RSS / Atom' },
 ] as const
 
 const VERSION_BUMP_OPTIONS = ['major', 'minor', 'patch'] as const
@@ -136,7 +137,7 @@ const effectiveSourceTypes = computed<Set<string>>(() => {
     const idSet = new Set(selectedSourceIds.value)
     return new Set(props.sources.filter((s) => idSet.has(s.id)).map((s) => s.source_type))
   }
-  return new Set(['github', 'huggingface', 'youtube', 'bilibili'])
+  return new Set(['github', 'huggingface', 'youtube', 'bilibili', 'rss'])
 })
 
 const showVideoFilter = computed(
@@ -144,7 +145,10 @@ const showVideoFilter = computed(
 )
 const showGithubFilter = computed(() => effectiveSourceTypes.value.has('github'))
 const showImportanceFilter = computed(
-  () => effectiveSourceTypes.value.has('github') || effectiveSourceTypes.value.has('huggingface'),
+  () =>
+    effectiveSourceTypes.value.has('github') ||
+    effectiveSourceTypes.value.has('huggingface') ||
+    effectiveSourceTypes.value.has('rss'),
 )
 
 const sourceById = computed(() => new Map(props.sources.map((s) => [s.id, s])))

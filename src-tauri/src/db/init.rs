@@ -541,6 +541,14 @@ fn migrate_steps(conn: &Connection) -> Result<()> {
     }
     conn.execute_batch(AUTOMATION_TABLES_SQL)?;
 
+    // Migration 21: RSS/Atom 条件请求缓存列（独立于用户可编辑的 config JSON，避免互相覆盖）
+    if !table_has_column(conn, "sources", "http_etag") {
+        conn.execute_batch("ALTER TABLE sources ADD COLUMN http_etag TEXT;")?;
+    }
+    if !table_has_column(conn, "sources", "http_last_modified") {
+        conn.execute_batch("ALTER TABLE sources ADD COLUMN http_last_modified TEXT;")?;
+    }
+
     // 建索引放在所有列迁移之后，避免旧版备份在补列前因缺列报错
     conn.execute_batch(SECONDARY_INDEXES_SQL)?;
 

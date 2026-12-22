@@ -262,6 +262,11 @@ function sourceCheckedText(source: Source): string {
   color: #ffffff;
 }
 
+.source-type-badge.rss {
+  background: #f26522;
+  color: #ffffff;
+}
+
 .source-name {
   font-weight: 500;
   overflow: hidden;

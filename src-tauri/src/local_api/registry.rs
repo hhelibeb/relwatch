@@ -22,7 +22,7 @@ fn schema_sources_list() -> Value {
     json!({
         "type": "object",
         "properties": {
-            "source_type": { "type": "string", "description": "Filter by source type (github, youtube, bilibili, huggingface)" },
+            "source_type": { "type": "string", "description": "Filter by source type (github, youtube, bilibili, huggingface, rss)" },
             "enabled": { "type": "boolean", "description": "Filter by enabled state" }
         },
         "additionalProperties": false
@@ -33,8 +33,8 @@ fn schema_sources_add() -> Value {
     json!({
         "type": "object",
         "properties": {
-            "source_type": { "type": "string", "enum": ["github", "youtube", "bilibili", "huggingface"] },
-            "owner": { "type": "string", "description": "Owner, channel handle/ID, or Bilibili UID" },
+            "source_type": { "type": "string", "enum": ["github", "youtube", "bilibili", "huggingface", "rss"] },
+            "owner": { "type": "string", "description": "Owner, channel handle/ID, Bilibili UID, or RSS/Atom feed URL" },
             "repo": { "type": "string", "description": "Repository name (required for github and huggingface)" },
             "config": { "type": "string", "description": "Optional adapter-specific JSON config string" }
         },

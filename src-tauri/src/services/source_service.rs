@@ -93,7 +93,7 @@ async fn add_source_with_adapter(
     };
 
     let resolved_owner = match adapter
-        .resolve_owner(&client, owner, token.as_deref())
+        .resolve_owner_with_proxy(&client, &proxy, owner, token.as_deref())
         .await
     {
         Ok(o) => o,
@@ -118,7 +118,7 @@ async fn add_source_with_adapter(
     }
 
     let description = match adapter
-        .verify_and_describe(&client, &resolved_owner, repo, token.as_deref())
+        .verify_and_describe_with_proxy(&client, &proxy, &resolved_owner, repo, token.as_deref())
         .await
     {
         Ok(d) => d,
@@ -215,6 +215,10 @@ fn update_source_conn(
     }
     if let Some(c) = &config {
         db::sources::update_source_config(&tx, id, c)?;
+        if old_config.as_deref() != Some(c.as_str()) {
+            // 配置变更（如事后开启 fetch_history）时清除 Feed 条件请求缓存，避免下次检查命中 304
+            db::sources::update_feed_cache(&tx, id, None, None)?;
+        }
     }
 
     match source {

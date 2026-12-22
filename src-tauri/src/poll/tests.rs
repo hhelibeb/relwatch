@@ -478,10 +478,12 @@ async fn check_one_source_backfills_releases_published_in_same_interval() {
                 .find(|s| s.id == source_id)
                 .unwrap()
         };
+        let proxy = db::settings::ProxyConfig::default();
         let ctx = CheckCtx {
             db_pool: &pool,
             adapter: &adapter,
             client: &client,
+            proxy: &proxy,
             token: None,
             fetch_history: false,
             fetch_history_count: 1,

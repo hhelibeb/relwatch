@@ -9,6 +9,7 @@ export {
   parseHFOrgUrl,
   parseYoutubeUrl,
   parseBilibiliUrl,
+  parseRssUrl,
   getSourceTypeDef,
   sourceTypeDefs,
   sourceRepoKey,

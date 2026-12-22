@@ -356,6 +356,83 @@ pub fn list_sources(conn: &Connection) -> DbResult<Vec<Source>> {
     Ok(sources)
 }
 
+pub fn get_feed_cache(conn: &Connection, id: i64) -> DbResult<(Option<String>, Option<String>)> {
+    let mut stmt = conn.prepare(
+        "SELECT http_etag, http_last_modified FROM sources WHERE id = ?1",
+    )?;
+    let mut rows = stmt.query_map(params![id], |row| Ok((row.get(0)?, row.get(1)?)))?;
+    match rows.next() {
+        Some(Ok(pair)) => Ok(pair),
+        Some(Err(e)) => Err(e.into()),
+        None => Ok((None, None)),
+    }
+}
+
+pub fn update_feed_cache(
+    conn: &Connection,
+    id: i64,
+    etag: Option<&str>,
+    last_modified: Option<&str>,
+) -> DbResult<()> {
+    conn.execute(
+        "UPDATE sources SET http_etag = ?1, http_last_modified = ?2 WHERE id = ?3",
+        params![etag, last_modified, id],
+    )?;
+    Ok(())
+}
+
+/// 仅当 `sources.config` 中尚无指定字符串键时补写（不覆盖用户已有配置）。
+pub fn set_source_config_str_if_absent(
+    conn: &Connection,
+    id: i64,
+    key: &str,
+    value: &str,
+) -> DbResult<()> {
+    if value.is_empty() {
+        return Ok(());
+    }
+    use rusqlite::OptionalExtension;
+    let Some(existing): Option<Option<String>> = conn
+        .query_row("SELECT config FROM sources WHERE id = ?1", params![id], |r| {
+            r.get(0)
+        })
+        .optional()?
+    else {
+        return Ok(());
+    };
+    let mut obj = match existing.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(raw) => match serde_json::from_str::<serde_json::Value>(raw) {
+            Ok(serde_json::Value::Object(map)) => map,
+            Ok(_) => {
+                log::warn!(
+                    "set_source_config_str_if_absent: source {} config is not a JSON object, skipping",
+                    id
+                );
+                return Ok(());
+            }
+            Err(e) => {
+                log::warn!(
+                    "set_source_config_str_if_absent: source {} has invalid config JSON ({}), skipping",
+                    id,
+                    e
+                );
+                return Ok(());
+            }
+        },
+        None => serde_json::Map::new(),
+    };
+    if obj
+        .get(key)
+        .and_then(|v| v.as_str())
+        .is_some_and(|s| !s.is_empty())
+    {
+        return Ok(());
+    }
+    obj.insert(key.to_string(), serde_json::Value::String(value.to_string()));
+    let json_str = serde_json::Value::Object(obj).to_string();
+    update_source_config(conn, id, &json_str)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -753,5 +830,42 @@ mod tests {
         let s = get_source(&conn, id).unwrap().unwrap();
         assert_eq!(s.consecutive_failures, 0, "成功应重置失败计数");
         assert!(s.enabled, "源不应被禁用");
+    }
+
+    #[test]
+    fn test_set_source_config_str_if_absent_preserves_existing_and_skips_invalid_json() {
+        let conn = init_memory_db().unwrap();
+        let id1 = add_source(&conn, "rss", "https://example.com/1.xml", "", "").unwrap();
+        update_source_config(&conn, id1, r#"{"fetch_history":true}"#).unwrap();
+
+        set_source_config_str_if_absent(&conn, id1, "site_url", "https://example.com/").unwrap();
+        let s1 = get_source(&conn, id1).unwrap().unwrap();
+        let v1: serde_json::Value = serde_json::from_str(s1.config.as_deref().unwrap()).unwrap();
+        assert_eq!(v1["fetch_history"], true);
+        assert_eq!(v1["site_url"], "https://example.com/");
+
+        // 已有非空值不覆盖
+        set_source_config_str_if_absent(&conn, id1, "site_url", "https://other.example/").unwrap();
+        let s1_after = get_source(&conn, id1).unwrap().unwrap();
+        let v1_after: serde_json::Value =
+            serde_json::from_str(s1_after.config.as_deref().unwrap()).unwrap();
+        assert_eq!(v1_after["site_url"], "https://example.com/");
+
+        // 非 Object / 损坏 JSON 不应被静默清空覆盖
+        let id2 = add_source(&conn, "rss", "https://example.com/2.xml", "", "").unwrap();
+        update_source_config(&conn, id2, "not-valid-json").unwrap();
+        set_source_config_str_if_absent(&conn, id2, "site_url", "https://example.com/").unwrap();
+        assert_eq!(
+            get_source(&conn, id2).unwrap().unwrap().config.as_deref(),
+            Some("not-valid-json")
+        );
+
+        let id3 = add_source(&conn, "rss", "https://example.com/3.xml", "", "").unwrap();
+        update_source_config(&conn, id3, "[1,2,3]").unwrap();
+        set_source_config_str_if_absent(&conn, id3, "site_url", "https://example.com/").unwrap();
+        assert_eq!(
+            get_source(&conn, id3).unwrap().unwrap().config.as_deref(),
+            Some("[1,2,3]")
+        );
     }
 }

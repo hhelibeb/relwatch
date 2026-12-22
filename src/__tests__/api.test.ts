@@ -19,7 +19,7 @@ vi.mock('@tauri-apps/api/event', () => ({
   listen: vi.fn(),
 }))
 
-import { parseGitHubUrl, parseHFOrgUrl, parseSourceUrl, parseYoutubeUrl, parseBilibiliUrl, buildYoutubeConfig, patchSourceConfig, readConfigFlag } from '../api/sources'
+import { getSourceTypeDef, parseGitHubUrl, parseHFOrgUrl, parseSourceUrl, parseYoutubeUrl, parseBilibiliUrl, buildYoutubeConfig, patchSourceConfig, readConfigFlag } from '../api/sources'
 import { translateError } from '../api/client'
 import { t } from '../i18n'
 
@@ -151,6 +151,31 @@ describe('parseSourceUrl', () => {
 
   it('youtube.com 视频链接不是有效频道输入，返回 null', () => {
     expect(parseSourceUrl('https://www.youtube.com/watch?v=abc')).toBeNull()
+  })
+
+  it('通用博客与 Feed 链接识别为 rss 类型，且显式 .atom 优先于 GitHub 仓库规则', () => {
+    const mk = (proto: string, host: string, path: string) => `${proto}://${host}${path}`
+    const feed = mk('https', 'example.com', '/feed.xml')
+    expect(parseSourceUrl(feed)).toEqual({ type: 'rss', owner: feed, repo: '' })
+    expect(parseSourceUrl(mk('https', 'example.com', '/blog#top'))).toEqual({
+      type: 'rss',
+      owner: mk('https', 'example.com', '/blog'),
+      repo: '',
+    })
+    const rssFeed = mk('https', 'example.com', '/rss')
+    expect(parseSourceUrl(`rss:${rssFeed}`)).toEqual({ type: 'rss', owner: rssFeed, repo: '' })
+    const ghAtom = mk('https', 'github.com', '/owner/repo/releases.atom')
+    expect(parseSourceUrl(ghAtom)).toEqual({ type: 'rss', owner: ghAtom, repo: '' })
+  })
+
+  it('rss homeUrl 仅接受 http/https site_url，非 HTTP(S) 协议回退到 owner', () => {
+    const rssDef = getSourceTypeDef('rss')!
+    const feed = 'https://example.com/feed.xml'
+    expect(rssDef.homeUrl(feed, '', JSON.stringify({ site_url: 'https://example.com/blog' }))).toBe(
+      'https://example.com/blog',
+    )
+    expect(rssDef.homeUrl(feed, '', JSON.stringify({ site_url: 'javascript:alert(1)' }))).toBe(feed)
+    expect(rssDef.homeUrl(feed, '', JSON.stringify({ site_url: 'file:///etc/passwd' }))).toBe(feed)
   })
 })
 

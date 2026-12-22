@@ -179,7 +179,7 @@ describe('SourceTab — 添加 Source', () => {
     const input = addInput(wrapper)
     const addButton = wrapper.get('.btn-add-source')
 
-    await input.setValue('https://example.com/foo')
+    await input.setValue('not a valid source!')
     await addButton.trigger('click')
     await flushPromises()
 
@@ -1182,6 +1182,7 @@ describe('SourceTab — 按来源排序', () => {
       createSource({ id: 3, source_type: 'github', owner: 'vuejs', repo: 'core' }),
       createSource({ id: 4, source_type: 'huggingface', owner: 'moonshotai', repo: '' }),
       createSource({ id: 5, source_type: 'github', owner: 'tauri-apps', repo: 'tauri' }),
+      createSource({ id: 6, source_type: 'rss', owner: 'https://example.com/feed.xml', repo: '', description: 'Example Blog' }),
     ]
     const { wrapper } = mountSourceTab(sources)
 
@@ -1189,9 +1190,9 @@ describe('SourceTab — 按来源排序', () => {
     await wrapper.findAll('.sort-dropdown button')[3].trigger('click') // type
 
     const badges = wrapper.findAll('.source-type-badge')
-    // 注册表顺序：github → huggingface → youtube → bilibili；github 内部按名称 tauri-apps → vuejs（asc）
-    expect(badges.map(b => b.classes().find(c => ['github', 'huggingface', 'youtube', 'bilibili'].includes(c)))).toEqual([
-      'github', 'github', 'huggingface', 'youtube', 'bilibili',
+    // 注册表顺序：github → huggingface → youtube → bilibili → rss；github 内部按名称 tauri-apps → vuejs（asc）
+    expect(badges.map(b => b.classes().find(c => ['github', 'huggingface', 'youtube', 'bilibili', 'rss'].includes(c)))).toEqual([
+      'github', 'github', 'huggingface', 'youtube', 'bilibili', 'rss',
     ])
     const items = wrapper.findAll('.source-item')
     expect(items[0].text()).toContain('tauri-apps')
@@ -1199,6 +1200,7 @@ describe('SourceTab — 按来源排序', () => {
     expect(items[2].text()).toContain('moonshotai')
     expect(items[3].text()).toContain('某频道')
     expect(items[4].text()).toContain('某UP主')
+    expect(items[5].text()).toContain('Example Blog')
   })
 })
 
