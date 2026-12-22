@@ -314,7 +314,8 @@ pub async fn generate_summaries_for_new(
         None,
         None,
         |_| true,
-        has_ai_summary,
+        // 调用前在作业层复查：既有摘要或源被关闭 AI 摘要（含批运行途中被关闭）均跳过
+        |conn, id| has_ai_summary(conn, id) || !db::releases::is_ai_summary_eligible(conn, id),
         |client, model, base_url, prompt, text, _sink| async move {
             call_summary(&client, &model, &base_url, &prompt, &text).await
         },

@@ -1251,13 +1251,14 @@ describe('SourceTab — 源设置', () => {
     return lastContextMenuItems()
   }
 
-  it('子菜单内包含按源开关（拉取历史 / 检查预发布）', async () => {
+  it('子菜单内包含按源开关（拉取历史 / 检查预发布 / AI 摘要）', async () => {
     const { wrapper } = mountSourceTab([createSource()])
     const items = await openMoreMenu(wrapper)
 
     expect(findMenuItem(items, 'source-settings')).toBeTruthy()
     expect(findMenuItem(items, 'source-flag-fetch_history')).toBeTruthy()
     expect(findMenuItem(items, 'source-flag-check_prereleases')).toBeTruthy()
+    expect(findMenuItem(items, 'source-flag-ai_summary')).toBeTruthy()
   })
 
   it('非 GitHub 源不显示预发布开关（该开关只有 GitHub 适配器读）', async () => {
@@ -1266,6 +1267,33 @@ describe('SourceTab — 源设置', () => {
 
     expect(findMenuItem(items, 'source-flag-fetch_history')).toBeTruthy()
     expect(findMenuItem(items, 'source-flag-check_prereleases')).toBeUndefined()
+    expect(findMenuItem(items, 'source-flag-ai_summary')).toBeTruthy()
+  })
+
+  it('RSS 源显示 AI 摘要开关且可关闭，YouTube 视频源不显示 AI 摘要开关', async () => {
+    const rssSource = createSource({
+      source_type: 'rss',
+      owner: 'https://example.com/feed.xml',
+      repo: '',
+      description: 'Example Blog',
+      config: JSON.stringify({ site_url: 'https://example.com/' }),
+    })
+    const { wrapper: rssWrapper } = mountSourceTab([rssSource])
+    const rssItems = await openMoreMenu(rssWrapper)
+    expect(findMenuItem(rssItems, 'source-flag-ai_summary')).toBeTruthy()
+
+    await triggerMenuItem(rssItems, 'source-flag-ai_summary-off')
+    const call = updateSourceMock.mock.calls.at(-1)!
+    expect(JSON.parse(call[4] as string)).toEqual({
+      site_url: 'https://example.com/',
+      ai_summary: false,
+    })
+
+    const { wrapper: ytWrapper } = mountSourceTab([
+      createSource({ source_type: 'youtube', owner: 'UCabcdefghijklmnopqrst', repo: '' }),
+    ])
+    const ytItems = await openMoreMenu(ytWrapper)
+    expect(findMenuItem(ytItems, 'source-flag-ai_summary')).toBeUndefined()
   })
 
   it('改按源开关：写进 config 且保留 YouTube 订阅键', async () => {

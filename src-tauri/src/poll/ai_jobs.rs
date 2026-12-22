@@ -18,9 +18,8 @@ pub(super) fn ai_excluded_types() -> Vec<&'static str> {
         .collect()
 }
 
-/// 过滤掉无需 AI 摘要/翻译的源（youtube/bilibili）的 saved 条目。
-/// 用户明确要求此类源不生成 DeepSeek 摘要，这里在调用
-/// generate_summaries_for_new / generate_translations_for_new 前做过滤。
+/// 过滤掉无需 AI 摘要的源（源类型 `ai_eligible=false` 如 youtube/bilibili，或按源关闭 `config.ai_summary=false`）的 saved 条目。
+/// 这里在调用 generate_summaries_for_new 前做过滤。
 ///
 /// fail-closed：DB 错误或 spawn panic 返回 Err，由调用方跳过本轮 AI 生成并记日志，
 /// 绝不因过滤失败而把不参与 AI 的条目放行给 DeepSeek。
@@ -32,9 +31,6 @@ pub(super) async fn filter_ai_eligible(
         return Ok(vec![]);
     }
     let ineligible_types: Vec<&'static str> = ai_excluded_types();
-    if ineligible_types.is_empty() {
-        return Ok(saved.to_vec());
-    }
     let ids: Vec<i64> = saved.iter().map(|(id, _)| *id).collect();
     let pool = db_pool.clone();
     let excluded_ids: std::collections::HashSet<i64> = tokio::task::spawn_blocking(move || {

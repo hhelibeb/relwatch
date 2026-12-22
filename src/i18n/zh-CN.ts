@@ -59,6 +59,7 @@ export default {
   'source.settings_title': '源设置',
   'source.fetch_history': '拉取历史版本',
   'source.check_prereleases': '检查预发布版本',
+  'source.ai_summary': 'AI 摘要',
   'source.follow_global': '跟随全局设置',
   'source.switch_on': '开启',
   'source.switch_off': '关闭',

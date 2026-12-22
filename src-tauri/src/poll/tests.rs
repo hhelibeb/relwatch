@@ -1150,6 +1150,97 @@ async fn test_filter_ai_eligible_empty_input() {
 }
 
 #[tokio::test]
+async fn test_per_source_ai_summary_false_skips_summary_but_keeps_translation() {
+    let pool = crate::db::init::init_memory_pool().unwrap();
+    let (rss_off_id, rss_on_id, gh_default_id) = {
+        let conn = pool.get().unwrap();
+        let rss_off = db::sources::add_source_with_config(
+            &conn,
+            "rss",
+            "https://example.com/no-summary.xml",
+            "",
+            "No Summary Blog",
+            Some(r#"{"ai_summary":false}"#),
+        )
+        .unwrap();
+        let rss_on = db::sources::add_source_with_config(
+            &conn,
+            "rss",
+            "https://example.com/with-summary.xml",
+            "",
+            "With Summary Blog",
+            Some(r#"{"ai_summary":true}"#),
+        )
+        .unwrap();
+        let gh_default = db::sources::add_source(&conn, "github", "o", "r", "").unwrap();
+        let r1 = db::releases::insert_release(
+            &conn,
+            rss_off,
+            "guid-1",
+            "Post 1",
+            "https://example.com/1",
+            "2026-01-01T00:00:00Z",
+            false,
+            Some("body 1"),
+        )
+        .unwrap();
+        let r2 = db::releases::insert_release(
+            &conn,
+            rss_on,
+            "guid-2",
+            "Post 2",
+            "https://example.com/2",
+            "2026-01-02T00:00:00Z",
+            false,
+            Some("body 2"),
+        )
+        .unwrap();
+        let r3 = db::releases::insert_release(
+            &conn,
+            gh_default,
+            "v1.0.0",
+            "v1.0.0",
+            "https://example.com/3",
+            "2026-01-03T00:00:00Z",
+            false,
+            Some("body 3"),
+        )
+        .unwrap();
+        (r1, r2, r3)
+    };
+
+    // 1. 即时摘要过滤：仅跳过 ai_summary=false 的源
+    let saved = vec![
+        (rss_off_id, Some("body 1".into())),
+        (rss_on_id, Some("body 2".into())),
+        (gh_default_id, Some("body 3".into())),
+    ];
+    let filtered = filter_ai_eligible(&pool, &saved).await.unwrap();
+    let kept_ids: Vec<i64> = filtered.iter().map(|(id, _)| *id).collect();
+    assert_eq!(kept_ids, vec![rss_on_id, gh_default_id]);
+
+    // 2. 后台摘要补全队列同样跳过 ai_summary=false 的源
+    let pending_summary = read_summary_pending(&pool);
+    let summary_ids: Vec<i64> = pending_summary.iter().map(|(id, _)| *id).collect();
+    assert!(!summary_ids.contains(&rss_off_id));
+    assert!(summary_ids.contains(&rss_on_id));
+    assert!(summary_ids.contains(&gh_default_id));
+
+    // 3. 翻译队列不受 ai_summary=false 影响
+    let pending_trans = read_translation_pending(&pool);
+    let trans_ids: Vec<i64> = pending_trans.iter().map(|(id, _)| *id).collect();
+    assert!(trans_ids.contains(&rss_off_id));
+
+    // 4. 作业层权威复查同样拦截 ai_summary=false 的源
+    {
+        let conn = pool.get().unwrap();
+        assert!(!db::releases::is_ai_summary_eligible(&conn, rss_off_id));
+        assert!(db::releases::is_ai_summary_eligible(&conn, rss_on_id));
+        assert!(db::releases::is_ai_summary_eligible(&conn, gh_default_id));
+    }
+}
+
+#[tokio::test]
 async fn test_filter_ai_eligible_db_error_fails_closed() {
     // 占住唯一连接使后续 get() 超时失败 → 必须返回 Err（fail-closed），
     // 绝不能降级为空集把 youtube 条目放行给 DeepSeek。

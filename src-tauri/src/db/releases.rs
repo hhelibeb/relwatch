@@ -157,6 +157,14 @@ fn exclusion_clause<'a>(
     (sql, params)
 }
 
+/// 单批后台摘要补全上限：防止将长期关闭摘要的源切回开启后，单次把海量历史积压一次塞进 120s 批任务触发超时。
+const SUMMARY_BACKFILL_BATCH_LIMIT: i64 = 50;
+
+/// SQL 谓词：按源关闭 AI 摘要（`sources.config` 为合法 JSON 且 `$.ai_summary` 为布尔 `false`）。
+/// 与 Rust `config_flag(cfg, "ai_summary") == Some(false)` 语义严格一致，非法 JSON 不报错且按未关闭处理。
+const AI_SUMMARY_DISABLED_SQL: &str =
+    "(s.config IS NOT NULL AND json_valid(s.config) AND json_type(s.config, '$.ai_summary') = 'false')";
+
 pub fn get_releases_without_summary(
     conn: &Connection,
     excluded_types: &[&str],
@@ -166,8 +174,10 @@ pub fn get_releases_without_summary(
         "SELECT r.id, r.body FROM releases r
          JOIN sources s ON s.id = r.source_id
          WHERE r.ai_summary IS NULL AND r.body IS NOT NULL AND r.body != ''
-           AND (r.retry_count IS NULL OR r.retry_count < 5){}",
-        exclude_sql
+           AND (r.retry_count IS NULL OR r.retry_count < 5)
+           AND NOT {AI_SUMMARY_DISABLED_SQL}{exclude_sql}
+         ORDER BY r.published_at DESC
+         LIMIT {SUMMARY_BACKFILL_BATCH_LIMIT}"
     ))?;
 
     let releases = stmt
@@ -205,22 +215,63 @@ pub fn ai_ineligible_release_ids(
     ineligible_types: &[&str],
 ) -> DbResult<std::collections::HashSet<i64>> {
     use std::collections::HashSet;
-    if ids.is_empty() || ineligible_types.is_empty() {
+    if ids.is_empty() {
         return Ok(HashSet::new());
     }
-    let id_placeholders = vec!["?"; ids.len()].join(",");
-    let type_placeholders = vec!["?"; ineligible_types.len()].join(",");
-    let sql = format!(
-        "SELECT r.id FROM releases r JOIN sources s ON s.id = r.source_id
-         WHERE s.source_type IN ({}) AND r.id IN ({})",
-        type_placeholders, id_placeholders
-    );
-    let mut params: Vec<&dyn rusqlite::ToSql> = Vec::new();
-    params.extend(ineligible_types.iter().map(|t| t as &dyn rusqlite::ToSql));
-    params.extend(ids.iter().map(|id| id as &dyn rusqlite::ToSql));
-    let mut stmt = conn.prepare(&sql)?;
-    let rows = stmt.query_map(rusqlite::params_from_iter(params), |row| row.get::<_, i64>(0))?;
-    Ok(rows.collect::<Result<HashSet<_>, _>>()?)
+    // 按 500 条分块，避免首轮无上限历史拉取撞 SQLite 绑定参数上限
+    const CHUNK_SIZE: usize = 500;
+    let mut excluded = HashSet::new();
+    for chunk in ids.chunks(CHUNK_SIZE) {
+        let id_placeholders = vec!["?"; chunk.len()].join(",");
+        let (cond_sql, mut params): (String, Vec<&dyn rusqlite::ToSql>) =
+            if ineligible_types.is_empty() {
+                (AI_SUMMARY_DISABLED_SQL.to_string(), Vec::new())
+            } else {
+                let type_placeholders = vec!["?"; ineligible_types.len()].join(",");
+                let p = ineligible_types
+                    .iter()
+                    .map(|t| t as &dyn rusqlite::ToSql)
+                    .collect();
+                (
+                    format!("(s.source_type IN ({type_placeholders}) OR {AI_SUMMARY_DISABLED_SQL})"),
+                    p,
+                )
+            };
+        params.extend(chunk.iter().map(|id| id as &dyn rusqlite::ToSql));
+        let sql = format!(
+            "SELECT r.id FROM releases r JOIN sources s ON s.id = r.source_id
+             WHERE {cond_sql} AND r.id IN ({id_placeholders})"
+        );
+        let mut stmt = conn.prepare(&sql)?;
+        let rows = stmt.query_map(rusqlite::params_from_iter(params), |row| {
+            row.get::<_, i64>(0)
+        })?;
+        for row in rows {
+            excluded.insert(row?);
+        }
+    }
+    Ok(excluded)
+}
+
+/// 作业层权威资格复查：判断指定 release 当前是否允许生成 AI 摘要
+/// （源类型 `adapter.ai_eligible()` 为 true 且按源 `config.ai_summary` 未设为 false）。
+pub fn is_ai_summary_eligible(conn: &Connection, release_id: i64) -> bool {
+    let row: Option<(String, Option<String>)> = conn
+        .query_row(
+            "SELECT s.source_type, s.config FROM releases r
+             JOIN sources s ON s.id = r.source_id
+             WHERE r.id = ?1",
+            rusqlite::params![release_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .ok();
+    let Some((source_type, config)) = row else {
+        return false;
+    };
+    let type_eligible = crate::source::get_adapter(&source_type)
+        .map(|a| a.ai_eligible())
+        .unwrap_or(false);
+    type_eligible && crate::db::sources::config_flag(config.as_deref(), "ai_summary") != Some(false)
 }
 
 pub fn set_body_translated(

@@ -215,8 +215,10 @@ fn update_source_conn(
     }
     if let Some(c) = &config {
         db::sources::update_source_config(&tx, id, c)?;
-        if old_config.as_deref() != Some(c.as_str()) {
-            // 配置变更（如事后开启 fetch_history）时清除 Feed 条件请求缓存，避免下次检查命中 304
+        let old_fetch_history = db::sources::config_flag(old_config.as_deref(), "fetch_history");
+        let new_fetch_history = db::sources::config_flag(Some(c.as_str()), "fetch_history");
+        if old_fetch_history != new_fetch_history {
+            // 仅当抓取历史开关变更时清除 Feed 条件请求缓存，切换 ai_summary 等选项不影响 304 缓存
             db::sources::update_feed_cache(&tx, id, None, None)?;
         }
     }

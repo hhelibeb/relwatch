@@ -59,6 +59,7 @@ export default {
   'source.settings_title': 'Source settings',
   'source.fetch_history': 'Fetch release history',
   'source.check_prereleases': 'Include pre-releases',
+  'source.ai_summary': 'AI summary',
   'source.follow_global': 'Follow global setting',
   'source.switch_on': 'On',
   'source.switch_off': 'Off',

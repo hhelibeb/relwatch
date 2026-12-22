@@ -103,7 +103,9 @@ const { selectionMode, selectedIds: selectedSourceIds, selectedCount } = bulkSel
 const bulkBusy = ref(false)
 let pendingShiftClick = false
 
-function sourceFlagValue(source: Source, key: 'fetch_history' | 'check_prereleases'): string {
+type SourceFlagKey = 'fetch_history' | 'check_prereleases' | 'ai_summary'
+
+function sourceFlagValue(source: Source, key: SourceFlagKey): string {
   const v = readConfigFlag(source.config, key)
   return v === undefined ? 'global' : v ? 'on' : 'off'
 }
@@ -136,7 +138,7 @@ function buildBulkSourceMenuItems(): AppMenuItem[] {
 
 function buildSourceFlagSubmenu(
   source: Source,
-  key: 'fetch_history' | 'check_prereleases',
+  key: SourceFlagKey,
   label: string,
 ): AppMenuItem {
   const current = sourceFlagValue(source, key)
@@ -241,6 +243,9 @@ function buildSourceMenuItems(source: Source): AppMenuItem[] {
   ]
   if (def?.supportsPrerelease) {
     settingItems.push(buildSourceFlagSubmenu(source, 'check_prereleases', t('source.check_prereleases')))
+  }
+  if (def?.aiSummary !== false) {
+    settingItems.push(buildSourceFlagSubmenu(source, 'ai_summary', t('source.ai_summary')))
   }
   items.push({
     type: 'submenu',
@@ -469,7 +474,7 @@ async function handleYtConfigToggle(source: Source, key: 'videos' | 'live', valu
   }
 }
 
-async function handleSourceFlagChange(source: Source, key: 'fetch_history' | 'check_prereleases', value: string) {
+async function handleSourceFlagChange(source: Source, key: SourceFlagKey, value: string) {
   const flag = value === 'on' ? true : value === 'off' ? false : undefined
   const config = patchSourceConfig(source.config, { [key]: flag })
   try {
