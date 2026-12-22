@@ -10,7 +10,7 @@ import { openReleaseUrl, copyTextToClipboard } from '../api/client'
 import { t, getLocale } from '../i18n'
 import { formatDate, formatDateNoSeconds, formatDateShort, isReadStatus, isUnreadStatus, statusClass, statusLabel, tokenizeQuery, SNOOZE_MINUTES, type BodyIndex } from '../utils'
 import { collectQueryRanges, registerHighlightRanges, unregisterHighlightOwner, searchHighlightSupported, extractBodySnippet } from '../utils/searchHighlight'
-import { releaseDisplayTitle, releaseImportanceText, releaseImportanceClass, canTranslateRelease, releaseTitleRedundant } from '../utils/releaseDisplay'
+import { releaseDisplayTitle, releaseImportanceText, releaseImportanceClass, releaseSourceName, releaseTagOrTitle, canTranslateRelease, releaseTitleRedundant } from '../utils/releaseDisplay'
 import { formatCompactCount, formatVideoDuration, formatViewCount, parseVideoMeta, type VideoMeta } from '../utils/releaseMeta'
 import { mediaUrlOrEmpty } from '../utils/imageProxy'
 import { registerCloser, unregisterCloser, isTransientUiInvalidated } from '../composables/contextMenuBus'
@@ -425,11 +425,7 @@ const cardTitle = computed(() => {
   if (isYoutube.value) return ''
   return releaseTitleRedundant(props.release) ? '' : releaseDisplayTitle(props.release)
 })
-const youtubeChannelName = computed(() => {
-  const def = getSourceTypeDef(props.release.source_type)
-  return def?.displayName?.(props.release.owner, props.release.repo, props.release.source_description)
-    ?? `${props.release.owner}/${props.release.repo}`
-})
+const sourceLabel = computed(() => releaseSourceName(props.release))
 const youtubeMeta = computed<VideoMeta | null>(() =>
   isYoutube.value ? parseVideoMeta(props.release.extra_metadata) : null,
 )
@@ -485,7 +481,7 @@ watch(
     previewContent,
     summaryDisplay,
     cardTitle,
-    youtubeChannelName,
+    sourceLabel,
     () => props.release.tag_name,
     () => props.release.owner,
     () => props.release.repo,
@@ -501,7 +497,8 @@ const renderedPreview = computed(() =>
 const bodyHitSnippet = computed(() => {
   const q = props.searchQuery ?? ''
   if (!q.trim()) return null
-  const visible = `${props.release.owner}/${props.release.repo} ${props.release.tag_name} ${cardTitle.value} ${youtubeChannelName.value} ${renderedPreview.value ?? ''}`
+  const visibleTitle = isYoutube.value ? releaseDisplayTitle(props.release) : cardTitle.value
+  const visible = `${sourceLabel.value} ${showReleaseTag.value ? props.release.tag_name : ''} ${visibleTitle} ${renderedPreview.value ?? ''}`
   const indexed = props.bodyIndex?.get(props.release.id)
   const fullSummary = previewKind.value === 'summary' ? previewContent.value : null
   return extractBodySnippet(
@@ -547,7 +544,7 @@ onUnmounted(() => {
           <input
             type="checkbox"
             :checked="props.checked"
-            :aria-label="`${release.owner}/${release.repo} ${release.tag_name}`"
+            :aria-label="`${sourceLabel} ${releaseTagOrTitle(release)}`"
             @click="onSelectCheckboxClick"
           />
         </label>
@@ -560,8 +557,8 @@ onUnmounted(() => {
         >
           <svg><use :href="sourceTypeIcon" /></svg>
         </span>
-        <span v-if="showReleaseRepo" class="release-repo" :title="`${release.owner}/${release.repo}`">{{ release.owner }}/{{ release.repo }}</span>
-        <span v-else-if="isYoutube" class="release-repo release-repo-yt" :title="youtubeChannelName">{{ youtubeChannelName }}</span>
+        <span v-if="showReleaseRepo" class="release-repo" :title="sourceLabel">{{ sourceLabel }}</span>
+        <span v-else-if="isYoutube" class="release-repo release-repo-yt" :title="sourceLabel">{{ sourceLabel }}</span>
         <span
           v-if="showReleaseTag"
           class="release-tag"

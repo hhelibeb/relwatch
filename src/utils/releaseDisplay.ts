@@ -3,14 +3,39 @@ import type { ReleaseInfo } from '../api/releases'
 import { getSourceTypeDef } from '../api/source-registry'
 
 /**
- * ReleaseItem 卡片与 ReleaseDetailModal 弹窗共用的展示规则。
- * 两处各自实现会分叉出「卡片能翻译、弹窗不能」这类不一致。
+ * ReleaseItem 卡片、ReleaseDetailModal 弹窗、日历与聚合视图共用的展示规则。
+ * 统一来源名、标题冗余判定与 tag 回退，避免各视图各自拼接 `${owner}/${repo}` 产生分叉。
  */
 
-/** 展示名：release_name 非空且不同于 tag_name 时显示（YouTube/HF 源常用）。 */
+/** 源展示名：按源类型注册表 displayName 渲染（RSS 博客名 / 视频频道名），其余有 repo 时拼 owner/repo。 */
+export function releaseSourceName(
+  release: Pick<ReleaseInfo, 'source_type' | 'owner' | 'repo' | 'source_description'>,
+): string {
+  const name = getSourceTypeDef(release.source_type)?.displayName?.(
+    release.owner,
+    release.repo,
+    release.source_description,
+  )
+  if (name) return name
+  return release.repo ? `${release.owner}/${release.repo}` : release.owner
+}
+
+/** 紧凑标签文本：显示 tag 的源返回 tag_name，隐藏 tag 的源（RSS / YouTube / B 站）返回标题（空时回退 tag_name）。 */
+export function releaseTagOrTitle(
+  release: Pick<ReleaseInfo, 'source_type' | 'tag_name' | 'release_name'>,
+): string {
+  if (getSourceTypeDef(release.source_type)?.showTag === false) {
+    return release.release_name.trim() || release.tag_name
+  }
+  return release.tag_name
+}
+
+/** 展示名：release_name 非空且（隐藏 tag 或不同于 tag_name）时显示。 */
 export function releaseDisplayTitle(release: ReleaseInfo): string {
   const name = release.release_name.trim()
-  return name && name !== release.tag_name ? name : ''
+  if (!name) return ''
+  if (getSourceTypeDef(release.source_type)?.showTag === false) return name
+  return name !== release.tag_name ? name : ''
 }
 
 /**
@@ -24,6 +49,8 @@ export function releaseDisplayTitle(release: ReleaseInfo): string {
 export function releaseTitleRedundant(release: ReleaseInfo): boolean {
   const name = release.release_name.trim()
   if (!name) return true
+  // 不显示 tag 的源（YouTube / B 站 / RSS）不存在与 tag 重复的问题
+  if (getSourceTypeDef(release.source_type)?.showTag === false) return false
   return normalizeTitleKey(name) === normalizeTitleKey(release.tag_name)
 }
 

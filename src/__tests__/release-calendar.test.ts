@@ -368,4 +368,25 @@ describe('ReleaseCalendar.vue — 年/月快速跳转', () => {
     await label.trigger('keydown', { key: 'Escape' })
     expect(wrapper.find('.calendar-picker').exists()).toBe(false)
   })
+
+  it('日历 tooltip 对 RSS 源展示博客名与文章标题，不拼接尾随斜杠与 guid', async () => {
+    const rssRelease = createRelease({
+      id: 99,
+      source_type: 'rss',
+      owner: 'https://example.com/feed.xml',
+      repo: '',
+      source_description: 'Example Tech Blog',
+      tag_name: 'https://example.com/posts/99',
+      release_name: 'RSS Calendar Article',
+      published_at: '2025-06-15T12:00:00Z',
+    })
+    const wrapper = mountCalendar([rssRelease], 2025, 6)
+    const targetCell = wrapper
+      .findAll('.calendar-cell.current-month')
+      .find(c => c.find('.cell-date').text() === '15')!
+    await targetCell.trigger('mouseenter')
+
+    expect(wrapper.get('.tooltip-repo').text()).toBe('Example Tech Blog')
+    expect(wrapper.get('.tooltip-tag').text()).toBe('RSS Calendar Article')
+  })
 })

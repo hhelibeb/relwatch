@@ -134,6 +134,27 @@ describe('ReleaseDetailModal — 长文本截断兜底', () => {
       .toBe('dsh-v0.1.7-rc.2')
     wrapper.unmount()
   })
+
+  it('RSS 源详情页显示博客名称而非带尾随斜杠的 Feed URL，且隐藏原始 guid tag', async () => {
+    const release = {
+      ...makeRelease('Article body'),
+      source_type: 'rss',
+      owner: 'https://example.com/feed.xml',
+      repo: '',
+      source_description: 'Example Tech Blog',
+      tag_name: 'https://example.com/posts/1',
+      release_name: 'Example Article',
+    }
+    const wrapper = mountModalWithRelease(release)
+    await nextTick()
+
+    const repoEl = document.body.querySelector('.release-detail-repo')
+    expect(repoEl?.textContent).toBe('Example Tech Blog')
+    expect(repoEl?.getAttribute('title')).toBe('Example Tech Blog')
+    expect(document.body.querySelector('.release-detail-tag')).toBeNull()
+    expect(document.body.querySelector('.release-detail-title')?.textContent).toBe('Example Article')
+    wrapper.unmount()
+  })
 })
 
 describe('ReleaseDetailModal — 显示重要度开关', () => {

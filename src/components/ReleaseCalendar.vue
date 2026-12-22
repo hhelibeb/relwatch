@@ -3,6 +3,7 @@ import { computed, onUnmounted, ref, watch } from 'vue'
 import type { ReleaseInfo } from '../api/releases'
 import { getLocale, t } from '../i18n'
 import { toDateKey, CALENDAR_MIN_YEAR, calendarMonthAhead } from '../utils/dateKey'
+import { releaseSourceName, releaseTagOrTitle } from '../utils/releaseDisplay'
 import { useDropdown } from '../composables/useDropdown'
 import { track } from '../composables/useUsageTracking'
 
@@ -308,8 +309,8 @@ function pickMonth(month: number) {
     :style="{ left: tooltip.x + 'px', top: tooltip.y + 'px' }"
   >
     <div v-for="r in tooltip.releases" :key="r.id" class="tooltip-item">
-      <span class="tooltip-repo">{{ r.owner }}/{{ r.repo }}</span>
-      <span class="tooltip-tag">{{ r.tag_name }}</span>
+      <span class="tooltip-repo">{{ releaseSourceName(r) }}</span>
+      <span class="tooltip-tag">{{ releaseTagOrTitle(r) }}</span>
     </div>
   </div>
 </template>

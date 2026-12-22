@@ -248,6 +248,32 @@ describe('ReleaseItem.vue — 长文本截断兜底', () => {
     expect(wrapper.find('.release-repo').attributes('title')).toBe('example-org/example-repo')
   })
 
+  it('RSS 源卡片头部显示站点名称或域名，不拼接尾随斜杠与原始 Feed URL', () => {
+    const withDesc = mountRelease(createRelease({
+      source_type: 'rss',
+      owner: 'https://example.com/feed.xml',
+      repo: '',
+      source_description: 'Example Tech Blog',
+      tag_name: 'urn:uuid:123',
+      release_name: 'New Article Title',
+    }))
+    expect(withDesc.find('.release-repo').text()).toBe('Example Tech Blog')
+    expect(withDesc.find('.release-repo').attributes('title')).toBe('Example Tech Blog')
+    expect(withDesc.find('.release-tag').exists()).toBe(false)
+    expect(withDesc.find('.release-title').text()).toBe('New Article Title')
+
+    const withoutDesc = mountRelease(createRelease({
+      source_type: 'rss',
+      owner: 'https://example.com/feed.xml',
+      repo: '',
+      source_description: null,
+      tag_name: 'same-as-title',
+      release_name: 'same-as-title',
+    }))
+    expect(withoutDesc.find('.release-repo').text()).toBe('example.com')
+    expect(withoutDesc.find('.release-title').text()).toBe('same-as-title')
+  })
+
   it('版本号带 title（tag_name）', () => {
     const wrapper = mountRelease(createRelease({ tag_name: 'dsh-v0.1.7-rc.2' }))
 

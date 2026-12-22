@@ -13,7 +13,8 @@ import { useReleaseFilterStore } from '../stores/releaseFilter'
 import { useUiStore } from '../stores/ui'
 import { copyTextToClipboard, openReleaseUrl } from '../api/client'
 import { extractErrorMessage } from '../services/feedback'
-import { getSourceTypeDef, sourceRepoKey } from '../api/source-registry'
+import { sourceRepoKey } from '../api/source-registry'
+import { releaseSourceName } from '../utils/releaseDisplay'
 import EmptyState from './common/EmptyState.vue'
 import ReleaseItem from './ReleaseItem.vue'
 import SkeletonList from './common/SkeletonList.vue'
@@ -30,12 +31,9 @@ const props = defineProps<{
   selectedIds?: Set<number>
 }>()
 
-/** 分组显示名：按注册表 displayName（YouTube 频道名），其余 owner/repo。 */
+/** 分组显示名：按注册表 displayName（YouTube 频道名 / RSS 博客名），其余有 repo 时拼 owner/repo。 */
 function repoGroupName(group: RepoGroup): string {
-  const first = group.releases[0]
-  const name = getSourceTypeDef(first.source_type)?.displayName?.(first.owner, first.repo, first.source_description)
-  if (name) return name
-  return `${first.owner}/${first.repo}`
+  return releaseSourceName(group.releases[0])
 }
 
 // open-detail 携带导航序列：聚合视图使用当前仓库分组内的版本序列，

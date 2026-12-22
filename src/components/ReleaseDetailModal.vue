@@ -20,7 +20,7 @@ import { useElementFind } from '../composables/useElementFind'
 import { t } from '../i18n'
 import { formatDate, statusClass, statusLabel, isUnreadStatus, isReadStatus, SNOOZE_MINUTES } from '../utils'
 import { isEditableTarget, isInExternalOverlayOrPane } from '../utils/dom'
-import { releaseDisplayTitle, releaseImportanceText, releaseImportanceClass, canTranslateRelease } from '../utils/releaseDisplay'
+import { releaseDisplayTitle, releaseImportanceText, releaseImportanceClass, releaseSourceName, releaseTagOrTitle, canTranslateRelease } from '../utils/releaseDisplay'
 import { FLAG_ITEMS } from '../utils/releaseFlag'
 import { fromMediaUrl } from '../utils/imageProxy'
 import type { ReleaseContentMode } from './releaseTypes'
@@ -70,8 +70,8 @@ async function handlePopOut() {
   if (poppingOut.value) return
   poppingOut.value = true
   track('release.detail_popout')
-  const repoPrefix = showReleaseRepo.value ? `${props.release.owner}/${props.release.repo} ` : ''
-  const title = `${repoPrefix}${props.release.tag_name} - RelWatch`
+  const repoPrefix = showReleaseRepo.value ? `${sourceLabel.value} ` : ''
+  const title = `${repoPrefix}${releaseTagOrTitle(props.release)} - RelWatch`
   try {
     await openReleaseDetailWindow(props.release.id, title)
     emit('close')
@@ -429,7 +429,10 @@ onUnmounted(() => {
 })
 
 // HF 源 tag_name 已含组织名，不重复显示 owner/repo 前缀（注册表能力声明）
-const showReleaseRepo = computed(() => getSourceTypeDef(props.release.source_type)?.showRepoInDetail !== false)
+const sourceTypeDef = computed(() => getSourceTypeDef(props.release.source_type))
+const showReleaseRepo = computed(() => sourceTypeDef.value?.showRepoInDetail !== false)
+const showReleaseTag = computed(() => sourceTypeDef.value?.showTag !== false)
+const sourceLabel = computed(() => releaseSourceName(props.release))
 
 function handleFlagGlobalClick() {
   flagPopoverOpen.value = false
@@ -497,8 +500,8 @@ function toggleFind() {
         <span>{{ t('release.back_list') }}</span>
       </button>
       <div class="release-detail-heading">
-        <span v-if="showReleaseRepo" class="release-detail-repo" :title="`${release.owner}/${release.repo}`">{{ release.owner }}/{{ release.repo }}</span>
-        <span class="release-detail-tag" :class="{ 'is-prerelease': release.prerelease }" :title="release.tag_name">{{ release.tag_name }}</span>
+        <span v-if="showReleaseRepo" class="release-detail-repo" :title="sourceLabel">{{ sourceLabel }}</span>
+        <span v-if="showReleaseTag" class="release-detail-tag" :class="{ 'is-prerelease': release.prerelease }" :title="release.tag_name">{{ release.tag_name }}</span>
         <span v-if="showImportance && releaseImportanceText(release)" class="release-importance-chip" :class="releaseImportanceClass(release)">{{ releaseImportanceText(release) }}</span>
         <span v-if="release.prerelease" class="pre-release-badge">{{ t('release.prerelease') }}</span>
         <span class="status-inline" :class="statusClass(release.notification_status, release.snooze_until)">{{ statusLabel(release.notification_status, release.snooze_until) }}</span>
