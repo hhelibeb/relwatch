@@ -28,6 +28,10 @@
         "nsis": {
             "template": "nsis/installer.nsi",
             "installMode": "currentUser",
+            "installerIcon": "icons/icon.ico",
+            "uninstallerIcon": "icons/icon.ico",
+            "sidebarImage": "nsis/sidebar.bmp",
+            "headerImage": "nsis/header.bmp",
             "customLanguageFiles": {
                 "English": "nsis/English.nsh"
             }
