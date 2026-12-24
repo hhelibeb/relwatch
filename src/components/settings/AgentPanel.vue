@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { ref } from 'vue'
+import { open } from '@tauri-apps/plugin-dialog'
 import {
   AGENT_MAX_CONCURRENCY_LIMIT,
   AGENT_TIMEOUT_MAX,
@@ -7,6 +8,7 @@ import {
 } from '../../api/agent'
 import { t } from '../../i18n'
 import { skillShortName } from '../../utils'
+import { extractErrorMessage } from '../../services/feedback'
 import { useUiStore } from '../../stores/ui'
 import AppIcon from '../ui/AppIcon.vue'
 
@@ -31,20 +33,69 @@ const props = defineProps<{
 
 const ui = useUiStore()
 const newAgentSkill = ref('')
+const pickingPath = ref(false)
 
 function isDirty(key: string): true | null {
   return props.dirtyFields?.has(key) ? true : null
 }
 
-function addAgentSkill() {
-  const p = newAgentSkill.value.trim()
-  if (!p) return
+function addSkillPath(rawPath: string): boolean {
+  const p = rawPath.trim()
+  if (!p) return false
   if (draft.value.skills.includes(p)) {
     ui.showToast(t('agent.skill_duplicated'))
-    return
+    return false
   }
   draft.value.skills.push(p)
-  newAgentSkill.value = ''
+  return true
+}
+
+function addAgentSkill() {
+  if (addSkillPath(newAgentSkill.value)) {
+    newAgentSkill.value = ''
+  }
+}
+
+async function pickSinglePath(options: { directory: boolean; defaultPath?: string }): Promise<string | null> {
+  if (pickingPath.value) return null
+  pickingPath.value = true
+  try {
+    const picked = await open({
+      directory: options.directory,
+      multiple: false,
+      defaultPath: options.defaultPath?.trim() || undefined,
+    })
+    if (Array.isArray(picked)) {
+      return picked[0] ?? null
+    }
+    return picked ?? null
+  } catch (e: unknown) {
+    ui.showToast(extractErrorMessage(e))
+    return null
+  } finally {
+    pickingPath.value = false
+  }
+}
+
+async function browseWorkingDir() {
+  const picked = await pickSinglePath({ directory: true, defaultPath: draft.value.workingDir })
+  if (picked) {
+    draft.value.workingDir = picked
+  }
+}
+
+async function browseSkillDir() {
+  const picked = await pickSinglePath({ directory: true, defaultPath: newAgentSkill.value })
+  if (picked) {
+    addSkillPath(picked)
+  }
+}
+
+async function browseBinaryFile() {
+  const picked = await pickSinglePath({ directory: false, defaultPath: draft.value.binary })
+  if (picked) {
+    draft.value.binary = picked
+  }
 }
 
 function removeAgentSkill(index: number) {
@@ -78,15 +129,25 @@ function onLocalApiReadChange() {
           class="setting-input"
         />
       </label>
-      <label class="setting-row" data-setting-key="agent.working_dir">
+      <div class="setting-row" data-setting-key="agent.working_dir">
         <span class="setting-label" :data-dirty="isDirty('workingDir')">{{ t('agent.working_dir') }}</span>
-        <input
-          type="text"
-          v-model="draft.workingDir"
-          :placeholder="t('agent.working_dir_placeholder')"
-          class="setting-input"
-        />
-      </label>
+        <div class="agent-path-row">
+          <input
+            type="text"
+            v-model="draft.workingDir"
+            :placeholder="t('agent.working_dir_placeholder')"
+            class="setting-input"
+            data-testid="agent-working-dir-input"
+          />
+          <button
+            type="button"
+            class="btn-secondary"
+            :disabled="pickingPath"
+            data-testid="agent-working-dir-browse-btn"
+            @click="browseWorkingDir"
+          >{{ t('agent.browse_dir') }}</button>
+        </div>
+      </div>
       <label class="setting-row" data-setting-key="agent.prompt_suffix">
         <span class="setting-label" :data-dirty="isDirty('promptSuffix')">{{ t('agent.prompt_suffix') }}</span>
         <input
@@ -112,6 +173,13 @@ function onLocalApiReadChange() {
               :placeholder="t('agent.skill_path_placeholder')"
               @keydown.enter.prevent="addAgentSkill"
             />
+            <button
+              type="button"
+              class="btn-secondary"
+              :disabled="pickingPath"
+              data-testid="agent-skill-browse-btn"
+              @click="browseSkillDir"
+            >{{ t('agent.browse_dir') }}</button>
             <button type="button" class="btn-secondary" :disabled="!newAgentSkill.trim()" @click="addAgentSkill">{{ t('agent.add_skill') }}</button>
           </div>
         </div>
@@ -125,15 +193,25 @@ function onLocalApiReadChange() {
           <option value="pi">{{ t('agent.type_pi') }}</option>
         </select>
       </label>
-      <label class="setting-row" data-setting-key="agent.binary">
+      <div class="setting-row" data-setting-key="agent.binary">
         <span class="setting-label" :data-dirty="isDirty('binary')">{{ t('agent.binary_path') }}</span>
-        <input
-          type="text"
-          v-model="draft.binary"
-          :placeholder="t('agent.binary_path_placeholder')"
-          class="setting-input"
-        />
-      </label>
+        <div class="agent-path-row">
+          <input
+            type="text"
+            v-model="draft.binary"
+            :placeholder="t('agent.binary_path_placeholder')"
+            class="setting-input"
+            data-testid="agent-binary-input"
+          />
+          <button
+            type="button"
+            class="btn-secondary"
+            :disabled="pickingPath"
+            data-testid="agent-binary-browse-btn"
+            @click="browseBinaryFile"
+          >{{ t('agent.browse_file') }}</button>
+        </div>
+      </div>
       <label class="setting-row" data-setting-key="agent.timeout">
         <span class="setting-label" :data-dirty="isDirty('timeout')">{{ t('agent.timeout_seconds') }}</span>
         <input
@@ -253,6 +331,25 @@ function onLocalApiReadChange() {
 
 .agent-skill-add .setting-input {
   flex: 1;
+  min-width: 0;
+}
+
+.agent-skill-add .btn-secondary,
+.agent-path-row .btn-secondary {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+.agent-path-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+}
+
+.agent-path-row .setting-input {
+  flex: 1;
+  min-width: 0;
 }
 
 .setting-row-disabled {

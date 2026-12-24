@@ -1,14 +1,16 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
-import { createPinia, setActivePinia } from 'pinia'
 import SettingsTab from '../components/SettingsTab.vue'
 import { DEFAULT_SETTINGS, type AppSettings } from '../api/settings'
 import { getAgentConfig, saveAgentConfig } from '../api/agent'
+import { open } from '@tauri-apps/plugin-dialog'
+import { useUiStore } from '../stores/ui'
 import { setLocale, t } from '../i18n'
 
 vi.mock('@tauri-apps/plugin-dialog', () => ({
   message: vi.fn(),
   confirm: vi.fn().mockResolvedValue(true),
+  open: vi.fn(),
 }))
 
 vi.mock('../api/settings', async (importOriginal) => {
@@ -89,7 +91,6 @@ describe('SettingsTab — 内置 Agent 本地控制面开关', () => {
   }
 
   beforeEach(() => {
-    setActivePinia(createPinia())
     vi.clearAllMocks()
     setLocale('zh-CN')
     Object.defineProperty(window, 'matchMedia', {
@@ -179,5 +180,80 @@ describe('SettingsTab — 内置 Agent 本地控制面开关', () => {
         local_api_write: false,
       }),
     )
+  })
+
+  it('工作目录、Skill 路径与可执行文件均支持原生选择弹窗并去重入库', async () => {
+    const openMock = vi.mocked(open)
+    const ui = useUiStore()
+    const toastSpy = vi.spyOn(ui, 'showToast')
+
+    const wrapper = mount(SettingsTab, {
+      props: { settings: createSettings() },
+    })
+    await flushPromises()
+
+    const agentTabBtn = wrapper
+      .findAll('.settings-sidebar button')
+      .find((b) => b.text().includes(t('settings.agent')))
+    await agentTabBtn!.trigger('click')
+    await flushPromises()
+
+    // 1. 选择工作目录
+    openMock.mockResolvedValueOnce('/workspace/relwatch')
+    await wrapper.get('[data-testid="agent-working-dir-browse-btn"]').trigger('click')
+    await flushPromises()
+    expect(openMock).toHaveBeenLastCalledWith({
+      directory: true,
+      multiple: false,
+      defaultPath: undefined,
+    })
+    expect((wrapper.get('[data-testid="agent-working-dir-input"]').element as HTMLInputElement).value).toBe(
+      '/workspace/relwatch',
+    )
+
+    // 2. 取消选择时不覆盖既有值
+    openMock.mockResolvedValueOnce(null)
+    await wrapper.get('[data-testid="agent-working-dir-browse-btn"]').trigger('click')
+    await flushPromises()
+    expect((wrapper.get('[data-testid="agent-working-dir-input"]').element as HTMLInputElement).value).toBe(
+      '/workspace/relwatch',
+    )
+
+    // 3. 选择 Skill 目录并验证重复提示
+    openMock.mockResolvedValueOnce('/skills/release')
+    await wrapper.get('[data-testid="agent-skill-browse-btn"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.findAll('.agent-skill-item')).toHaveLength(1)
+
+    openMock.mockResolvedValueOnce('/skills/release')
+    await wrapper.get('[data-testid="agent-skill-browse-btn"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.findAll('.agent-skill-item')).toHaveLength(1)
+    expect(toastSpy).toHaveBeenCalledWith(t('agent.skill_duplicated'))
+
+    // 4. 选择可执行文件
+    openMock.mockResolvedValueOnce('/usr/local/bin/pi')
+    await wrapper.get('[data-testid="agent-binary-browse-btn"]').trigger('click')
+    await flushPromises()
+    expect(openMock).toHaveBeenLastCalledWith({
+      directory: false,
+      multiple: false,
+      defaultPath: undefined,
+    })
+    expect((wrapper.get('[data-testid="agent-binary-input"]').element as HTMLInputElement).value).toBe(
+      '/usr/local/bin/pi',
+    )
+
+    // 5. 保存落库
+    await wrapper.get('.setting-actions .btn-primary').trigger('click')
+    await flushPromises()
+    expect(saveAgentConfig).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        working_dir: '/workspace/relwatch',
+        binary: '/usr/local/bin/pi',
+        skills: ['/skills/release'],
+      }),
+    )
+    wrapper.unmount()
   })
 })
