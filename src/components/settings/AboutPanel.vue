@@ -1,14 +1,22 @@
 <script setup lang="ts">
 import { computed } from 'vue'
+import { storeToRefs } from 'pinia'
 import { version } from '../../../package.json'
-import type { useAppUpdate } from '../../composables/useAppUpdate'
+import type { AppSettings } from '../../api/settings'
+import { useAppUpdateStore } from '../../stores/appUpdate'
 import { t, tm } from '../../i18n'
 import UpdateNotesModal from '../UpdateNotesModal.vue'
 
-const props = defineProps<{
-  update: ReturnType<typeof useAppUpdate>
-}>()
+const form = defineModel<AppSettings>('form', { required: true })
+const props = withDefaults(
+  defineProps<{
+    dirtyFields: Set<string>
+    renderModal?: boolean
+  }>(),
+  { renderModal: true },
+)
 
+const appUpdate = useAppUpdateStore()
 const {
   status: updateStatus,
   currentVersion: updateCurrentVersion,
@@ -18,16 +26,12 @@ const {
   percent: updatePercent,
   downloadText: updateDownloadText,
   busy: updateBusy,
+  hasAvailableUpdate,
   showNotes: showUpdateNotes,
   notesVersion: updateNotesVersion,
   notesDate: updateNotesDate,
   notesBody: updateNotesBody,
-  checkForUpdate,
-  downloadAndInstall,
-  retry: retryUpdate,
-  openReleaseNotes: openUpdateNotes,
-  openDownloadPage,
-} = props.update
+} = storeToRefs(appUpdate)
 
 const isDevBuild = import.meta.env.DEV
 const showUpdateRetry = computed(
@@ -53,6 +57,11 @@ const showUpdateDownloadPage = computed(() => updateErrorKind.value !== 'unsuppo
     </div>
     <hr class="setting-divider" />
     <div class="setting-section-title">{{ t('update.section_title') }}</div>
+    <label class="setting-row setting-row-checkbox" data-setting-key="auto_check_update">
+      <input type="checkbox" v-model="form.auto_check_update" data-testid="auto-check-update-checkbox" />
+      <span class="setting-label" :data-dirty="props.dirtyFields.has('auto_check_update') || null">{{ t('update.auto_check') }}</span>
+      <span class="setting-hint">{{ t('update.auto_check_hint') }}</span>
+    </label>
     <div class="setting-row setting-row-checkbox" data-setting-key="app_update">
       <span class="setting-label">{{ t('update.current_version') }} <strong>v{{ updateCurrentVersion }}</strong></span>
       <button
@@ -60,7 +69,7 @@ const showUpdateDownloadPage = computed(() => updateErrorKind.value !== 'unsuppo
         :disabled="isDevBuild || updateBusy"
         :title="isDevBuild ? t('update.dev_disabled') : undefined"
         data-testid="update-check-btn"
-        @click="checkForUpdate"
+        @click="appUpdate.checkForUpdate()"
       >
         {{ updateStatus === 'checking' ? t('update.checking') : t('update.check') }}
       </button>
@@ -72,8 +81,8 @@ const showUpdateDownloadPage = computed(() => updateErrorKind.value !== 'unsuppo
     <div v-else-if="updateStatus === 'available'" class="setting-row">
       <span class="setting-label">{{ tm('update.available', { version: `v${pendingUpdate?.version ?? ''}` }) }}</span>
       <div class="update-actions">
-        <button class="btn-secondary" :disabled="updateBusy" data-testid="update-install-btn" @click="downloadAndInstall">{{ t('update.download_install') }}</button>
-        <button class="btn-secondary" :disabled="updateBusy" data-testid="update-notes-btn" @click="openUpdateNotes">{{ t('update.view_notes') }}</button>
+        <button class="btn-secondary" :disabled="updateBusy" data-testid="update-install-btn" @click="appUpdate.downloadAndInstall()">{{ t('update.download_install') }}</button>
+        <button class="btn-secondary" :disabled="updateBusy" data-testid="update-notes-btn" @click="appUpdate.openReleaseNotes()">{{ t('update.view_notes') }}</button>
       </div>
     </div>
     <div v-else-if="updateStatus === 'downloading'" class="setting-row">
@@ -88,16 +97,19 @@ const showUpdateDownloadPage = computed(() => updateErrorKind.value !== 'unsuppo
     <div v-else-if="updateStatus === 'error'" class="setting-row">
       <span class="update-status-error">⚠ {{ updateErrorText }}</span>
       <div v-if="showUpdateRetry || showUpdateDownloadPage" class="update-actions">
-        <button v-if="showUpdateRetry" class="btn-secondary" @click="retryUpdate">{{ t('update.retry') }}</button>
-        <button v-if="showUpdateDownloadPage" class="btn-secondary" @click="openDownloadPage">{{ t('update.open_download_page') }}</button>
+        <button v-if="showUpdateRetry" class="btn-secondary" @click="appUpdate.retry()">{{ t('update.retry') }}</button>
+        <button v-if="showUpdateDownloadPage" class="btn-secondary" @click="appUpdate.openDownloadPage()">{{ t('update.open_download_page') }}</button>
       </div>
     </div>
 
     <UpdateNotesModal
-      v-if="showUpdateNotes && updateNotesBody"
+      v-if="props.renderModal && showUpdateNotes && updateNotesBody"
       :version="updateNotesVersion"
       :date="updateNotesDate"
       :body="updateNotesBody"
+      :can-install="hasAvailableUpdate"
+      :busy="updateBusy"
+      @install="appUpdate.downloadAndInstall()"
       @close="showUpdateNotes = false"
     />
   </div>

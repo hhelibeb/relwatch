@@ -31,6 +31,8 @@ vi.mock('../api/settings', async (importOriginal) => {
     testDeepseekConnection: vi.fn().mockResolvedValue(undefined),
     exportBackup: vi.fn().mockResolvedValue('/tmp/backup.db'),
     importBackup: vi.fn().mockResolvedValue(undefined),
+    getAutoBackupInfo: vi.fn().mockResolvedValue({ default_dir: '/tmp/backups', last_backup_at: null }),
+    pickAutoBackupDir: vi.fn().mockResolvedValue(null),
   }
 })
 
@@ -74,6 +76,7 @@ function gateState(overrides: Partial<SettingGateState> = {}): SettingGateState 
       proxy_mode: 'none',
       fetch_history: false,
       deepseek_enabled: false,
+      auto_backup_enabled: false,
     },
     agentEnabled: false,
     automationEnabled: false,
@@ -126,7 +129,12 @@ describe('settingsCatalog — 声明式索引防漂移与检索规则', () => {
 
   it('支持双语、空格多词 AND 匹配及主标题优先排序', () => {
     const state = gateState({
-      form: { proxy_mode: 'custom', fetch_history: true, deepseek_enabled: true },
+      form: {
+        proxy_mode: 'custom',
+        fetch_history: true,
+        deepseek_enabled: true,
+        auto_backup_enabled: true,
+      },
       agentEnabled: true,
       automationEnabled: true,
     })
@@ -160,7 +168,14 @@ describe('settingsCatalog — 声明式索引防漂移与检索规则', () => {
 
     const onHits = searchSettings(
       '提示词',
-      gateState({ form: { proxy_mode: 'none', fetch_history: false, deepseek_enabled: true } }),
+      gateState({
+        form: {
+          proxy_mode: 'none',
+          fetch_history: false,
+          deepseek_enabled: true,
+          auto_backup_enabled: false,
+        },
+      }),
     )
     expect(onHits.find((m) => m.entry.key === 'deepseek_prompt')!.gateBlocked).toBe(false)
   })
@@ -218,6 +233,31 @@ describe('SettingsTab — 搜索浮层交互、跳转定位与 Ctrl+F 双守卫'
     expect(wrapper.get('[data-setting-key="deepseek_enabled"]').classes()).toContain('setting-row-flash')
     expect(toastSpy).toHaveBeenCalledWith(
       t('settings.search_gate_toast', t('settings.enable_ai'), t('settings.deepseek_prompt')),
+    )
+
+    wrapper.unmount()
+  })
+
+  it('搜索命中自动备份折叠子项且总开关关闭时，定位到数据页并高亮自动备份总开关', async () => {
+    const ui = useUiStore()
+    const toastSpy = vi.spyOn(ui, 'showToast')
+    const wrapper = mount(SettingsTab, {
+      props: { settings: createSettings({ auto_backup_enabled: false }) },
+    })
+
+    const searchInput = wrapper.get('[data-testid="settings-search-input"]')
+    await searchInput.setValue('保留份数')
+
+    const keepItem = wrapper.get('[data-search-key="auto_backup_keep_count"]')
+    expect(keepItem.find('.settings-search-item-gate').exists()).toBe(true)
+
+    await keepItem.trigger('mousedown')
+    await flushPromises()
+
+    expect(wrapper.get('[data-testid="settings-tab-data"]').classes()).toContain('active')
+    expect(wrapper.get('[data-setting-key="auto_backup_enabled"]').classes()).toContain('setting-row-flash')
+    expect(toastSpy).toHaveBeenCalledWith(
+      t('settings.search_gate_toast', t('backup.auto_enabled'), t('backup.auto_keep_count')),
     )
 
     wrapper.unmount()

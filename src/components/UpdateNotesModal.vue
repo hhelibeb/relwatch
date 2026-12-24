@@ -9,13 +9,21 @@ import { track } from '../composables/useUsageTracking'
 import { t } from '../i18n'
 import { formatDate } from '../utils'
 
-const props = defineProps<{
-  version: string
-  date: string | null
-  body: string | null
-}>()
+const props = withDefaults(
+  defineProps<{
+    version: string
+    date: string | null
+    body: string | null
+    canInstall?: boolean
+    busy?: boolean
+  }>(),
+  {
+    canInstall: false,
+    busy: false,
+  },
+)
 
-const emit = defineEmits<{ close: [] }>()
+const emit = defineEmits<{ close: []; install: [] }>()
 
 const dateText = computed(() => (props.date ? formatDate(props.date) : ''))
 const releaseUrl = computed(() => `https://github.com/hhelibeb/relwatch/releases/tag/v${props.version}`)
@@ -50,6 +58,15 @@ function handleOpenInBrowser(): void {
     </div>
     <div class="update-notes-footer">
       <button class="btn-sm" @click="handleOpenInBrowser">{{ t('update.notes_open_in_browser') }}</button>
+      <button
+        v-if="canInstall"
+        class="btn-primary btn-sm"
+        data-testid="update-notes-install-btn"
+        :disabled="busy"
+        @click="emit('install')"
+      >
+        {{ t('update.download_install') }}
+      </button>
       <button class="btn-sm" @click="handleClose">{{ t('release.detail_close') }}</button>
     </div>
   </BaseModal>

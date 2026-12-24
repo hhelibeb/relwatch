@@ -67,6 +67,8 @@ export const commands = {
 	reportFrontendError: (messageKey: string, detail: string, info: string | null) => __TAURI_INVOKE<null>("report_frontend_error", { messageKey, detail, info }),
 	exportBackup: () => __TAURI_INVOKE<string>("export_backup"),
 	importBackup: () => __TAURI_INVOKE<null>("import_backup"),
+	getAutoBackupInfo: () => __TAURI_INVOKE<AutoBackupInfo>("get_auto_backup_info"),
+	pickAutoBackupDir: (initialDir: string | null) => __TAURI_INVOKE<string | null>("pick_auto_backup_dir", { initialDir }),
 	/**
 	 *  将主窗口隐藏到系统托盘
 	 * 
@@ -514,9 +516,24 @@ export type AppSettings = {
 	auto_read_detail: string,
 	/**  本地外部 Agent 控制面模式：`off`（默认关闭）/ `read_only` / `read_write`。 */
 	local_api_mode: string,
+	/**  启动延迟与定期静默检查应用更新（默认开启）。 */
+	auto_check_update: boolean,
+	/**  是否启用定时自动轮转本地备份（默认关闭）。 */
+	auto_backup_enabled: boolean,
+	/**  自动备份间隔天数（1–365，默认 7）。 */
+	auto_backup_interval_days: number,
+	/**  自动备份保留份数（1–50，默认 5）。 */
+	auto_backup_keep_count: number,
+	/**  自动备份目录（空表示使用应用数据目录下的 backups/）。 */
+	auto_backup_dir: string,
 	github_token_set: boolean,
 	youtube_api_key_set: boolean,
 	bilibili_cookie_set: boolean,
+};
+
+export type AutoBackupInfo = {
+	default_dir: string,
+	last_backup_at: number | null,
 };
 
 export type AutomationConditions = {

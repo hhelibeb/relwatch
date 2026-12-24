@@ -1,5 +1,5 @@
 // 应用内检查更新（tauri-plugin-updater）：
-// - 仅手动触发（设置页 about tab「软件更新」分组），无自动检查、无持久化设置项
+// - 支持设置页手动触发，以及启动后延迟/定期静默自动检查（可开关，见 auto_check_update）
 // - 静态 JSON endpoint（GitHub Releases latest.json），Ed25519 签名验证不可关闭
 // - 代理策略：复用既有 proxy_mode/proxy_url（检查走自建 `updater_check` 命令以支持强制直连）
 import { computed, getCurrentScope, onScopeDispose, ref, shallowRef, watch } from 'vue'
@@ -148,23 +148,61 @@ export function useAppUpdate(
   }
 
   let installGuard = false
+  let silentChecking = false
+  let checkSeq = 0
 
-  async function checkForUpdate(): Promise<void> {
+  async function checkForUpdate(options?: { silent?: boolean }): Promise<void> {
+    const silent = Boolean(options?.silent)
     if (busy.value || installGuard) return
-    status.value = 'checking'
-    errorDetail.value = ''
-    retryTarget.value = 'check'
-    track('update.check')
+    if (silent && silentChecking) return
+
+    const seq = ++checkSeq
+    if (silent) {
+      silentChecking = true
+      track('update.check_auto')
+    } else {
+      status.value = 'checking'
+      errorDetail.value = ''
+      retryTarget.value = 'check'
+      track('update.check')
+    }
     try {
       const { mode, url } = getProxy()
       const meta = await invokeI18nFn(() => commands.updaterCheck(CHECK_TIMEOUT_MS, mode, url))
-      void Promise.resolve(pendingUpdate.value?.close()).catch(() => {})
-      pendingUpdate.value = meta ? new Update(toUpdateMetadata(meta)) : null
-      status.value = meta ? 'available' : 'upToDate'
+      const nextUpdate = meta ? new Update(toUpdateMetadata(meta)) : null
+      if (seq !== checkSeq) {
+        // 已有更新一次的检查发起（如手动检查打断了在途静默检查）：立即释放过期资源
+        void Promise.resolve(nextUpdate?.close()).catch(() => {})
+        return
+      }
+      if (silent) {
+        if (nextUpdate) {
+          void Promise.resolve(pendingUpdate.value?.close()).catch(() => {})
+          pendingUpdate.value = nextUpdate
+          status.value = 'available'
+        } else if (status.value === 'available') {
+          // 上游撤回或已不可用时清掉失效角标
+          void Promise.resolve(pendingUpdate.value?.close()).catch(() => {})
+          pendingUpdate.value = null
+          status.value = 'idle'
+        }
+      } else {
+        void Promise.resolve(pendingUpdate.value?.close()).catch(() => {})
+        pendingUpdate.value = nextUpdate
+        status.value = nextUpdate ? 'available' : 'upToDate'
+      }
     } catch (e) {
-      handleError(e)
+      if (seq === checkSeq && !silent) {
+        handleError(e)
+      }
+    } finally {
+      if (silent) {
+        silentChecking = false
+      }
     }
-    onLogWritten?.()
+    if (seq === checkSeq) {
+      onLogWritten?.()
+    }
   }
 
   async function downloadAndInstall(): Promise<void> {
@@ -218,6 +256,9 @@ export function useAppUpdate(
     }
   }
 
+  const hasAvailableUpdate = computed(
+    () => status.value === 'available' && pendingUpdate.value !== null,
+  )
   const notesBody = computed(() => pendingUpdate.value?.body ?? null)
   const notesVersion = computed(() => pendingUpdate.value?.version ?? '')
   const notesDate = computed(() => pendingUpdate.value?.date ?? null)
@@ -233,6 +274,12 @@ export function useAppUpdate(
       return
     }
     openReleasePage()
+  }
+
+  /** 顶栏角标入口：始终弹出更新说明弹窗（即便无 notes 也展示空态与下载安装按钮）。 */
+  function openUpdateModal(): void {
+    if (!hasAvailableUpdate.value) return
+    showNotes.value = true
   }
 
   watch(status, (s) => {
@@ -261,6 +308,7 @@ export function useAppUpdate(
     percent,
     downloadText,
     busy,
+    hasAvailableUpdate,
     showNotes,
     notesVersion,
     notesDate,
@@ -269,6 +317,7 @@ export function useAppUpdate(
     downloadAndInstall,
     retry,
     openReleaseNotes,
+    openUpdateModal,
     openReleasePage,
     openDownloadPage,
   }

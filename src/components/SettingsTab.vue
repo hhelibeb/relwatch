@@ -4,11 +4,14 @@ import { storeToRefs } from 'pinia'
 import { version } from '../../package.json'
 import {
   type AppSettings,
+  type AutoBackupInfo,
   type CredentialKind,
   type LocalApiCliInfo,
   testDeepseekConnection,
   exportBackup,
   importBackup,
+  getAutoBackupInfo,
+  pickAutoBackupDir,
   getLocalApiCliInfo,
   installLocalApiCli,
   setLocalApiCliWindowsPath,
@@ -28,7 +31,6 @@ import { track } from '../composables/useUsageTracking'
 import { applyTheme } from '../composables/useTheme'
 import { applyFontScale } from '../composables/useFontScale'
 import { useBilibiliLogin } from '../composables/useBilibiliLogin'
-import { useAppUpdate } from '../composables/useAppUpdate'
 import { confirmAction, extractErrorMessage } from '../services/feedback'
 import { useUiStore, type SettingsSubTab } from '../stores/ui'
 import { useCatalogStore } from '../stores/catalog'
@@ -58,11 +60,13 @@ import AutomationPanel from './settings/AutomationPanel.vue'
 import AboutPanel from './settings/AboutPanel.vue'
 import AiUsageStatsModal from './AiUsageStatsModal.vue'
 
-const props = withDefaults(defineProps<{ settings: AppSettings; active?: boolean }>(), { active: true })
+const props = withDefaults(
+  defineProps<{ settings: AppSettings; active?: boolean; renderUpdateModal?: boolean }>(),
+  { active: true, renderUpdateModal: true },
+)
 const emit = defineEmits<{
   update: [pollIntervalChanged: boolean, forceReload?: boolean]
   agentConfigChanged: []
-  updateLogWritten: []
 }>()
 
 const ui = useUiStore()
@@ -96,6 +100,7 @@ const bilibiliCookie = ref('')
 const testingDeepseek = ref(false)
 const showAiUsage = ref(false)
 const localApiCliInfo = ref<LocalApiCliInfo | null>(null)
+const autoBackupInfo = ref<AutoBackupInfo | null>(null)
 const installingCli = ref(false)
 const updatingWindowsPath = ref(false)
 const exportingSkill = ref(false)
@@ -356,11 +361,6 @@ async function handleClearCredential(kind: Exclude<CredentialKind, 'bilibili_coo
   }
 }
 
-const appUpdate = useAppUpdate(
-  () => ({ mode: settingsStore.settings.proxy_mode, url: settingsStore.settings.proxy_url.trim() }),
-  () => emit('updateLogWritten'),
-)
-
 const dirtyFields = computed(() => {
   const dirty = new Set<string>()
   const f = form.value as unknown as Record<string, unknown>
@@ -511,7 +511,10 @@ async function handleSave() {
       proxy_url: form.value.proxy_url.trim(),
       deepseek_model: form.value.deepseek_model.trim() || 'deepseek-v4-flash',
       deepseek_base_url: form.value.deepseek_base_url.trim() || 'https://api.deepseek.com',
-      fetch_history_count: form.value.fetch_history_count ?? 1,
+      fetch_history_count: clampInt(Number(form.value.fetch_history_count), 0, 100, 1),
+      auto_backup_interval_days: clampInt(Number(form.value.auto_backup_interval_days), 1, 365, 7),
+      auto_backup_keep_count: clampInt(Number(form.value.auto_backup_keep_count), 1, 50, 5),
+      auto_backup_dir: form.value.auto_backup_dir.trim(),
     }
     const pollChangedFromStore = await settingsStore.saveSettings(payload)
     mainSettingsSaved = true
@@ -639,8 +642,36 @@ async function refreshLocalApiCliInfo() {
   }
 }
 
+async function refreshAutoBackupInfo() {
+  try {
+    autoBackupInfo.value = await getAutoBackupInfo()
+  } catch {
+    autoBackupInfo.value = null
+  }
+}
+
+async function handlePickAutoBackupDir() {
+  try {
+    const picked = await pickAutoBackupDir(
+      form.value.auto_backup_dir.trim() || autoBackupInfo.value?.default_dir,
+    )
+    if (picked) {
+      form.value.auto_backup_dir = picked
+    }
+  } catch (e: unknown) {
+    ui.showToast(extractErrorMessage(e))
+  }
+}
+
 onMounted(() => {
   void refreshLocalApiCliInfo()
+  void refreshAutoBackupInfo()
+})
+
+watch(settingsTab, (tab) => {
+  if (tab === 'data') {
+    void refreshAutoBackupInfo()
+  }
 })
 
 async function handleInstallLocalApiCli() {
@@ -726,6 +757,7 @@ async function handleImportBackup() {
     youtubeApiKey.value = ''
     bilibiliCookie.value = ''
     ui.showToast(t('backup.import_success'))
+    void refreshAutoBackupInfo()
     emit('update', false, true)
   } catch (e: unknown) {
     const msg = extractErrorMessage(e)
@@ -830,10 +862,17 @@ async function handleImportBackup() {
           v-else-if="settingsTab === 'data'"
           v-model:form="form"
           :dirty-fields="dirtyFields"
+          :auto-backup-info="autoBackupInfo"
           @export-backup="handleExportBackup"
           @import-backup="handleImportBackup"
+          @pick-auto-backup-dir="handlePickAutoBackupDir"
         />
-        <AboutPanel v-else-if="settingsTab === 'about'" :update="appUpdate" />
+        <AboutPanel
+          v-else-if="settingsTab === 'about'"
+          v-model:form="form"
+          :dirty-fields="dirtyFields"
+          :render-modal="props.renderUpdateModal"
+        />
 
         <div v-if="showSaveAction" class="setting-actions">
           <button type="button" class="btn-primary" :disabled="savingSettings" @click="handleSave">

@@ -15,6 +15,8 @@ import {
   updateSettings,
   setCredential,
   importBackup,
+  getAutoBackupInfo,
+  pickAutoBackupDir,
   getLocalApiCliInfo,
   installLocalApiCli,
   setLocalApiCliWindowsPath,
@@ -54,6 +56,8 @@ vi.mock('../api/settings', async (importOriginal) => {
     testDeepseekConnection: vi.fn().mockResolvedValue('ok'),
     exportBackup: vi.fn().mockResolvedValue('/tmp/relwatch-backup.zip'),
     importBackup: vi.fn().mockResolvedValue(undefined),
+    getAutoBackupInfo: vi.fn().mockResolvedValue({ default_dir: '/tmp/backups', last_backup_at: null }),
+    pickAutoBackupDir: vi.fn().mockResolvedValue(null),
     getLocalApiCliInfo: vi.fn().mockResolvedValue(DEFAULT_CLI_INFO),
     installLocalApiCli: vi.fn().mockResolvedValue({
       installed_path: '/home/user/.local/bin/relwatch-cli',
@@ -121,6 +125,11 @@ function createSettings(overrides: Partial<AppSettings> = {}): AppSettings {
     enable_usage_stats: true,
     auto_read_detail: 'open',
     local_api_mode: 'off',
+    auto_check_update: true,
+    auto_backup_enabled: false,
+    auto_backup_interval_days: 7,
+    auto_backup_keep_count: 5,
+    auto_backup_dir: '',
     github_token_set: false,
     youtube_api_key_set: false,
     bilibili_cookie_set: false,
@@ -549,6 +558,69 @@ describe('SettingsTab — 保存原子性（P0 #2）', () => {
         enabled: true,
         paused: true,
         default_max_age_hours: 24,
+      }),
+    )
+    wrapper.unmount()
+  })
+
+  it('数据页开启定时自动备份后可配置周期、保留份数与目录并保存', async () => {
+    vi.mocked(getAutoBackupInfo).mockResolvedValue({
+      default_dir: '/data/RelWatch/backups',
+      last_backup_at: null,
+    })
+    vi.mocked(pickAutoBackupDir).mockResolvedValue('/custom/backups')
+
+    const wrapper = mountSettings()
+    await flushPromises()
+    await clickSidebar(wrapper, 'settings.data')
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="auto-backup-interval-select"]').exists()).toBe(false)
+
+    await wrapper.get('[data-testid="auto-backup-enabled-checkbox"]').setValue(true)
+    await flushPromises()
+
+    await wrapper.get('[data-testid="auto-backup-interval-select"]').setValue('14')
+    await wrapper.get('[data-testid="auto-backup-keep-input"]').setValue('8')
+    await wrapper.get('[data-testid="auto-backup-dir-pick-btn"]').trigger('click')
+    await flushPromises()
+
+    expect((wrapper.get('[data-testid="auto-backup-dir-input"]').element as HTMLInputElement).value).toBe(
+      '/custom/backups',
+    )
+
+    await wrapper.get('.setting-actions .btn-primary').trigger('click')
+    await flushPromises()
+
+    expect(updateSettingsMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        auto_backup_enabled: true,
+        auto_backup_interval_days: 14,
+        auto_backup_keep_count: 8,
+        auto_backup_dir: '/custom/backups',
+      }),
+    )
+    wrapper.unmount()
+  })
+
+  it('关于页可切换自动检查更新开关并保存', async () => {
+    const wrapper = mountSettings(createSettings({ auto_check_update: true }))
+    await flushPromises()
+    await clickSidebar(wrapper, 'settings.about')
+    await flushPromises()
+
+    const checkbox = wrapper.get('[data-testid="auto-check-update-checkbox"]')
+    expect((checkbox.element as HTMLInputElement).checked).toBe(true)
+
+    await checkbox.setValue(false)
+    await flushPromises()
+
+    await wrapper.get('.setting-actions .btn-primary').trigger('click')
+    await flushPromises()
+
+    expect(updateSettingsMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        auto_check_update: false,
       }),
     )
     wrapper.unmount()

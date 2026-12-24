@@ -258,6 +258,16 @@ pub struct AppSettings {
     pub auto_read_detail: String,
     /// 本地外部 Agent 控制面模式：`off`（默认关闭）/ `read_only` / `read_write`。
     pub local_api_mode: String,
+    /// 启动延迟与定期静默检查应用更新（默认开启）。
+    pub auto_check_update: bool,
+    /// 是否启用定时自动轮转本地备份（默认关闭）。
+    pub auto_backup_enabled: bool,
+    /// 自动备份间隔天数（1–365，默认 7）。
+    pub auto_backup_interval_days: i64,
+    /// 自动备份保留份数（1–50，默认 5）。
+    pub auto_backup_keep_count: i64,
+    /// 自动备份目录（空表示使用应用数据目录下的 backups/）。
+    pub auto_backup_dir: String,
     pub github_token_set: bool,
     pub youtube_api_key_set: bool,
     pub bilibili_cookie_set: bool,
@@ -295,6 +305,11 @@ mod tests {
             enable_usage_stats: true,
             auto_read_detail: "open".into(),
             local_api_mode: "off".into(),
+            auto_check_update: true,
+            auto_backup_enabled: false,
+            auto_backup_interval_days: 7,
+            auto_backup_keep_count: 5,
+            auto_backup_dir: String::new(),
             github_token_set: true,
             youtube_api_key_set: true,
             bilibili_cookie_set: true,

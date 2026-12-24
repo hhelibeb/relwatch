@@ -16,11 +16,11 @@ export const SETTINGS_TABS: readonly SettingsTabMeta[] = [
   { id: 'agent', labelKey: 'settings.agent', hasSaveAction: true },
   { id: 'automation', labelKey: 'settings.automation', hasSaveAction: true },
   { id: 'data', labelKey: 'settings.data', hasSaveAction: true },
-  { id: 'about', labelKey: 'settings.about', hasSaveAction: false },
+  { id: 'about', labelKey: 'settings.about', hasSaveAction: true },
 ] as const
 
 export interface SettingGateState {
-  form: Pick<AppSettings, 'proxy_mode' | 'fetch_history' | 'deepseek_enabled'>
+  form: Pick<AppSettings, 'proxy_mode' | 'fetch_history' | 'deepseek_enabled' | 'auto_backup_enabled'>
   agentEnabled: boolean
   automationEnabled: boolean
 }
@@ -76,6 +76,12 @@ const AUTOMATION_ENABLED_GATE: SettingGate = {
   gateKey: 'automation.enabled',
   gateLabelKey: 'automation.enabled_global',
   isSatisfied: (s) => s.automationEnabled,
+}
+
+const AUTO_BACKUP_ENABLED_GATE: SettingGate = {
+  gateKey: 'auto_backup_enabled',
+  gateLabelKey: 'backup.auto_enabled',
+  isSatisfied: (s) => s.form.auto_backup_enabled,
 }
 
 export const SETTINGS_CATALOG: readonly SettingCatalogEntry[] = [
@@ -516,6 +522,46 @@ export const SETTINGS_CATALOG: readonly SettingCatalogEntry[] = [
     isAction: true,
   },
   {
+    key: 'auto_backup_enabled',
+    tab: 'data',
+    sectionKey: 'backup.auto_title',
+    labelKey: 'backup.auto_enabled',
+    descKey: 'backup.auto_enabled_hint',
+    keywords: ['backup', 'auto', 'schedule', 'rotate', '自动', '定时', '备份', '轮转'],
+  },
+  {
+    key: 'auto_backup_interval_days',
+    tab: 'data',
+    sectionKey: 'backup.auto_title',
+    labelKey: 'backup.auto_interval',
+    optionKeys: [
+      'backup.auto_interval_1d',
+      'backup.auto_interval_3d',
+      'backup.auto_interval_7d',
+      'backup.auto_interval_14d',
+      'backup.auto_interval_30d',
+    ],
+    keywords: ['backup', 'auto', 'interval', 'daily', 'weekly', '周期', '间隔', '备份'],
+    gate: AUTO_BACKUP_ENABLED_GATE,
+  },
+  {
+    key: 'auto_backup_keep_count',
+    tab: 'data',
+    sectionKey: 'backup.auto_title',
+    labelKey: 'backup.auto_keep_count',
+    descKey: 'backup.auto_keep_count_hint',
+    keywords: ['backup', 'auto', 'keep', 'rotate', 'retention', '保留', '份数', '轮转', '备份'],
+    gate: AUTO_BACKUP_ENABLED_GATE,
+  },
+  {
+    key: 'auto_backup_dir',
+    tab: 'data',
+    sectionKey: 'backup.auto_title',
+    labelKey: 'backup.auto_dir',
+    keywords: ['backup', 'auto', 'dir', 'folder', 'path', '目录', '路径', '备份'],
+    gate: AUTO_BACKUP_ENABLED_GATE,
+  },
+  {
     key: 'log_retention_days',
     tab: 'data',
     sectionKey: 'settings.section_storage',
@@ -532,6 +578,14 @@ export const SETTINGS_CATALOG: readonly SettingCatalogEntry[] = [
   },
 
   // ── 关于 ──
+  {
+    key: 'auto_check_update',
+    tab: 'about',
+    sectionKey: 'update.section_title',
+    labelKey: 'update.auto_check',
+    descKey: 'update.auto_check_hint',
+    keywords: ['update', 'auto', 'silent', 'check', 'upgrade', '自动', '静默', '更新', '升级'],
+  },
   {
     key: 'app_update',
     tab: 'about',
@@ -569,7 +623,7 @@ export const TAB_SETTING_KEYS: Record<SettingsSubTab, readonly string[]> = {
   agent: [],
   automation: [],
   data: keysForTab('data'),
-  about: [],
+  about: keysForTab('about'),
 }
 
 const TAB_LABEL_KEY_MAP: Record<SettingsSubTab, string> = Object.fromEntries(

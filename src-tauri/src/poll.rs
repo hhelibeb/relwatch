@@ -88,6 +88,7 @@ pub fn notify_poll_wake() {
 
 pub fn stop_poll() {
     RUNTIME.stop();
+    crate::services::backup_service::notify_auto_backup_wake();
 }
 
 pub(crate) struct PollGuard<'a> {

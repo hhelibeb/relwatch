@@ -1,7 +1,25 @@
 use tauri::Manager;
 use tauri_plugin_dialog::DialogExt;
 
-use crate::services::backup_service;
+use crate::services::backup_service::{self, AutoBackupInfo};
+
+async fn pick_folder_dialog(
+    app: &tauri::AppHandle,
+    initial_dir: Option<&str>,
+) -> Option<tauri_plugin_dialog::FilePath> {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let mut builder = app.dialog().file();
+    if let Some(dir) = initial_dir.map(str::trim).filter(|s| !s.is_empty()) {
+        let p = std::path::PathBuf::from(dir);
+        if p.is_dir() {
+            builder = builder.set_directory(p);
+        }
+    }
+    builder.pick_folder(move |path| {
+        let _ = tx.send(path);
+    });
+    rx.await.unwrap_or(None)
+}
 
 async fn save_file_dialog(app: &tauri::AppHandle) -> Option<tauri_plugin_dialog::FilePath> {
     let (tx, rx) = tokio::sync::oneshot::channel();
@@ -30,6 +48,31 @@ async fn open_file_dialog(app: &tauri::AppHandle) -> Option<tauri_plugin_dialog:
             let _ = tx.send(path);
         });
     rx.await.unwrap_or(None)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn get_auto_backup_info(
+    state: tauri::State<'_, crate::types::AppState>,
+) -> Result<AutoBackupInfo, String> {
+    backup_service::get_auto_backup_info(&state.db)
+        .await
+        .map_err(|e| e.to_ipc_string())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn pick_auto_backup_dir(
+    app: tauri::AppHandle,
+    initial_dir: Option<String>,
+) -> Result<Option<String>, String> {
+    let Some(path) = pick_folder_dialog(&app, initial_dir.as_deref()).await else {
+        return Ok(None);
+    };
+    let Some(dir) = path.as_path().map(|p| p.to_string_lossy().to_string()) else {
+        return Err("err.backup_export_failed|path is not a filesystem path".to_string());
+    };
+    Ok(Some(dir))
 }
 
 #[tauri::command]
@@ -114,6 +157,21 @@ pub async fn import_backup(app: tauri::AppHandle) -> Result<(), String> {
                     crate::db::settings::KEY_AGENT_LOCAL_API_WRITE,
                     "false",
                 )?;
+                crate::db::settings::set_setting(
+                    conn,
+                    crate::db::settings::KEY_AUTO_BACKUP_ENABLED,
+                    "false",
+                )?;
+                crate::db::settings::set_setting(
+                    conn,
+                    crate::db::settings::KEY_AUTO_BACKUP_DIR,
+                    "",
+                )?;
+                crate::db::settings::set_setting(
+                    conn,
+                    crate::db::settings::KEY_LAST_AUTO_BACKUP_AT,
+                    "",
+                )?;
                 Ok(())
             })
             .await
@@ -123,8 +181,10 @@ pub async fn import_backup(app: tauri::AppHandle) -> Result<(), String> {
                     reset_err
                 );
             }
+            backup_service::notify_auto_backup_wake();
         }
         return Err(e.to_ipc_string());
     }
+    crate::tray::refresh_tray_menu_locale(&app);
     Ok(())
 }

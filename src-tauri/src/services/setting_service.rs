@@ -9,9 +9,12 @@ use crate::crypto;
 use crate::db::settings::{
     self, get_default_language, get_setting_bool, get_setting_i64, get_setting_str,
     normalize_auto_read_detail, normalize_local_api_mode, strip_prompt_suffix,
-    DEFAULT_AUTO_READ_DETAIL, DEFAULT_DEEPSEEK_BASE_URL, DEFAULT_DEEPSEEK_MIN_IMPORTANCE,
-    DEFAULT_DEEPSEEK_MODEL, DEFAULT_DEEPSEEK_PROMPT_EDITABLE, DEFAULT_LOCAL_API_MODE,
-    DEFAULT_THEME, FONT_SCALE_MAX, FONT_SCALE_MIN, KEY_AUTO_READ_DETAIL, KEY_AUTO_START,
+    AUTO_BACKUP_INTERVAL_MAX, AUTO_BACKUP_INTERVAL_MIN, AUTO_BACKUP_KEEP_MAX,
+    AUTO_BACKUP_KEEP_MIN, DEFAULT_AUTO_BACKUP_DIR, DEFAULT_AUTO_READ_DETAIL,
+    DEFAULT_DEEPSEEK_BASE_URL, DEFAULT_DEEPSEEK_MIN_IMPORTANCE, DEFAULT_DEEPSEEK_MODEL,
+    DEFAULT_DEEPSEEK_PROMPT_EDITABLE, DEFAULT_LOCAL_API_MODE, DEFAULT_THEME, FONT_SCALE_MAX,
+    FONT_SCALE_MIN, KEY_AUTO_BACKUP_DIR, KEY_AUTO_BACKUP_ENABLED, KEY_AUTO_BACKUP_INTERVAL_DAYS,
+    KEY_AUTO_BACKUP_KEEP_COUNT, KEY_AUTO_CHECK_UPDATE, KEY_AUTO_READ_DETAIL, KEY_AUTO_START,
     KEY_BILIBILI_COOKIE, KEY_CHECK_PRERELEASES, KEY_DEEPSEEK_API_KEY, KEY_DEEPSEEK_BASE_URL,
     KEY_DEEPSEEK_ENABLED, KEY_DEEPSEEK_MIN_IMPORTANCE, KEY_DEEPSEEK_MODEL, KEY_DEEPSEEK_PROMPT,
     KEY_DEEPSEEK_PROXY_BYPASS, KEY_DEEPSEEK_TRANSLATE_RELEASE, KEY_ENABLE_USAGE_STATS,
@@ -67,6 +70,13 @@ fn sanitize_settings(payload: AppSettings) -> AppSettings {
         deepseek_prompt: strip_prompt_suffix(&payload.deepseek_prompt),
         auto_read_detail: normalize_auto_read_detail(&payload.auto_read_detail),
         local_api_mode: normalize_local_api_mode(&payload.local_api_mode),
+        auto_backup_interval_days: payload
+            .auto_backup_interval_days
+            .clamp(AUTO_BACKUP_INTERVAL_MIN, AUTO_BACKUP_INTERVAL_MAX),
+        auto_backup_keep_count: payload
+            .auto_backup_keep_count
+            .clamp(AUTO_BACKUP_KEEP_MIN, AUTO_BACKUP_KEEP_MAX),
+        auto_backup_dir: payload.auto_backup_dir.trim().to_string(),
         ..payload
     }
 }
@@ -128,6 +138,15 @@ pub async fn get_settings(pool: &DbPool) -> AppResult<AppSettings> {
                 KEY_LOCAL_API_MODE,
                 DEFAULT_LOCAL_API_MODE,
             )?),
+            auto_check_update: get_setting_bool(conn, KEY_AUTO_CHECK_UPDATE, true)?,
+            auto_backup_enabled: get_setting_bool(conn, KEY_AUTO_BACKUP_ENABLED, false)?,
+            auto_backup_interval_days: get_setting_i64(conn, KEY_AUTO_BACKUP_INTERVAL_DAYS, 7)?
+                .clamp(AUTO_BACKUP_INTERVAL_MIN, AUTO_BACKUP_INTERVAL_MAX),
+            auto_backup_keep_count: get_setting_i64(conn, KEY_AUTO_BACKUP_KEEP_COUNT, 5)?
+                .clamp(AUTO_BACKUP_KEEP_MIN, AUTO_BACKUP_KEEP_MAX),
+            auto_backup_dir: get_setting_str(conn, KEY_AUTO_BACKUP_DIR, DEFAULT_AUTO_BACKUP_DIR)?
+                .trim()
+                .to_string(),
             github_token_set: get_setting_str(conn, KEY_GITHUB_TOKEN, "")?
                 .chars()
                 .next()
@@ -151,6 +170,11 @@ pub async fn update_settings(
     payload: AppSettings,
 ) -> AppResult<()> {
     let payload = sanitize_settings(payload);
+    if !payload.auto_backup_dir.is_empty() {
+        crate::services::backup_service::validate_auto_backup_dir(std::path::Path::new(
+            &payload.auto_backup_dir,
+        ))?;
+    }
     let next_poll_at = next_poll_at.clone();
 
     db::run_blocking_mut(pool, move |conn| {
@@ -190,6 +214,20 @@ pub async fn update_settings(
             .position(|s| s.key == KEY_CHECK_PRERELEASES)
             .expect("KEY_CHECK_PRERELEASES 必须在 SETTING_SPECS 中");
         let check_pre_changed = old_values[check_pre_idx] != new_values[check_pre_idx];
+        let auto_backup_changed = [
+            KEY_AUTO_BACKUP_ENABLED,
+            KEY_AUTO_BACKUP_INTERVAL_DAYS,
+            KEY_AUTO_BACKUP_KEEP_COUNT,
+            KEY_AUTO_BACKUP_DIR,
+        ]
+        .iter()
+        .any(|key| {
+            let idx = SETTING_SPECS
+                .iter()
+                .position(|s| s.key == *key)
+                .expect("auto backup key 必须在 SETTING_SPECS 中");
+            old_values[idx] != new_values[idx]
+        });
 
         let (interval_changed, changes) = settings::apply_settings(conn, &items)?;
         if changes.is_empty() {
@@ -215,6 +253,10 @@ pub async fn update_settings(
                 chrono::Utc::now().timestamp(),
                 false,
             );
+        }
+
+        if auto_backup_changed {
+            crate::services::backup_service::notify_auto_backup_wake();
         }
 
         if auto_start_changed {
@@ -415,6 +457,11 @@ mod tests {
             "enable_usage_stats": true,
             "auto_read_detail": "navigate",
             "local_api_mode": "off",
+            "auto_check_update": true,
+            "auto_backup_enabled": false,
+            "auto_backup_interval_days": 7,
+            "auto_backup_keep_count": 5,
+            "auto_backup_dir": "",
             "github_token_set": false,
             "youtube_api_key_set": false,
             "bilibili_cookie_set": false,
@@ -430,7 +477,7 @@ mod tests {
         for spec in SETTING_SPECS {
             assert!(obj.contains_key(spec.key), "missing key '{}'", spec.key);
         }
-        assert_eq!(SETTING_SPECS.len(), 24);
+        assert_eq!(SETTING_SPECS.len(), 29);
     }
 
     #[test]

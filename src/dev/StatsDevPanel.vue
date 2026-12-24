@@ -215,6 +215,7 @@ const EVENT_LABELS: Record<KnownUsageEventKey, string> = {
   'settings.lang': '语言选择',
   'settings.font_scale': '字体缩放',
   'update.check': '检查更新',
+  'update.check_auto': '自动检查更新',
   'update.download': '下载更新',
   'update.notes_close': '关闭更新日志',
   'update.notes_open_browser': '浏览器打开更新日志',

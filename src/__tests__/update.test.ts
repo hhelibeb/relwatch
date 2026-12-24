@@ -6,6 +6,11 @@ import { confirm } from '@tauri-apps/plugin-dialog'
 import SettingsTab from '../components/SettingsTab.vue'
 import { openReleaseUrl } from '../api/client'
 import { useAppUpdate, classifyUpdateError } from '../composables/useAppUpdate'
+import {
+  AUTO_UPDATE_INTERVAL_MS,
+  AUTO_UPDATE_STARTUP_DELAY_MS,
+  useAppUpdateStore,
+} from '../stores/appUpdate'
 import { commands, type UpdaterMetadata } from '../bindings'
 import { defaultSettings } from './helpers'
 import { t, tm } from '../i18n'
@@ -541,5 +546,115 @@ describe('SettingsTab「软件更新」分组（位于 about tab）', () => {
     expect(link.attributes('href')).toBe('https://github.com/hhelibeb/relwatch')
     expect(link.text()).toContain('github.com/hhelibeb/relwatch')
     wrapper.unmount()
+  })
+})
+
+describe('自动静默检查更新与定时调度', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    vi.useFakeTimers()
+    downloadMock.mockReset()
+    downloadMock.mockResolvedValue(undefined)
+    closeMock.mockReset()
+    getVersionMock.mockResolvedValue('1.26.0')
+    getAgentQueueMock.mockResolvedValue([])
+    shutdownMock.mockResolvedValue(null)
+    confirmMock.mockResolvedValue(true)
+    vi.mocked(commands.updaterDownloadStarted).mockResolvedValue(null)
+    vi.mocked(commands.updaterDownloadFailed).mockResolvedValue(null)
+    vi.mocked(commands.updaterInstallStarted).mockResolvedValue(null)
+  })
+
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it('静默检查：无更新或失败时保持 idle 不切 error；后续检查可刷新更高版本并在撤回时清除角标', async () => {
+    const c = setupComposable()
+    checkMock.mockRejectedValueOnce(new Error('network timeout'))
+    await c.checkForUpdate({ silent: true })
+    expect(c.status.value).toBe('idle')
+    expect(c.hasAvailableUpdate.value).toBe(false)
+
+    checkMock.mockResolvedValueOnce(null)
+    await c.checkForUpdate({ silent: true })
+    expect(c.status.value).toBe('idle')
+
+    checkMock.mockResolvedValueOnce(fakeUpdate('1.27.0', '## Changes'))
+    await c.checkForUpdate({ silent: true })
+    expect(c.status.value).toBe('available')
+    expect(c.hasAvailableUpdate.value).toBe(true)
+    expect(c.notesVersion.value).toBe('1.27.0')
+
+    // 周期静默检查继续拉取：发现更新版本时替换 pendingUpdate
+    checkMock.mockResolvedValueOnce(fakeUpdate('1.28.0', '## Newer'))
+    await c.checkForUpdate({ silent: true })
+    expect(c.status.value).toBe('available')
+    expect(c.notesVersion.value).toBe('1.28.0')
+
+    // 上游撤回导致返回 null：清除已失效角标回到 idle
+    checkMock.mockResolvedValueOnce(null)
+    await c.checkForUpdate({ silent: true })
+    expect(c.status.value).toBe('idle')
+    expect(c.hasAvailableUpdate.value).toBe(false)
+    expect(checkMock).toHaveBeenCalledTimes(5)
+  })
+
+  it('在途静默检查不阻塞手动检查，且过期静默响应不会覆盖手动检查结果', async () => {
+    let resolveSilent!: (v: UpdaterMetadata | null) => void
+    let resolveManual!: (v: UpdaterMetadata | null) => void
+    checkMock
+      .mockImplementationOnce(() => new Promise((r) => { resolveSilent = r }))
+      .mockImplementationOnce(() => new Promise((r) => { resolveManual = r }))
+
+    const c = setupComposable()
+    const silentPromise = c.checkForUpdate({ silent: true })
+    // 静默检查未返回时，手动检查仍应立即进入 checking
+    const manualPromise = c.checkForUpdate()
+    expect(c.status.value).toBe('checking')
+
+    resolveManual(null)
+    await manualPromise
+    expect(c.status.value).toBe('upToDate')
+
+    // 过期静默响应晚到：不得把 upToDate 覆盖回 available，并释放过期资源
+    resolveSilent(fakeUpdate('1.27.0'))
+    await silentPromise
+    expect(c.status.value).toBe('upToDate')
+    expect(c.hasAvailableUpdate.value).toBe(false)
+    expect(closeMock).toHaveBeenCalled()
+  })
+
+  it('useAppUpdateStore 按启动延迟与周期调度静默检查，关闭开关立即取消定时器', async () => {
+    checkMock.mockResolvedValue(null)
+    const store = useAppUpdateStore()
+
+    // dev 模式不调度
+    store.syncAutoCheckSchedule(true, true)
+    await vi.advanceTimersByTimeAsync(AUTO_UPDATE_STARTUP_DELAY_MS + AUTO_UPDATE_INTERVAL_MS)
+    expect(checkMock).not.toHaveBeenCalled()
+
+    // 正式环境开启调度：启动延迟触发一次，随后按周期触发
+    store.syncAutoCheckSchedule(true, false)
+    await vi.advanceTimersByTimeAsync(AUTO_UPDATE_STARTUP_DELAY_MS)
+    expect(checkMock).toHaveBeenCalledTimes(1)
+
+    await vi.advanceTimersByTimeAsync(AUTO_UPDATE_INTERVAL_MS)
+    expect(checkMock).toHaveBeenCalledTimes(2)
+
+    // 关闭开关后不再触发
+    store.syncAutoCheckSchedule(false, false)
+    await vi.advanceTimersByTimeAsync(AUTO_UPDATE_INTERVAL_MS * 2)
+    expect(checkMock).toHaveBeenCalledTimes(2)
+  })
+
+  it('openUpdateModal 即使无正文也能弹出弹窗，供顶栏角标入口直接查看并安装', async () => {
+    checkMock.mockResolvedValueOnce(fakeUpdate('1.27.0', null))
+    const c = setupComposable()
+    await c.checkForUpdate({ silent: true })
+    expect(c.showNotes.value).toBe(false)
+
+    c.openUpdateModal()
+    expect(c.showNotes.value).toBe(true)
   })
 })

@@ -5,7 +5,7 @@ import { readText } from '@tauri-apps/plugin-clipboard-manager'
 import { syncSourceCapabilities } from './api/sources'
 import { copyTextToClipboard } from './api/client'
 import { mountEventBridge } from './api/event-bridge'
-import { t } from './i18n'
+import { t, tm } from './i18n'
 import { anchorPositionFromEvent, closeActiveContextMenu, popupContextMenu, type AppMenuItem } from './composables/useAppContextMenu'
 import AppContextMenu from './components/common/AppContextMenu.vue'
 import { useTransientUiGuard } from './composables/useTransientUiGuard'
@@ -22,12 +22,14 @@ import { useSettingsStore } from './stores/settings'
 import { useReleaseFilterStore } from './stores/releaseFilter'
 import { useAgentStore } from './stores/agent'
 import { useAutomationStore } from './stores/automation'
+import { useAppUpdateStore } from './stores/appUpdate'
 import SourceTab from './components/SourceTab.vue'
 import ReleaseTab from './components/ReleaseTab.vue'
 import AutomationTab from './components/AutomationTab.vue'
 import LogTab from './components/LogTab.vue'
 import SettingsTab from './components/SettingsTab.vue'
 import AgentWorkspace from './components/AgentWorkspace.vue'
+import UpdateNotesModal from './components/UpdateNotesModal.vue'
 
 const ui = useUiStore()
 const catalog = useCatalogStore()
@@ -35,6 +37,7 @@ const settingsStore = useSettingsStore()
 const releaseFilter = useReleaseFilterStore()
 const agentStore = useAgentStore()
 const automationStore = useAutomationStore()
+const appUpdate = useAppUpdateStore()
 
 const {
   activeTab,
@@ -244,6 +247,32 @@ async function loadAll() {
   ])
 }
 
+watch(
+  () => settingsStore.loaded && settingsStore.settings.auto_check_update,
+  (enabled) => {
+    appUpdate.syncAutoCheckSchedule(enabled, import.meta.env.DEV)
+  },
+  { immediate: true },
+)
+
+async function handleInstallUpdateFromModal() {
+  ui.openSettingsSubtab('about')
+  await appUpdate.downloadAndInstall()
+}
+
+async function handleSettingsUpdated(pollChanged: boolean, forceReload?: boolean) {
+  if (pollChanged) ui.startCountdown()
+  if (forceReload) {
+    await settingsStore.loadSettings()
+    void catalog.loadSources()
+    void catalog.loadReleases()
+    void automationStore.loadSettings()
+    void automationStore.loadRules()
+  }
+  ui.refreshLogs()
+  applyTheme(settingsStore.settings.theme)
+}
+
 function handleSourceCheckResult(count: number) {
   if (count === 0) {
     ui.showToast(t('app.already_latest'))
@@ -308,6 +337,7 @@ onUnmounted(() => {
   catalog.cancelScheduled()
   automationStore.cancelScheduled()
   ui.disposeTimers()
+  appUpdate.stopAutoCheckSchedule()
   settingsStore.stopWatchSystemTheme()
   void flushUsageTrackingNow()
 })
@@ -340,6 +370,17 @@ onUnmounted(() => {
               </button>
             </nav>
             <div class="header-top-actions">
+              <button
+                v-if="appUpdate.hasAvailableUpdate"
+                type="button"
+                class="header-update-badge"
+                data-testid="header-update-badge"
+                :title="tm('update.header_badge_title', { version: `v${appUpdate.notesVersion}` })"
+                @click="appUpdate.openUpdateModal()"
+              >
+                <span class="header-update-dot" aria-hidden="true"></span>
+                <span>v{{ appUpdate.notesVersion }}</span>
+              </button>
               <span
                 v-if="countdown"
                 class="countdown-text"
@@ -414,9 +455,9 @@ onUnmounted(() => {
             <SettingsTab
               :settings="settings"
               :active="activeTab === 'settings'"
-              @update="(pollChanged, forceReload) => { if (pollChanged) ui.startCountdown(); if (forceReload) { settingsStore.loadSettings(); catalog.loadSources(); catalog.loadReleases(); automationStore.loadSettings(); automationStore.loadRules(); } ui.refreshLogs(); applyTheme(settings.theme) }"
+              :render-update-modal="false"
+              @update="handleSettingsUpdated"
               @agent-config-changed="catalog.loadAgentConfig()"
-              @update-log-written="ui.scheduleRefreshLogs()"
             />
           </div>
         </main>
@@ -434,6 +475,16 @@ onUnmounted(() => {
         </Transition>
 
         <AppContextMenu />
+        <UpdateNotesModal
+          v-if="appUpdate.showNotes"
+          :version="appUpdate.notesVersion"
+          :date="appUpdate.notesDate"
+          :body="appUpdate.notesBody"
+          :can-install="appUpdate.hasAvailableUpdate"
+          :busy="appUpdate.busy"
+          @install="handleInstallUpdateFromModal"
+          @close="appUpdate.showNotes = false"
+        />
         <StatsDevPanelComp v-if="showStatsDev && StatsDevPanelComp" @close="showStatsDev = false" />
       </div>
     </div>
@@ -441,7 +492,7 @@ onUnmounted(() => {
       v-if="agentPanelVisible"
       class="agent-divider"
       :class="{ dragging: dividerDragging }"
-      title="拖拽调节主界面宽度"
+      :title="t('agent.resize_divider_title')"
       @mousedown="onDividerMouseDown"
     ></div>
     <AgentWorkspace v-if="agentPanelVisible" :seed="agentPanelSeed" :width="agentPanelWidth" @close="closeAgentPanel" />
@@ -470,6 +521,36 @@ onUnmounted(() => {
   display: flex;
   align-items: center;
   gap: 10px;
+  flex-shrink: 0;
+}
+
+.header-update-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 8px;
+  border: 1px solid color-mix(in srgb, var(--primary) 40%, var(--border));
+  border-radius: var(--radius-pill);
+  background: color-mix(in srgb, var(--primary) 10%, transparent);
+  color: var(--primary);
+  font-size: var(--fs-caption);
+  font-weight: 600;
+  line-height: 1.2;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background var(--dur-state) var(--ease-out), border-color var(--dur-state) var(--ease-out);
+}
+
+.header-update-badge:hover {
+  background: color-mix(in srgb, var(--primary) 18%, transparent);
+  border-color: var(--primary);
+}
+
+.header-update-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--primary);
   flex-shrink: 0;
 }
 

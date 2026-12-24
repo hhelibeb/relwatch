@@ -100,6 +100,8 @@ fn specta_builder() -> Builder<tauri::Wry> {
         commands::report_frontend_error,
         commands::export_backup,
         commands::import_backup,
+        commands::get_auto_backup_info,
+        commands::pick_auto_backup_dir,
         commands::hide_to_tray,
         commands::open_release_detail_window,
         commands::fetch_url_bytes,
@@ -551,6 +553,7 @@ pub fn run() {
 
             let app_handle = app.handle().clone();
             poll::start_poll_thread(app_handle, next_poll.clone());
+            services::backup_service::start_auto_backup_task(app.handle().clone());
 
             // 按已保存设置启动本地控制面（外部通道与内置 Agent 通道独立，全 off 时不监听也不写发现文件）
             {

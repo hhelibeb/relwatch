@@ -150,6 +150,7 @@ export type UsageEventKey =
   | 'settings.lang'
   | 'settings.font_scale'
   | 'update.check'
+  | 'update.check_auto'
   | 'update.download'
   | 'update.notes_close'
   | 'update.notes_open_browser'

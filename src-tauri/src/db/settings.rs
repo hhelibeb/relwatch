@@ -34,6 +34,18 @@ pub const KEY_ENABLE_USAGE_STATS: &str = "enable_usage_stats";
 pub const KEY_AUTO_READ_DETAIL: &str = "auto_read_detail";
 /// 本地外部 Agent 控制面模式：off / read_only / read_write（默认 off，fail-closed）。
 pub const KEY_LOCAL_API_MODE: &str = "local_api_mode";
+/// 启动后延迟及定期静默检查应用更新（默认开启，用户可在「设置 → 关于」关闭）。
+pub const KEY_AUTO_CHECK_UPDATE: &str = "auto_check_update";
+/// 是否开启定时自动轮转本地备份（默认关闭）。
+pub const KEY_AUTO_BACKUP_ENABLED: &str = "auto_backup_enabled";
+/// 自动备份周期（天，1–365，默认 7 天）。
+pub const KEY_AUTO_BACKUP_INTERVAL_DAYS: &str = "auto_backup_interval_days";
+/// 自动备份最大保留份数（1–50，默认 5 份，超出后按时间删除最旧的自动备份）。
+pub const KEY_AUTO_BACKUP_KEEP_COUNT: &str = "auto_backup_keep_count";
+/// 自动备份目标目录（空字符串表示应用数据目录下的 backups/）。
+pub const KEY_AUTO_BACKUP_DIR: &str = "auto_backup_dir";
+/// 最近一次自动备份成功时间戳（Unix 秒，内部调度状态，不纳入 SETTING_SPECS）。
+pub const KEY_LAST_AUTO_BACKUP_AT: &str = "last_auto_backup_at";
 pub const KEY_AUTO_START: &str = "auto_start";
 pub const KEY_GITHUB_TOKEN: &str = "github_token";
 pub const KEY_YOUTUBE_API_KEY: &str = "youtube_api_key";
@@ -154,6 +166,16 @@ pub const DEFAULT_SHOW_IMPORTANCE: &str = "false";
 pub const DEFAULT_ENABLE_USAGE_STATS: &str = "true";
 pub const DEFAULT_AUTO_READ_DETAIL: &str = "open";
 pub const DEFAULT_LOCAL_API_MODE: &str = "off";
+pub const DEFAULT_AUTO_CHECK_UPDATE: &str = "true";
+pub const DEFAULT_AUTO_BACKUP_ENABLED: &str = "false";
+pub const DEFAULT_AUTO_BACKUP_INTERVAL_DAYS: &str = "7";
+pub const DEFAULT_AUTO_BACKUP_KEEP_COUNT: &str = "5";
+pub const DEFAULT_AUTO_BACKUP_DIR: &str = "";
+
+pub const AUTO_BACKUP_INTERVAL_MIN: i64 = 1;
+pub const AUTO_BACKUP_INTERVAL_MAX: i64 = 365;
+pub const AUTO_BACKUP_KEEP_MIN: i64 = 1;
+pub const AUTO_BACKUP_KEEP_MAX: i64 = 50;
 
 /// 界面缩放百分比边界（get/update 两侧共用同一 clamp，防止越界值入库/应用）。
 pub const FONT_SCALE_MIN: i64 = 80;
@@ -288,6 +310,11 @@ pub const SETTING_SPECS: &[SettingSpec] = &[
     SettingSpec { key: KEY_ENABLE_USAGE_STATS, default: DEFAULT_ENABLE_USAGE_STATS, label: "setting.enable_usage_stats" },
     SettingSpec { key: KEY_AUTO_READ_DETAIL, default: DEFAULT_AUTO_READ_DETAIL, label: "setting.auto_read_detail" },
     SettingSpec { key: KEY_LOCAL_API_MODE, default: DEFAULT_LOCAL_API_MODE, label: "setting.local_api_mode" },
+    SettingSpec { key: KEY_AUTO_CHECK_UPDATE, default: DEFAULT_AUTO_CHECK_UPDATE, label: "setting.auto_check_update" },
+    SettingSpec { key: KEY_AUTO_BACKUP_ENABLED, default: DEFAULT_AUTO_BACKUP_ENABLED, label: "setting.auto_backup_enabled" },
+    SettingSpec { key: KEY_AUTO_BACKUP_INTERVAL_DAYS, default: DEFAULT_AUTO_BACKUP_INTERVAL_DAYS, label: "setting.auto_backup_interval_days" },
+    SettingSpec { key: KEY_AUTO_BACKUP_KEEP_COUNT, default: DEFAULT_AUTO_BACKUP_KEEP_COUNT, label: "setting.auto_backup_keep_count" },
+    SettingSpec { key: KEY_AUTO_BACKUP_DIR, default: DEFAULT_AUTO_BACKUP_DIR, label: "setting.auto_backup_dir" },
 ];
 
 // ── 批量应用（仅写入变化的项）───────────────────────

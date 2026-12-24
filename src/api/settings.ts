@@ -1,9 +1,21 @@
 import { invokeI18nFn } from './client'
 import { commands } from '../bindings'
-import type { AppSettings, InstallCliResult, LocalApiCliInfo, WindowsPathResult } from '../bindings'
+import type {
+  AppSettings,
+  AutoBackupInfo,
+  InstallCliResult,
+  LocalApiCliInfo,
+  WindowsPathResult,
+} from '../bindings'
 
 // 类型由 tauri-specta 从 Rust 生成（src/bindings.ts），此处 re-export 保持调用方路径不变
-export type { AppSettings, InstallCliResult, LocalApiCliInfo, WindowsPathResult } from '../bindings'
+export type {
+  AppSettings,
+  AutoBackupInfo,
+  InstallCliResult,
+  LocalApiCliInfo,
+  WindowsPathResult,
+} from '../bindings'
 
 /** 凭据 kind：与后端 `CREDENTIAL_KINDS` 注册表一一对应。 */
 export type CredentialKind = 'deepseek_api_key' | 'github_token' | 'youtube_api_key' | 'bilibili_cookie'
@@ -58,6 +70,11 @@ export const DEFAULT_SETTINGS: AppSettings = {
   enable_usage_stats: true,
   auto_read_detail: 'open',
   local_api_mode: 'off',
+  auto_check_update: true,
+  auto_backup_enabled: false,
+  auto_backup_interval_days: 7,
+  auto_backup_keep_count: 5,
+  auto_backup_dir: '',
   github_token_set: false,
   youtube_api_key_set: false,
   bilibili_cookie_set: false,
@@ -110,6 +127,14 @@ export async function exportBackup(): Promise<string> {
 
 export async function importBackup(): Promise<void> {
   await invokeI18nFn(commands.importBackup)
+}
+
+export async function getAutoBackupInfo(): Promise<AutoBackupInfo> {
+  return invokeI18nFn(commands.getAutoBackupInfo)
+}
+
+export async function pickAutoBackupDir(initialDir?: string): Promise<string | null> {
+  return invokeI18nFn(() => commands.pickAutoBackupDir(initialDir ?? null))
 }
 
 export async function getLocalApiCliInfo(): Promise<LocalApiCliInfo> {
