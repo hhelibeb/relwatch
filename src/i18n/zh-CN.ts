@@ -10,6 +10,8 @@ export default {
   'tab.view': '视图',
   'app.next_check': '距离下次自动检查: ',
   'app.check_now': '立即检查',
+  'tray.quit': '退出',
+  'tray.test_notification': '发送测试通知（debug）',
   'app.checking': '检查中...',
   'app.check_soon': '即将检查...',
   'app.min_sec': '{0}分{1}秒',

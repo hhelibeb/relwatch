@@ -10,6 +10,8 @@ export default {
   'tab.view': 'View',
   'app.next_check': 'Next check: ',
   'app.check_now': 'Check Now',
+  'tray.quit': 'Quit',
+  'tray.test_notification': 'Send test notification (debug)',
   'app.checking': 'Checking...',
   'app.check_soon': 'Checking soon...',
   'app.min_sec': '{0}m {1}s',

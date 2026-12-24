@@ -11,6 +11,7 @@ mod events;
 mod focus;
 mod notify;
 mod tray;
+mod tray_menu;
 mod types;
 mod http;
 pub(crate) mod adapters;
@@ -62,6 +63,7 @@ fn specta_builder() -> Builder<tauri::Wry> {
             events::FocusAgentSession,
             events::SourcesChanged,
             events::AutomationRulesChanged,
+            tray_menu::TrayMenuShow,
         ])
         .commands(collect_commands![
         commands::add_source,
@@ -147,6 +149,9 @@ fn specta_builder() -> Builder<tauri::Wry> {
         commands::install_local_api_cli,
         commands::set_local_api_cli_windows_path,
         commands::export_local_api_skill,
+        tray_menu::hide_tray_menu_window,
+        tray_menu::sync_tray_menu_size,
+        tray_menu::run_tray_menu_action,
     ])
 }
 
@@ -223,6 +228,20 @@ fn log_line(now: chrono::DateTime<chrono::Utc>, target: &str, level: &str, messa
         level,
         crate::redact::redact(message)
     )
+}
+
+/// 主窗口退场时关闭其余副窗口。
+///
+/// 托盘菜单窗口的 `CloseRequested` 会 `prevent_close` 改为隐藏，必须调用 `destroy()` 绕过拦截，
+/// 否则主窗口关闭后托盘菜单隐藏实例仍存活，Tauri 事件循环将永远不会退出。
+fn close_secondary_windows<R: tauri::Runtime>(app: &impl tauri::Manager<R>) {
+    for (label, w) in app.webview_windows() {
+        if label == tray_menu::TRAY_MENU_WINDOW_LABEL {
+            let _ = w.destroy();
+        } else if label != "main" {
+            let _ = w.close();
+        }
+    }
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -447,6 +466,7 @@ pub fn run() {
                     .build(),
             )?;
 
+            tray_menu::setup_tray_menu_window(app.handle())?;
             tray::create_tray(app.handle())?;
             tray::setup_tray_listeners(app.handle());
             tray::update_tray_badge(app.handle());
@@ -491,22 +511,19 @@ pub fn run() {
                             app_clone.state::<AppState>().window_state.record_resized(&w, *size);
                         }
                     }
+                    // 主窗口获得焦点时收起自绘托盘菜单（覆盖小窗因前台锁未拿到焦点时点击主窗的情况）
+                    tauri::WindowEvent::Focused(true) => {
+                        crate::tray_menu::hide_tray_menu(&app_clone);
+                    }
                     tauri::WindowEvent::CloseRequested { api, .. } => {
                         window_state::persist_main_window_state(&app_clone);
                         let state = app_clone.state::<AppState>();
-                        let close_secondary_windows = || {
-                            for (label, w) in app_clone.webview_windows() {
-                                if label != "main" {
-                                    let _ = w.close();
-                                }
-                            }
-                        };
                         let conn = match state.db.get() {
                             Ok(c) => c,
                             Err(e) => {
                                 log::error!("关闭窗口时数据库连接失败: {}", e);
                                 poll::stop_poll();
-                                close_secondary_windows();
+                                close_secondary_windows(&app_clone);
                                 return;
                             }
                         };
@@ -525,7 +542,7 @@ pub fn run() {
                             }
                         } else {
                             poll::stop_poll();
-                            close_secondary_windows();
+                            close_secondary_windows(&app_clone);
                         }
                     }
                     _ => {}
