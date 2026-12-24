@@ -40,7 +40,6 @@
     "vue-tsc": "^3.4.4"
   },
   "dependencies": {
-    "@pinia/colada": "^2.0.3",
     "@tauri-apps/api": "~2.13.0",
     "@tauri-apps/plugin-clipboard-manager": "~2.5.0",
     "@tauri-apps/plugin-dialog": "~2.9.0",
