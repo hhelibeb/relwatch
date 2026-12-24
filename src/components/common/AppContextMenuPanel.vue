@@ -14,6 +14,8 @@ const props = withDefaults(
     position: MenuAnchorPosition
     /** 子菜单相对父项的水平翻转参考边界（父项左缘）；仅子菜单传入。 */
     parentLeft?: number
+    /** 父级子菜单已向左翻转展开时为 true，本层优先继续向左展开以避免跳回盖住根菜单。 */
+    preferLeft?: boolean
     /** 层级深度（0 = 根菜单）。 */
     depth?: number
     /** 打开后自动把键盘焦点落到首个可用项。 */
@@ -21,6 +23,7 @@ const props = withDefaults(
   }>(),
   {
     parentLeft: undefined,
+    preferLeft: false,
     depth: 0,
     autoFocus: false,
   },
@@ -39,6 +42,7 @@ const subPanelRef = ref<{ closeDeepestSubmenu: () => boolean } | null>(null)
 const left = ref(props.position.x)
 const top = ref(props.position.y)
 const positioned = ref(false)
+const expandedLeft = ref(false)
 
 const openSubIndex = ref<number | null>(null)
 const subPosition = ref<MenuAnchorPosition>({ x: 0, y: 0 })
@@ -105,11 +109,17 @@ function reposition() {
     }
     y = Math.max(VIEWPORT_MARGIN, y)
   } else {
-    // 子菜单：默认贴父项右侧展开，右侧放不下时向父项左侧翻转
-    if (x + rect.width > vw - VIEWPORT_MARGIN && props.parentLeft !== undefined) {
+    // 子菜单：默认贴父项右侧展开；若父级已向左翻转则优先继续向左展开，避免三级菜单跳回盖住根菜单
+    if (props.preferLeft && props.parentLeft !== undefined) {
+      const leftCandidate = props.parentLeft - rect.width + 2
+      if (leftCandidate >= VIEWPORT_MARGIN || x + rect.width > vw - VIEWPORT_MARGIN) {
+        x = leftCandidate
+      }
+    } else if (x + rect.width > vw - VIEWPORT_MARGIN && props.parentLeft !== undefined) {
       x = props.parentLeft - rect.width + 2
     }
     x = Math.max(VIEWPORT_MARGIN, Math.min(x, Math.max(VIEWPORT_MARGIN, vw - rect.width - VIEWPORT_MARGIN)))
+    expandedLeft.value = props.parentLeft !== undefined && x < props.parentLeft
     if (y + rect.height > vh - VIEWPORT_MARGIN) {
       y = Math.max(VIEWPORT_MARGIN, vh - rect.height - VIEWPORT_MARGIN)
     }
@@ -365,6 +375,7 @@ onUnmounted(() => {
       :items="(items[openSubIndex] as Extract<AppMenuItem, { type: 'submenu' }>).items"
       :position="subPosition"
       :parent-left="subParentLeft"
+      :prefer-left="expandedLeft"
       :depth="depth + 1"
       :auto-focus="subAutoFocus"
       @mouseenter="onSubmenuMouseEnter"

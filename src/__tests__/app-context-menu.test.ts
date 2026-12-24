@@ -354,4 +354,76 @@ describe('useAppContextMenu & AppContextMenu', () => {
     window.removeEventListener('keydown', windowKeydown)
     wrapper.unmount()
   })
+
+  it('三级子菜单在父级向左翻转后继续向左展开，不跳回右侧盖住根菜单', async () => {
+    const origInnerWidth = window.innerWidth
+    Object.defineProperty(window, 'innerWidth', { value: 750, configurable: true })
+
+    // 模拟菜单面板宽度 160px、按钮跟随其所在面板位置
+    const origGetRect = HTMLElement.prototype.getBoundingClientRect
+    const rectSpy = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      if (this.classList.contains('app-ctx-menu')) {
+        const left = parseFloat(this.style.left || '0') || 0
+        const top = parseFloat(this.style.top || '0') || 0
+        return { left, top, right: left + 160, bottom: top + 120, width: 160, height: 120, x: left, y: top, toJSON: () => ({}) } as DOMRect
+      }
+      if (this.classList.contains('app-ctx-item')) {
+        const menu = this.closest('.app-ctx-menu') as HTMLElement | null
+        const left = parseFloat(menu?.style.left || '0') || 0
+        const top = parseFloat(menu?.style.top || '0') || 0
+        return { left, top: top + 8, right: left + 160, bottom: top + 36, width: 160, height: 28, x: left, y: top + 8, toJSON: () => ({}) } as DOMRect
+      }
+      return origGetRect.call(this)
+    })
+
+    const wrapper = mount(AppContextMenu, { attachTo: document.body })
+    try {
+      await popupContextMenu(
+        [
+          {
+            type: 'submenu',
+            id: 'lvl1',
+            text: '源设置',
+            items: [
+              {
+                type: 'submenu',
+                id: 'lvl2',
+                text: '轮询间隔',
+                items: [{ id: 'opt', text: '每 15 分钟', action: () => {} }],
+              },
+            ],
+          },
+        ],
+        { position: { x: 560, y: 100 } },
+      )
+      await nextTick()
+      await nextTick()
+
+      const rootMenu = document.body.querySelectorAll<HTMLElement>('.app-ctx-menu')[0]
+      const rootLeft = parseFloat(rootMenu.style.left)
+      expect(rootLeft).toBe(560)
+
+      // 展开二级菜单（右侧 560+160+160 > 742，应向左翻转至根菜单左侧）
+      rootMenu.querySelector<HTMLButtonElement>(':scope > .app-ctx-item')!.click()
+      await nextTick()
+      await nextTick()
+      await nextTick()
+      const sub1 = document.body.querySelectorAll<HTMLElement>('.app-ctx-menu')[1]
+      const sub1Left = parseFloat(sub1.style.left)
+      expect(sub1Left).toBeLessThan(rootLeft)
+
+      // 展开三级菜单（父级已向左翻转，三级应继续向左展开而不是跳回覆盖 rootMenu）
+      sub1.querySelector<HTMLButtonElement>(':scope > .app-ctx-item')!.click()
+      await nextTick()
+      await nextTick()
+      await nextTick()
+      const sub2 = document.body.querySelectorAll<HTMLElement>('.app-ctx-menu')[2]
+      const sub2Left = parseFloat(sub2.style.left)
+      expect(sub2Left).toBeLessThan(sub1Left)
+    } finally {
+      rectSpy.mockRestore()
+      Object.defineProperty(window, 'innerWidth', { value: origInnerWidth, configurable: true })
+      wrapper.unmount()
+    }
+  })
 })
