@@ -625,6 +625,10 @@ impl SourceAdapter for BilibiliAdapter {
         Some("哔哩哔哩")
     }
 
+    fn notification_source_label_for_locale(&self, locale: &str) -> Option<String> {
+        Some(crate::i18n::translate("source.type_bilibili", locale))
+    }
+
     fn notification_show_tag(&self) -> bool {
         false
     }
@@ -1027,6 +1031,14 @@ mod tests {
     #[test]
     fn test_notification_source_label() {
         assert_eq!(BilibiliAdapter.notification_source_label(), Some("哔哩哔哩"));
+        assert_eq!(
+            BilibiliAdapter.notification_source_label_for_locale("zh-CN").as_deref(),
+            Some("哔哩哔哩")
+        );
+        assert_eq!(
+            BilibiliAdapter.notification_source_label_for_locale("en-US").as_deref(),
+            Some("Bilibili")
+        );
     }
 
     #[test]

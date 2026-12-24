@@ -68,6 +68,7 @@ pub async fn update_settings(
         .await;
         return Err(format!("err.local_api_apply_failed|{e}"));
     }
+    crate::tray::refresh_tray_menu_locale(&app);
     Ok(())
 }
 

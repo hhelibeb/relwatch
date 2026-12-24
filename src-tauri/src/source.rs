@@ -270,6 +270,11 @@ pub trait SourceAdapter: Send + Sync {
         None
     }
 
+    /// 按当前界面语言返回通知来源前缀标签（默认复用 `notification_source_label`）。
+    fn notification_source_label_for_locale(&self, _locale: &str) -> Option<String> {
+        self.notification_source_label().map(str::to_string)
+    }
+
     fn notification_show_tag(&self) -> bool {
         true
     }

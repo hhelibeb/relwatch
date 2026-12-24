@@ -38,6 +38,32 @@ fn get_dict(locale: &str) -> &'static HashMap<&'static str, &'static str> {
     }
 }
 
+/// 从数据库读取当前界面语言设置；做 trim 与白名单校验，缺失或无效时回退系统默认语言。
+pub fn current_locale(conn: &rusqlite::Connection) -> String {
+    crate::db::settings::get_setting(conn, crate::db::settings::KEY_LANGUAGE)
+        .ok()
+        .flatten()
+        .map(|s| s.trim().to_string())
+        .filter(|s| matches!(s.as_str(), "zh-CN" | "en-US"))
+        .unwrap_or_else(crate::db::settings::get_default_language)
+}
+
+/// 从连接池读取当前界面语言设置；取连接失败时回退系统默认语言。
+pub fn current_locale_from_pool(pool: &crate::db::DbPool) -> String {
+    pool.get()
+        .ok()
+        .map(|conn| current_locale(&conn))
+        .unwrap_or_else(crate::db::settings::get_default_language)
+}
+
+/// 查表翻译静态文案（无占位符）；未命中返回原 key。
+pub fn translate(key: &str, locale: &str) -> String {
+    get_dict(locale)
+        .get(key)
+        .map(|s| (*s).to_string())
+        .unwrap_or_else(|| key.to_string())
+}
+
 /// 翻译 action 占位符
 fn resolve_action(text: &str, action_val: &str, dict: &HashMap<&'static str, &'static str>) -> String {
     let ak = action_to_key(action_val);
@@ -508,5 +534,18 @@ mod tests {
         let dict = zh_cn();
         // 非 err.* 文本应返回原始字符串
         assert_eq!(translate_error_str("some random text", dict), "some random text");
+    }
+
+    #[test]
+    fn test_current_locale_trims_and_validates() {
+        let conn = crate::db::init::init_memory_db().unwrap();
+        crate::db::settings::set_setting(&conn, crate::db::settings::KEY_LANGUAGE, " zh-CN ").unwrap();
+        assert_eq!(current_locale(&conn), "zh-CN");
+
+        crate::db::settings::set_setting(&conn, crate::db::settings::KEY_LANGUAGE, " en-US ").unwrap();
+        assert_eq!(current_locale(&conn), "en-US");
+
+        crate::db::settings::set_setting(&conn, crate::db::settings::KEY_LANGUAGE, "fr-FR").unwrap();
+        assert_eq!(current_locale(&conn), crate::db::settings::get_default_language());
     }
 }

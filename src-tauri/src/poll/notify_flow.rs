@@ -12,17 +12,23 @@ pub(super) async fn collect_pending_and_notify(
     // 读 pending + muted 并把本轮 pending 批量标记已通知，收在同一次取连接里；
     // 同步 DB 调用收笼进 spawn_blocking，避免在 async 上下文阻塞 tokio worker。
     let pool = db_pool.clone();
-    let (pending, muted_source_ids): (
+    let (pending, muted_source_ids, locale): (
         Vec<db::releases::ReleaseInfo>,
         std::collections::HashSet<i64>,
+        String,
     ) = tokio::task::spawn_blocking(move || {
         let conn = match pool.get() {
             Ok(c) => c,
             Err(e) => {
                 log::error!("err.db_lock|{}", e);
-                return (Vec::new(), std::collections::HashSet::new());
+                return (
+                    Vec::new(),
+                    std::collections::HashSet::new(),
+                    crate::db::settings::get_default_language(),
+                );
             }
         };
+        let locale = crate::i18n::current_locale(&conn);
         let pending = db::releases::get_pending_releases(&conn).unwrap_or_default();
         // 批量标记已通知：本轮 pending 全部置 last_notified_at，避免 N 次取连接
         for release in &pending {
@@ -32,12 +38,16 @@ pub(super) async fn collect_pending_and_notify(
             .unwrap_or_default()
             .into_iter()
             .collect();
-        (pending, muted_source_ids)
+        (pending, muted_source_ids, locale)
     })
     .await
     .unwrap_or_else(|e| {
         log::error!("collect_pending spawn_blocking panic: {}", e);
-        (Vec::new(), std::collections::HashSet::new())
+        (
+            Vec::new(),
+            std::collections::HashSet::new(),
+            crate::db::settings::get_default_language(),
+        )
     });
 
     // 派发桌面通知。Pending here means unread and eligible now, including expired snoozes.
@@ -61,7 +71,10 @@ pub(super) async fn collect_pending_and_notify(
                 )
             })
             .unwrap_or_else(|| release.owner.clone());
-        let notify_owner = match adapter.as_ref().and_then(|a| a.notification_source_label()) {
+        let notify_owner = match adapter
+            .as_ref()
+            .and_then(|a| a.notification_source_label_for_locale(&locale))
+        {
             Some(label) => format!("{} / {}", label, display_name),
             None => display_name,
         };

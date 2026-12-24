@@ -76,12 +76,19 @@ pub(crate) fn activate_agent_session_window(app: &AppHandle, session_key: &str) 
     crate::db::usage::record_event_buffered(&state.db, "notify.automation_click");
 }
 
-pub(crate) fn automation_notification_title(rule_name: &str, success: bool) -> String {
-    if success {
-        format!("自动化完成 · {}", rule_name)
+pub(crate) fn current_app_locale(app: &AppHandle) -> String {
+    let state = app.state::<crate::types::AppState>();
+    crate::i18n::current_locale_from_pool(&state.db)
+}
+
+pub(crate) fn automation_notification_title(rule_name: &str, success: bool, locale: &str) -> String {
+    let key = if success {
+        "notify.automation_done"
     } else {
-        format!("自动化失败 · {}", rule_name)
-    }
+        "notify.automation_failed"
+    };
+    // 直接替换 `{name}`，避免规则名包含 `setting.xxx` 时被 `i18n::render` 二次展开
+    crate::i18n::translate(key, locale).replace("{name}", rule_name)
 }
 
 pub(crate) fn automation_notification_body(
@@ -160,8 +167,13 @@ pub(crate) fn notification_title(owner: &str, repo: &str) -> String {
 }
 
 /// 通知正文：`tag - name`；tag 为空（视频源 videoId/bvid 对用户无意义，标题即正文）时
-/// 仅显示 name。带重要度时追加中文 label（后端 ai_importance 存中文枚举）。
-pub(crate) fn notification_body(tag: &str, name: &str, importance: Option<&str>) -> String {
+/// 仅显示 name。带重要度时按当前界面语言追加本地化 label。
+pub(crate) fn notification_body(
+    tag: &str,
+    name: &str,
+    importance: Option<&str>,
+    locale: &str,
+) -> String {
     let base = if tag.is_empty() {
         name.to_string()
     } else {
@@ -169,11 +181,12 @@ pub(crate) fn notification_body(tag: &str, name: &str, importance: Option<&str>)
     };
     match importance {
         Some(imp) => {
-            let label = match imp {
-                "大" => "重要度: 🔴 大",
-                "中" => "重要度: 🟡 中",
-                _ => "重要度: 🟢 小",
+            let key = match imp {
+                "大" | "high" => "notify.importance_high",
+                "中" | "medium" => "notify.importance_medium",
+                _ => "notify.importance_low",
             };
+            let label = crate::i18n::translate(key, locale);
             format!("{}  |  {}", base, label)
         }
         None => base,
@@ -347,14 +360,18 @@ mod inner {
         let rid = release_id;
 
         let result = (|| -> Result<(), Box<dyn std::error::Error>> {
+            let locale = crate::notify::current_app_locale(app);
             let title = crate::notify::notification_title(&owner, &repo);
-            let body = crate::notify::notification_body(&tag, &name, importance.as_deref());
+            let body = crate::notify::notification_body(&tag, &name, importance.as_deref(), &locale);
+            let go_label = crate::i18n::translate("notify.action_go", &locale);
+            let ignore_label = crate::i18n::translate("notify.action_ignore", &locale);
+            let snooze_label = crate::i18n::translate("notify.action_snooze", &locale);
             let toast = Toast::new(crate::notify::WINDOWS_AUMID)
                 .title(&title)
                 .text1(&body)
-                .add_button("前往", &format!("go:{}", rid))
-                .add_button("忽略", &format!("ignore:{}", rid))
-                .add_button("稍后提醒", &format!("snooze:{}", rid))
+                .add_button(&go_label, &format!("go:{}", rid))
+                .add_button(&ignore_label, &format!("ignore:{}", rid))
+                .add_button(&snooze_label, &format!("snooze:{}", rid))
                 .on_activated(move |action| {
                     log::info!("通知回调: {:?}", action);
                     match action.as_deref() {
@@ -394,7 +411,8 @@ mod inner {
         ensure_com();
         let app_handle = app.clone();
         let sk = session_key.clone();
-        let title = crate::notify::automation_notification_title(&rule_name, success);
+        let locale = crate::notify::current_app_locale(app);
+        let title = crate::notify::automation_notification_title(&rule_name, success, &locale);
         let body = crate::notify::automation_notification_body(
             &source_name,
             &release_title,
@@ -432,8 +450,13 @@ mod inner {
         name: String,
         importance: Option<String>,
     ) {
+        let locale = crate::notify::current_app_locale(app);
         let title = crate::notify::notification_title(&owner, &repo);
-        let body = crate::notify::notification_body(&tag, &name, importance.as_deref());
+        let body = crate::notify::notification_body(&tag, &name, importance.as_deref(), &locale);
+        let open_label = crate::i18n::translate("notify.action_open", &locale);
+        let go_label = crate::i18n::translate("notify.action_go", &locale);
+        let ignore_label = crate::i18n::translate("notify.action_ignore", &locale);
+        let snooze_label = crate::i18n::translate("notify.action_snooze", &locale);
 
         let handle = match notify_rust::Notification::new()
             .summary(&title)
@@ -442,10 +465,10 @@ mod inner {
             // XDG 规范下点击通知主体发出的是 ActionInvoked("default")，
             // notify-rust 将其映射为回调字符串 "default"。该 action 必须显式注册，
             // 否则服务器不会为主体点击投递（现有 __closed 分支接不到任何东西）。
-            .action("default", "打开")
-            .action("go", "前往")
-            .action("ignore", "忽略")
-            .action("snooze", "稍后提醒")
+            .action("default", &open_label)
+            .action("go", &go_label)
+            .action("ignore", &ignore_label)
+            .action("snooze", &snooze_label)
             .show()
         {
             Ok(h) => h,
@@ -504,7 +527,9 @@ mod inner {
         success: bool,
         error: Option<String>,
     ) {
-        let title = crate::notify::automation_notification_title(&rule_name, success);
+        let locale = crate::notify::current_app_locale(app);
+        let title = crate::notify::automation_notification_title(&rule_name, success, &locale);
+        let view_label = crate::i18n::translate("notify.action_view", &locale);
         let body = crate::notify::automation_notification_body(
             &source_name,
             &release_title,
@@ -515,7 +540,7 @@ mod inner {
             .summary(&title)
             .body(&body)
             .appname("RelWatch")
-            .action("default", "查看")
+            .action("default", &view_label)
             .show()
         else {
             return;
@@ -563,8 +588,9 @@ mod inner {
                 .replace('\r', " ")
         }
 
+        let locale = crate::notify::current_app_locale(app);
         let title = crate::notify::notification_title(&owner, &repo);
-        let body = crate::notify::notification_body(&tag, &name, importance.as_deref());
+        let body = crate::notify::notification_body(&tag, &name, importance.as_deref(), &locale);
 
         let script = format!(
             r#"display notification "{}" with title "{}" subtitle "RelWatch""#,
@@ -587,7 +613,7 @@ mod inner {
     }
 
     pub fn send_automation_notification(
-        _app: &AppHandle,
+        app: &AppHandle,
         _session_key: String,
         rule_name: String,
         source_name: String,
@@ -602,7 +628,8 @@ mod inner {
                 .replace('\n', " ")
                 .replace('\r', " ")
         };
-        let title = crate::notify::automation_notification_title(&rule_name, success);
+        let locale = crate::notify::current_app_locale(app);
+        let title = crate::notify::automation_notification_title(&rule_name, success, &locale);
         let body = crate::notify::automation_notification_body(
             &source_name,
             &release_title,
@@ -713,19 +740,19 @@ mod tests {
 
     #[test]
     fn notification_body_without_importance() {
-        assert_eq!(notification_body("v1.0.0", "Release v1", None), "v1.0.0 - Release v1");
+        assert_eq!(notification_body("v1.0.0", "Release v1", None, "zh-CN"), "v1.0.0 - Release v1");
     }
 
     #[test]
     fn notification_body_empty_tag_name_only() {
         // 视频源 tag（videoId/bvid）无意义 → 正文仅显示视频标题
-        assert_eq!(notification_body("", "视频标题", None), "视频标题");
+        assert_eq!(notification_body("", "视频标题", None, "zh-CN"), "视频标题");
     }
 
     #[test]
     fn notification_body_empty_tag_with_importance() {
         assert_eq!(
-            notification_body("", "视频标题", Some("大")),
+            notification_body("", "视频标题", Some("大"), "zh-CN"),
             "视频标题  |  重要度: 🔴 大"
         );
     }
@@ -733,38 +760,70 @@ mod tests {
     #[test]
     fn notification_body_importance_high() {
         assert_eq!(
-            notification_body("v1.0.0", "Release v1", Some("大")),
+            notification_body("v1.0.0", "Release v1", Some("大"), "zh-CN"),
             "v1.0.0 - Release v1  |  重要度: 🔴 大"
+        );
+        assert_eq!(
+            notification_body("v1.0.0", "Release v1", Some("大"), "en-US"),
+            "v1.0.0 - Release v1  |  Importance: 🔴 High"
         );
     }
 
     #[test]
     fn notification_body_importance_medium() {
         assert_eq!(
-            notification_body("v1.0.0", "Release v1", Some("中")),
+            notification_body("v1.0.0", "Release v1", Some("中"), "zh-CN"),
             "v1.0.0 - Release v1  |  重要度: 🟡 中"
+        );
+        assert_eq!(
+            notification_body("v1.0.0", "Release v1", Some("中"), "en-US"),
+            "v1.0.0 - Release v1  |  Importance: 🟡 Medium"
         );
     }
 
     #[test]
     fn notification_body_importance_low_and_unknown_fallback() {
         assert_eq!(
-            notification_body("v1.0.0", "Release v1", Some("小")),
+            notification_body("v1.0.0", "Release v1", Some("小"), "zh-CN"),
             "v1.0.0 - Release v1  |  重要度: 🟢 小"
+        );
+        assert_eq!(
+            notification_body("v1.0.0", "Release v1", Some("小"), "en-US"),
+            "v1.0.0 - Release v1  |  Importance: 🟢 Low"
         );
         // 未知重要度值兜底为“小”
         assert_eq!(
-            notification_body("v1.0.0", "Release v1", Some("未知")),
+            notification_body("v1.0.0", "Release v1", Some("未知"), "zh-CN"),
             "v1.0.0 - Release v1  |  重要度: 🟢 小"
+        );
+    }
+
+    #[test]
+    fn automation_notification_title_localized() {
+        assert_eq!(
+            automation_notification_title("Digest", true, "zh-CN"),
+            "自动化完成 · Digest"
+        );
+        assert_eq!(
+            automation_notification_title("Digest", false, "zh-CN"),
+            "自动化失败 · Digest"
+        );
+        assert_eq!(
+            automation_notification_title("Digest", true, "en-US"),
+            "Automation completed · Digest"
+        );
+        assert_eq!(
+            automation_notification_title("Digest", false, "en-US"),
+            "Automation failed · Digest"
         );
     }
 
     #[test]
     fn notification_body_escapes_nothing_but_keeps_empty_fields() {
         // tag/name 为空时保留占位格式（不 panic、不吞字段）；tag 空则仅显示 name
-        assert_eq!(notification_body("", "", None), "");
-        assert_eq!(notification_body("", "Release v1", None), "Release v1");
-        assert_eq!(notification_body("v1.0.0", "", None), "v1.0.0 - ");
+        assert_eq!(notification_body("", "", None, "zh-CN"), "");
+        assert_eq!(notification_body("", "Release v1", None, "zh-CN"), "Release v1");
+        assert_eq!(notification_body("v1.0.0", "", None, "zh-CN"), "v1.0.0 - ");
     }
 
     #[test]

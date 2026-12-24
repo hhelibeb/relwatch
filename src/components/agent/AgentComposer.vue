@@ -207,7 +207,7 @@ useOverlayEscape({
           @click="agent.pickEntity('source', s.id)"
         >
           <span class="agent-ws-menu-main">{{ agent.sourceDisplayName(s) }}</span>
-          <span class="agent-ws-menu-sub">{{ s.source_type }} · 监控源 #{{ s.id }}</span>
+          <span class="agent-ws-menu-sub">{{ s.source_type }} · {{ t('agent.mention_source_sub', String(s.id)) }}</span>
         </button>
       </template>
       <template v-if="filteredReleases.length">

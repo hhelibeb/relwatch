@@ -1074,6 +1074,7 @@ async fn test_collect_pending_video_sources_readable_notification() {
     let (yt_id, bili_id) = {
         let conn = pool.get().unwrap();
         db::settings::set_setting(&conn, db::settings::KEY_CHECK_PRERELEASES, "false").unwrap();
+        db::settings::set_setting(&conn, db::settings::KEY_LANGUAGE, "zh-CN").unwrap();
         let yt = db::sources::add_source(&conn, "youtube", "UCabc123", "", "某频道名").unwrap();
         let bili = db::sources::add_source(&conn, "bilibili", "123456", "", "某UP主").unwrap();
         let yt_id = db::releases::insert_release(
@@ -1103,7 +1104,7 @@ async fn test_collect_pending_video_sources_readable_notification() {
     assert_eq!(yt.tag, "");
     assert_eq!(yt.name, "某视频标题");
     assert_eq!(crate::notify::notification_title(&yt.owner, &yt.repo), "YouTube / 某频道名");
-    assert_eq!(crate::notify::notification_body(&yt.tag, &yt.name, None), "某视频标题");
+    assert_eq!(crate::notify::notification_body(&yt.tag, &yt.name, None, "zh-CN"), "某视频标题");
     // B 站：标题为「哔哩哔哩 / UP主名」（非 UID），正文仅视频标题（无 bvid）
     let bili = params
         .iter()
@@ -1115,7 +1116,27 @@ async fn test_collect_pending_video_sources_readable_notification() {
         crate::notify::notification_title(&bili.owner, &bili.repo),
         "哔哩哔哩 / 某UP主"
     );
-    assert_eq!(crate::notify::notification_body(&bili.tag, &bili.name, None), "B站视频标题");
+    assert_eq!(crate::notify::notification_body(&bili.tag, &bili.name, None, "zh-CN"), "B站视频标题");
+}
+
+#[tokio::test]
+async fn test_collect_pending_bilibili_label_follows_english_locale() {
+    let pool = crate::db::init::init_memory_pool().unwrap();
+    let bili_id = {
+        let conn = pool.get().unwrap();
+        db::settings::set_setting(&conn, db::settings::KEY_LANGUAGE, "en-US").unwrap();
+        let bili = db::sources::add_source(&conn, "bilibili", "123456", "", "Creator").unwrap();
+        db::releases::insert_release(
+            &conn, bili, "BV1xx411c7mD", "Video Title",
+            "https://www.bilibili.com/video/BV1xx411c7mD", "2024-01-02T00:00:00Z", false, None,
+        ).unwrap()
+    };
+
+    let emitter = crate::types::NoopEmitter::new();
+    let _ = collect_pending_and_notify(&pool, &emitter, &[bili_id], false).await;
+    let params = emitter.params();
+    assert_eq!(params.len(), 1);
+    assert_eq!(params[0].owner, "Bilibili / Creator");
 }
 
 /// GitHub（默认能力）：通知标题仍为 owner / repo，正文保留 tag - name。
@@ -1138,7 +1159,7 @@ async fn test_collect_pending_github_notification_keeps_tag() {
     assert_eq!(params[0].repo, "r");
     assert_eq!(params[0].tag, "v1");
     assert_eq!(crate::notify::notification_title(&params[0].owner, &params[0].repo), "o / r");
-    assert_eq!(crate::notify::notification_body(&params[0].tag, &params[0].name, None), "v1 - v1");
+    assert_eq!(crate::notify::notification_body(&params[0].tag, &params[0].name, None, "zh-CN"), "v1 - v1");
 }
 
 /// 通知派发阶段对全部 pending 都触发；new_releases 仅按 new_ids 子集过滤。

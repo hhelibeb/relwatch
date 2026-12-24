@@ -34,6 +34,62 @@ fn record_tray_usage(app: &tauri::AppHandle, key: &str) {
     crate::db::usage::record_event_buffered(&state.db, key);
 }
 
+fn build_native_tray_menu(
+    app: &tauri::AppHandle,
+    locale: &str,
+) -> Result<tauri::menu::Menu<tauri::Wry>, Box<dyn std::error::Error>> {
+    let sources =
+        MenuItemBuilder::with_id("tray_sources", crate::i18n::translate("tab.sources", locale))
+            .build(app)?;
+    let releases =
+        MenuItemBuilder::with_id("tray_releases", crate::i18n::translate("tab.releases", locale))
+            .build(app)?;
+    let settings =
+        MenuItemBuilder::with_id("tray_settings", crate::i18n::translate("tab.settings", locale))
+            .build(app)?;
+    let check_now =
+        MenuItemBuilder::with_id("tray_check_now", crate::i18n::translate("app.check_now", locale))
+            .build(app)?;
+    let quit = MenuItemBuilder::with_id("quit", crate::i18n::translate("tray.quit", locale))
+        .build(app)?;
+    // 仅 debug 构建：手动触发一条通知，用于验证「点击通知主体」链路
+    // （Windows 上该行为无法自动断言，必须真人点击一次）
+    #[cfg(debug_assertions)]
+    let test_notification = MenuItemBuilder::with_id(
+        "tray_test_notification",
+        crate::i18n::translate("tray.test_notification", locale),
+    )
+    .build(app)?;
+
+    // 用 shadowing 而非 mut：release 下 debug_assertions 为 false，
+    // 若声明 mut 会出现 unused_mut 警告（dev clippy 测不到，release 构建会红）
+    let menu = MenuBuilder::new(app)
+        .item(&sources)
+        .item(&releases)
+        .item(&settings)
+        .separator()
+        .item(&check_now);
+    #[cfg(debug_assertions)]
+    let menu = menu.separator().item(&test_notification);
+    let menu = menu.separator().item(&quit).build()?;
+    Ok(menu)
+}
+
+/// 切换界面语言后同步刷新原生系统托盘菜单（Windows 自绘菜单按当前前端 i18n 渲染，无需此路径）。
+pub fn refresh_tray_menu_locale(app: &tauri::AppHandle) {
+    if crate::tray_menu::is_custom_tray_menu_enabled() {
+        return;
+    }
+    let Some(tray) = app.tray_by_id("main-tray") else {
+        return;
+    };
+    let state = app.state::<AppState>();
+    let locale = crate::i18n::current_locale_from_pool(&state.db);
+    if let Ok(menu) = build_native_tray_menu(app, &locale) {
+        let _ = tray.set_menu(Some(menu));
+    }
+}
+
 pub fn create_tray(app: &tauri::AppHandle) -> Result<(), Box<dyn std::error::Error>> {
     let icon = cached_tray_icon(false)
         .or_else(|| app.default_window_icon().cloned())
@@ -91,29 +147,9 @@ pub fn create_tray(app: &tauri::AppHandle) -> Result<(), Box<dyn std::error::Err
     let _tray = if use_custom_menu {
         builder.build(app)?
     } else {
-        let sources = MenuItemBuilder::with_id("tray_sources", "监控源").build(app)?;
-        let releases = MenuItemBuilder::with_id("tray_releases", "版本列表").build(app)?;
-        let settings = MenuItemBuilder::with_id("tray_settings", "设置").build(app)?;
-        let check_now = MenuItemBuilder::with_id("tray_check_now", "立即检查").build(app)?;
-        let quit = MenuItemBuilder::with_id("quit", "退出").build(app)?;
-        // 仅 debug 构建：手动触发一条通知，用于验证「点击通知主体」链路
-        // （Windows 上该行为无法自动断言，必须真人点击一次）
-        #[cfg(debug_assertions)]
-        let test_notification =
-            MenuItemBuilder::with_id("tray_test_notification", "发送测试通知（debug）")
-                .build(app)?;
-
-        // 用 shadowing 而非 mut：release 下 debug_assertions 为 false，
-        // 若声明 mut 会出现 unused_mut 警告（dev clippy 测不到，release 构建会红）
-        let menu = MenuBuilder::new(app)
-            .item(&sources)
-            .item(&releases)
-            .item(&settings)
-            .separator()
-            .item(&check_now);
-        #[cfg(debug_assertions)]
-        let menu = menu.separator().item(&test_notification);
-        let menu = menu.separator().item(&quit).build()?;
+        let state = app.state::<AppState>();
+        let locale = crate::i18n::current_locale_from_pool(&state.db);
+        let menu = build_native_tray_menu(app, &locale)?;
         builder.menu(&menu).build(app)?
     };
 
