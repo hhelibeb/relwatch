@@ -152,6 +152,10 @@ export const commands = {
 	installLocalApiCli: () => __TAURI_INVOKE<InstallCliResult>("install_local_api_cli"),
 	setLocalApiCliWindowsPath: (enabled: boolean) => __TAURI_INVOKE<WindowsPathResult>("set_local_api_cli_windows_path", { enabled }),
 	exportLocalApiSkill: () => __TAURI_INVOKE<string>("export_local_api_skill"),
+	hideTrayMenuWindow: () => __TAURI_INVOKE<void>("hide_tray_menu_window"),
+	/**  前端菜单渲染完成后上报窗口内容尺寸（根 CSS 逻辑像素，含 CSS zoom），贴合窗口并二次定位。 */
+	syncTrayMenuSize: (width: number, height: number) => __TAURI_INVOKE<void>("sync_tray_menu_size", { width, height }),
+	runTrayMenuAction: (id: string) => __TAURI_INVOKE<void>("run_tray_menu_action", { id }),
 };
 
 /** Events */
@@ -169,6 +173,7 @@ export const events = {
 	releaseTranslateChunk: makeEvent<ReleaseTranslateChunk>("release-translate-chunk"),
 	sourceAutoDisabled: makeEvent<SourceAutoDisabled>("source-auto-disabled"),
 	sourcesChanged: makeEvent<SourcesChanged>("sources-changed"),
+	trayMenuShow: makeEvent<TrayMenuShow>("tray-menu-show"),
 };
 
 /* Types */
@@ -837,6 +842,9 @@ export type TestDeepseekPayload = {
 	proxyUrl: string | null,
 	proxyMode: string | null,
 };
+
+/**  托盘菜单弹出请求事件（payload 固定为 `()`），由后端定向发给托盘菜单窗口。 */
+export type TrayMenuShow = null;
 
 /**
  *  检查更新的返回结构，字段与 tauri-plugin-updater 内部的 `commands::Metadata` 一致

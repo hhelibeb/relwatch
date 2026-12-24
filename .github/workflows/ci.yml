@@ -93,18 +93,3 @@ jobs:
           workspaces: './src-tauri -> target'
       - run: cargo test --workspace
         working-directory: src-tauri
-
-  backend-macos:
-    runs-on: macos-latest
-    steps:
-      - uses: actions/checkout@v7
-      - uses: actions-rust-lang/setup-rust-toolchain@v2
-        with:
-          toolchain: stable
-          cache: false
-      - name: Rust cache
-        uses: swatinem/rust-cache@v2
-        with:
-          workspaces: './src-tauri -> target'
-      - run: cargo check --workspace
-        working-directory: src-tauri

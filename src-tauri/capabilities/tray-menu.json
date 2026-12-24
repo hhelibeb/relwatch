@@ -1,0 +1,11 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "tray-menu-window",
+  "description": "minimal capability for the local tray context menu window: core IPC and events only",
+  "windows": [
+    "tray-menu"
+  ],
+  "permissions": [
+    "core:default"
+  ]
+}
