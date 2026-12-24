@@ -200,9 +200,11 @@ static ADAPTERS: OnceLock<Vec<(&'static str, AdapterFactory)>> = OnceLock::new()
 fn adapters() -> &'static [(&'static str, AdapterFactory)] {
     ADAPTERS.get_or_init(|| {
         vec![
-            ("github", || Box::new(crate::adapters::github::GithubAdapter)),
+            ("github", || {
+                Box::new(crate::adapters::github::GithubAdapter::default())
+            }),
             ("huggingface", || {
-                Box::new(crate::adapters::huggingface::HuggingFaceAdapter)
+                Box::new(crate::adapters::huggingface::HuggingFaceAdapter::default())
             }),
             ("youtube", || Box::new(crate::adapters::youtube::YoutubeAdapter)),
             ("bilibili", || Box::new(crate::adapters::bilibili::BilibiliAdapter)),
@@ -242,6 +244,16 @@ pub trait SourceAdapter: Send + Sync {
     }
 
     fn refresh_description_after_check(&self) -> bool {
+        false
+    }
+
+    /// 常规增量轮询时是否支持单页全为新条目后自动向后补翻（默认 false；GitHub/HuggingFace 返回 true）。
+    fn supports_incremental_backfill(&self) -> bool {
+        false
+    }
+
+    /// 取出最近一次 `fetch_with_db` 是否触发增量自动补翻截断（消费后重置）。
+    fn take_incremental_truncated(&self, _source_id: i64) -> bool {
         false
     }
 
@@ -374,6 +386,63 @@ pub fn get_adapter(source_type: &str) -> Result<Box<dyn SourceAdapter>, SourceEr
         .find(|(t, _)| *t == source_type)
         .map(|(_, factory)| factory())
         .ok_or_else(|| SourceError::unsupported_source(source_type))
+}
+
+/// 异步读取源已持久化的 HTTP 条件请求缓存 `(etag, last_modified)`。
+pub(crate) async fn load_feed_cache_async(
+    db: &crate::db::DbPool,
+    source_id: i64,
+) -> (Option<String>, Option<String>) {
+    let db_read = db.clone();
+    tokio::task::spawn_blocking(move || {
+        db_read
+            .get()
+            .ok()
+            .and_then(|conn| crate::db::sources::get_feed_cache(&conn, source_id).ok())
+            .unwrap_or((None, None))
+    })
+    .await
+    .unwrap_or((None, None))
+}
+
+/// 增量自动补翻判定：按页查询 DB 已有 `tag_name`，累计连续已知命中数。
+/// 达到 [`crate::db::save::KNOWN_HIT_STOP`] 即认为已接入已知区域并停止翻页；
+/// DB 异常时返回 `Err` 交给上层按检查失败重试，绝不折叠为「已触达已知区域」导致漏抓或误推进 ETag。
+pub(crate) async fn page_needs_backfill(
+    db: &crate::db::DbPool,
+    source_id: i64,
+    page_tags: Vec<String>,
+    consecutive_known_hits: &std::sync::atomic::AtomicUsize,
+) -> Result<bool, SourceError> {
+    if page_tags.is_empty() {
+        return Ok(true);
+    }
+    let db_read = db.clone();
+    let tags_for_query = page_tags.clone();
+    let existing = tokio::task::spawn_blocking(move || {
+        let conn = db_read
+            .get()
+            .map_err(|e| SourceError::raw(0, format!("err.db_lock|{e}")))?;
+        crate::db::releases::existing_tags_for_source(&conn, source_id, &tags_for_query)
+            .map_err(|e| SourceError::raw(0, e.to_ipc_string()))
+    })
+    .await
+    .map_err(|e| SourceError::raw(0, format!("err.check_task_panic|{e}")))??;
+
+    let mut hits = consecutive_known_hits.load(std::sync::atomic::Ordering::Relaxed);
+    for tag in &page_tags {
+        if existing.contains(tag) {
+            hits += 1;
+            if hits >= crate::db::save::KNOWN_HIT_STOP {
+                consecutive_known_hits.store(hits, std::sync::atomic::Ordering::Relaxed);
+                return Ok(false);
+            }
+        } else {
+            hits = 0;
+        }
+    }
+    consecutive_known_hits.store(hits, std::sync::atomic::Ordering::Relaxed);
+    Ok(true)
 }
 
 pub fn source_log_ident(

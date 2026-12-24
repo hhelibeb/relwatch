@@ -1,4 +1,4 @@
-use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::atomic::AtomicI64;
 use std::sync::Arc;
 
 use serde_json::json;
@@ -16,7 +16,7 @@ use crate::db::settings::{
     KEY_DEEPSEEK_ENABLED, KEY_DEEPSEEK_MIN_IMPORTANCE, KEY_DEEPSEEK_MODEL, KEY_DEEPSEEK_PROMPT,
     KEY_DEEPSEEK_PROXY_BYPASS, KEY_DEEPSEEK_TRANSLATE_RELEASE, KEY_ENABLE_USAGE_STATS,
     KEY_FETCH_HISTORY, KEY_FETCH_HISTORY_COUNT, KEY_FONT_SCALE, KEY_GITHUB_TOKEN, KEY_LANGUAGE,
-    KEY_LOCAL_API_MODE, KEY_LOG_RETENTION, KEY_MINIMIZE_TO_TRAY, KEY_NEXT_POLL_AT,
+    KEY_LOCAL_API_MODE, KEY_LOG_RETENTION, KEY_MINIMIZE_TO_TRAY,
     KEY_POLL_INTERVAL, KEY_SHOW_IMPORTANCE, KEY_SHOW_SOURCE_TYPE_ICONS, KEY_THEME,
     KEY_YOUTUBE_API_KEY, SETTING_SPECS,
 };
@@ -185,10 +185,20 @@ pub async fn update_settings(
             .position(|s| s.key == KEY_AUTO_START)
             .expect("KEY_AUTO_START 必须在 SETTING_SPECS 中");
         let auto_start_changed = old_values[auto_start_idx] != new_values[auto_start_idx];
+        let check_pre_idx = SETTING_SPECS
+            .iter()
+            .position(|s| s.key == KEY_CHECK_PRERELEASES)
+            .expect("KEY_CHECK_PRERELEASES 必须在 SETTING_SPECS 中");
+        let check_pre_changed = old_values[check_pre_idx] != new_values[check_pre_idx];
 
         let (interval_changed, changes) = settings::apply_settings(conn, &items)?;
         if changes.is_empty() {
             return Ok(());
+        }
+
+        if check_pre_changed {
+            // 全局预发布开关变化后清空 GitHub 条件请求缓存，避免 304 跳过本应补录的预发布版本
+            let _ = db::sources::clear_feed_cache_by_type(conn, "github");
         }
 
         db::logs::write_log_key(
@@ -199,10 +209,12 @@ pub async fn update_settings(
         );
 
         if interval_changed {
-            let next = chrono::Utc::now().timestamp() + payload.poll_interval_minutes * 60;
-            next_poll_at.store(next, Ordering::Relaxed);
-            let _ = settings::set_setting(conn, KEY_NEXT_POLL_AT, &next.to_string());
-            crate::poll::notify_poll_wake();
+            crate::poll::refresh_next_poll_at(
+                conn,
+                &next_poll_at,
+                chrono::Utc::now().timestamp(),
+                false,
+            );
         }
 
         if auto_start_changed {
@@ -372,6 +384,7 @@ async fn verify_and_save_bilibili_cookie_with_url(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::Ordering;
     use crate::db::init::init_memory_pool;
     use crate::db::settings::{KEY_PROXY_MODE, KEY_PROXY_URL};
 
@@ -482,6 +495,32 @@ mod tests {
             "none"
         );
         assert_eq!(get_setting_str(&conn, KEY_PROXY_URL, "").unwrap(), "");
+    }
+
+    #[tokio::test]
+    async fn update_settings_clears_github_feed_cache_when_check_prereleases_changes() {
+        let pool = init_memory_pool().unwrap();
+        let next_poll = Arc::new(AtomicI64::new(0));
+        let (gh_id, rss_id) = {
+            let conn = pool.get().unwrap();
+            let gh = db::sources::add_source(&conn, "github", "o", "r", "").unwrap();
+            let rss = db::sources::add_source(&conn, "rss", "https://example.com/feed.xml", "", "").unwrap();
+            db::sources::update_feed_cache(&conn, gh, Some("\"gh-etag\""), None).unwrap();
+            db::sources::update_feed_cache(&conn, rss, Some("\"rss-etag\""), None).unwrap();
+            (gh, rss)
+        };
+
+        let mut payload = get_settings(&pool).await.unwrap();
+        payload.check_prereleases = true;
+        update_settings(&pool, &next_poll, payload).await.unwrap();
+
+        let conn = pool.get().unwrap();
+        assert_eq!(db::sources::get_feed_cache(&conn, gh_id).unwrap(), (None, None));
+        assert_eq!(
+            db::sources::get_feed_cache(&conn, rss_id).unwrap().0.as_deref(),
+            Some("\"rss-etag\""),
+            "RSS 缓存不应被 check_prereleases 误清空"
+        );
     }
 
     #[tokio::test]

@@ -3,7 +3,7 @@ mod check;
 mod notify_flow;
 mod settings;
 
-use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use tauri::Manager;
 use tauri_specta::Event;
 
@@ -30,6 +30,7 @@ pub struct PollRuntime {
     pub(crate) lock: AtomicBool,
     pub(crate) running: AtomicBool,
     pub(crate) wake: tokio::sync::Notify,
+    pub(crate) schedule_epoch: AtomicU64,
     pub(crate) translation_batch_running: AtomicBool,
     pub(crate) summary_batch_running: AtomicBool,
 }
@@ -40,6 +41,7 @@ impl PollRuntime {
             lock: AtomicBool::new(false),
             running: AtomicBool::new(true),
             wake: tokio::sync::Notify::const_new(),
+            schedule_epoch: AtomicU64::new(0),
             translation_batch_running: AtomicBool::new(false),
             summary_batch_running: AtomicBool::new(false),
         }
@@ -229,19 +231,11 @@ async fn do_trigger_poll_async(
     )
     .await;
 
-    // 手动触发特有逻辑：更新 next_poll_at
+    // 手动触发特有逻辑：全部启用源刚检查完毕，按各源有效周期重算 next_poll_at 并唤醒调度器
     {
         let state = app.state::<AppState>();
         let conn = state.db.get().map_err(|e| format!("err.db_lock|{}", e))?;
-        let now = chrono::Utc::now().timestamp();
-        let interval = db::settings::get_setting(&conn, KEY_POLL_INTERVAL)
-            .ok()
-            .flatten()
-            .and_then(|v| v.parse::<i64>().ok())
-            .unwrap_or(30);
-        let next = now + interval * 60;
-        state.next_poll_at.store(next, Ordering::Relaxed);
-        let _ = db::settings::set_setting(&conn, KEY_NEXT_POLL_AT, &next.to_string());
+        refresh_next_poll_at(&conn, &state.next_poll_at, chrono::Utc::now().timestamp(), true);
     }
 
     let _ = crate::events::PollCompleted.emit(&app);
@@ -261,13 +255,14 @@ pub fn trigger_poll_async(app: tauri::AppHandle) {
     });
 }
 
-async fn do_poll_async(app: tauri::AppHandle) {
+/// 返回 `true` 表示本轮实际获取了轮询锁（无论有无到期源），`false` 表示被其它正在进行的检查占锁跳过。
+async fn do_poll_async(app: tauri::AppHandle) -> bool {
     let Ok(_guard) = acquire_lock() else {
-        return;
+        return false;
     };
 
     if !is_poll_running() {
-        return;
+        return true;
     }
 
     let (sources, settings, retention_days);
@@ -277,10 +272,16 @@ async fn do_poll_async(app: tauri::AppHandle) {
             Ok(c) => c,
             Err(e) => {
                 log::error!("err.db_lock|{}", e);
-                return;
+                return true;
             }
         };
-        sources = db::sources::list_sources(&conn).unwrap_or_default();
+        sources = match db::sources::list_sources(&conn) {
+            Ok(list) => list,
+            Err(e) => {
+                log::error!("do_poll_async list_sources failed: {}", e);
+                return true;
+            }
+        };
         settings = load_poll_settings(&conn).unwrap_or_default();
         retention_days = db::settings::get_setting(&conn, KEY_LOG_RETENTION)
             .ok()
@@ -337,10 +338,27 @@ async fn do_poll_async(app: tauri::AppHandle) {
         if let Ok(conn) = state.db.get() {
             db::logs::write_log_key(&conn, "INFO", "check.skipped", "{}");
         }
-        return;
+        return true;
     }
 
-    // 调度只读全局周期（`KEY_POLL_INTERVAL`）：每轮检查**全部**启用源。
+    let global_interval = {
+        let state = app.state::<AppState>();
+        state
+            .db
+            .get()
+            .ok()
+            .map(|conn| load_global_poll_interval(&conn))
+            .unwrap_or(DEFAULT_POLL_INTERVAL_MINUTES)
+    };
+    let now_ts = chrono::Utc::now().timestamp();
+    let due_sources: Vec<db::sources::Source> = enabled
+        .into_iter()
+        .filter(|s| is_source_due(s, global_interval, now_ts))
+        .collect();
+    if due_sources.is_empty() {
+        return true;
+    }
+
     {
         let state = app.state::<AppState>();
         let db_pool = state.db.clone();
@@ -353,7 +371,7 @@ async fn do_poll_async(app: tauri::AppHandle) {
             &semaphore,
             &emitter,
             Some(translate_locks),
-            &enabled,
+            &due_sources,
             &settings,
             crate::automation::PollTriggerKind::Scheduled,
             false,
@@ -362,12 +380,136 @@ async fn do_poll_async(app: tauri::AppHandle) {
     }
 
     let _ = crate::events::PollCompleted.emit(&app);
+    true
 }
 
-/// 全局轮询周期的取值范围（分钟），与设置页输入框的 min/max 一致。
-/// 写入侧（`commands::setting::update_settings`）用它做边界归一，避免越界值落库。
+/// 全局与单源轮询周期的取值范围（分钟），与设置页输入框的 min/max 一致。
+/// 写入侧（`commands::setting::update_settings`、`services::source_service`）用它做边界归一。
 pub const MIN_POLL_INTERVAL_MINUTES: i64 = 5;
 pub const MAX_POLL_INTERVAL_MINUTES: i64 = 1440;
+pub const DEFAULT_POLL_INTERVAL_MINUTES: i64 = 30;
+
+/// 定时轮询合批窗口（秒）：同一轮检查中多个源完成时间相差几秒～几十秒，
+/// 合并 60 秒内即将到期的源到同一批次执行，避免原本同批的源碎裂成多次零散唤醒。
+pub const BATCH_COALESCE_SECS: i64 = 60;
+
+/// 归一单源轮询间隔：`<= 0` 表示跟随全局（`0`），`> 0` 钳制到合法范围 `[5, 1440]`。
+pub fn normalize_source_poll_interval(minutes: i64) -> i64 {
+    if minutes <= 0 {
+        0
+    } else {
+        minutes.clamp(MIN_POLL_INTERVAL_MINUTES, MAX_POLL_INTERVAL_MINUTES)
+    }
+}
+
+/// 计算某源当前生效的轮询周期（分钟）：`source_interval <= 0` 时跟随全局周期。
+pub fn effective_source_interval_minutes(source_interval: i64, global_interval: i64) -> i64 {
+    let global = global_interval.clamp(MIN_POLL_INTERVAL_MINUTES, MAX_POLL_INTERVAL_MINUTES);
+    if source_interval <= 0 {
+        global
+    } else {
+        source_interval.clamp(MIN_POLL_INTERVAL_MINUTES, MAX_POLL_INTERVAL_MINUTES)
+    }
+}
+
+/// 根据源的 `last_checked_at` 与有效周期计算下次到期时间戳（秒）；从未检查或时间非法返回 `None`。
+pub fn source_due_at(source: &db::sources::Source, global_interval: i64) -> Option<i64> {
+    let raw = source.last_checked_at.as_deref()?.trim();
+    if raw.is_empty() {
+        return None;
+    }
+    let last_ts = chrono::DateTime::parse_from_rfc3339(raw).ok()?.timestamp();
+    let interval_secs =
+        effective_source_interval_minutes(source.poll_interval_minutes, global_interval) * 60;
+    Some(last_ts.saturating_add(interval_secs))
+}
+
+/// 判定单个启用源在 `now_ts` 是否已到期（含 [`BATCH_COALESCE_SECS`] 合批窗口）。
+pub fn is_source_due(source: &db::sources::Source, global_interval: i64, now_ts: i64) -> bool {
+    match source_due_at(source, global_interval) {
+        None => true,
+        Some(due) => due <= now_ts.saturating_add(BATCH_COALESCE_SECS),
+    }
+}
+
+pub(crate) fn load_global_poll_interval(conn: &rusqlite::Connection) -> i64 {
+    db::settings::get_setting(conn, KEY_POLL_INTERVAL)
+        .ok()
+        .flatten()
+        .and_then(|v| v.parse::<i64>().ok())
+        .unwrap_or(DEFAULT_POLL_INTERVAL_MINUTES)
+        .clamp(MIN_POLL_INTERVAL_MINUTES, MAX_POLL_INTERVAL_MINUTES)
+}
+
+/// 根据所有启用源的到期时间计算下一次调度唤醒时间戳（秒）。
+/// - 有启用源时取所有合法启用源的最早到期点；从未检查过的新源按 `now + effective_interval`
+///   排队（避免连续新增多个源立即触发抢锁/打断当前倒计时），而在任意一次已到点唤醒时
+///   `is_source_due` 会顺带将从未检查过的源一并纳入检查；
+/// - 无启用源时退化为 `now + global_interval * 60`。
+pub fn compute_next_poll_at(
+    sources: &[db::sources::Source],
+    global_interval: i64,
+    now_ts: i64,
+) -> i64 {
+    let global = global_interval.clamp(MIN_POLL_INTERVAL_MINUTES, MAX_POLL_INTERVAL_MINUTES);
+    let earliest = sources
+        .iter()
+        .filter(|s| s.enabled && crate::source::get_adapter(&s.source_type).is_ok())
+        .map(|s| {
+            source_due_at(s, global).unwrap_or_else(|| {
+                now_ts.saturating_add(
+                    effective_source_interval_minutes(s.poll_interval_minutes, global) * 60,
+                )
+            })
+        })
+        .min();
+    earliest.unwrap_or_else(|| now_ts.saturating_add(global * 60))
+}
+
+/// 从数据库重算并同步 `next_poll_at`（原子变量 + `KEY_NEXT_POLL_AT`），递增调度代际并唤醒调度线程。
+/// 若读取源列表失败则保留既有 `next_poll_at` 不覆盖（防瞬态 DB 异常误将唤醒点推后一个全局周期）。
+/// `enforce_min_delay` 为 true 时至少延后一个 `POLL_WAIT_SLICE`，防止异常场景 tight loop。
+pub(crate) fn refresh_next_poll_at(
+    conn: &rusqlite::Connection,
+    next_poll: &AtomicI64,
+    now_ts: i64,
+    enforce_min_delay: bool,
+) -> Option<i64> {
+    let sources = match db::sources::list_sources(conn) {
+        Ok(list) => list,
+        Err(e) => {
+            log::warn!("refresh_next_poll_at list_sources failed: {}", e);
+            return None;
+        }
+    };
+    let global = load_global_poll_interval(conn);
+    let mut next = compute_next_poll_at(&sources, global, now_ts);
+    if enforce_min_delay {
+        next = next.max(now_ts.saturating_add(POLL_WAIT_SLICE.as_secs() as i64));
+    } else {
+        next = next.max(now_ts);
+    }
+    RUNTIME.schedule_epoch.fetch_add(1, Ordering::AcqRel);
+    next_poll.store(next, Ordering::Relaxed);
+    let _ = db::settings::set_setting(conn, KEY_NEXT_POLL_AT, &next.to_string());
+    notify_poll_wake();
+    Some(next)
+}
+
+/// 异步便捷入口：在 `spawn_blocking` 内从连接池重算并同步 `next_poll_at`。
+pub(crate) async fn refresh_next_poll_at_pool(
+    pool: &db::DbPool,
+    next_poll: &std::sync::Arc<AtomicI64>,
+) {
+    let pool = pool.clone();
+    let next_poll = next_poll.clone();
+    let _ = tokio::task::spawn_blocking(move || {
+        if let Ok(conn) = pool.get() {
+            refresh_next_poll_at(&conn, &next_poll, chrono::Utc::now().timestamp(), false);
+        }
+    })
+    .await;
+}
 
 
 /// 轮询等待的分片上限：单次等待不超过这个时长，超出部分留给下一片用挂钟重算。
@@ -422,25 +564,36 @@ pub fn start_poll_thread(app_handle: tauri::AppHandle, next_poll: std::sync::Arc
                 }
             }
 
-            do_poll_async(app_handle.clone()).await;
-
-            let now = chrono::Utc::now().timestamp();
-            let interval = {
-                let state = app_handle.state::<AppState>();
-                if let Ok(conn) = state.db.get() {
-                    db::settings::get_setting(&conn, KEY_POLL_INTERVAL)
-                        .ok()
-                        .flatten()
-                        .and_then(|v| v.parse::<u64>().ok())
-                        .unwrap_or(30)
-                } else {
-                    30
+            let ran = do_poll_async(app_handle.clone()).await;
+            if !ran {
+                // 未抢到锁说明手动检查/单源检查正在进行，收尾会自行刷新 next_poll 并 notify_wake；
+                // 此处短暂让出，避免用旧 DB 快照覆盖并发写入的新唤醒点。
+                tokio::select! {
+                    _ = RUNTIME.wake.notified() => {}
+                    _ = tokio::time::sleep(std::time::Duration::from_secs(1)) => {}
                 }
-            };
-            let next = now + (interval as i64) * 60;
-            next_poll.store(next, Ordering::Relaxed);
+                continue;
+            }
+
+            let epoch_before = RUNTIME.schedule_epoch.load(Ordering::Acquire);
+            let now = chrono::Utc::now().timestamp();
             if let Ok(conn) = app_handle.state::<AppState>().db.get() {
-                let _ = db::settings::set_setting(&conn, KEY_NEXT_POLL_AT, &next.to_string());
+                match db::sources::list_sources(&conn) {
+                    Ok(sources) => {
+                        let global = load_global_poll_interval(&conn);
+                        let next = compute_next_poll_at(&sources, global, now)
+                            .max(now.saturating_add(POLL_WAIT_SLICE.as_secs() as i64));
+                        // 仅当期间无外部并发刷新（如改单源/全局周期）时才写入，防旧快照覆写新唤醒点
+                        if RUNTIME.schedule_epoch.load(Ordering::Acquire) == epoch_before {
+                            next_poll.store(next, Ordering::Relaxed);
+                            let _ =
+                                db::settings::set_setting(&conn, KEY_NEXT_POLL_AT, &next.to_string());
+                        }
+                    }
+                    Err(e) => {
+                        log::warn!("start_poll_thread list_sources failed: {}", e);
+                    }
+                }
             }
         }
     });

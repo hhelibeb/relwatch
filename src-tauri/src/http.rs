@@ -69,6 +69,9 @@ pub fn build_http_client(config: HttpClientConfig) -> Result<reqwest::Client, St
     build_http_client_with_dns(config, &[])
 }
 
+/// 发送给外部站点的默认 User-Agent，随 `Cargo.toml` 版本号自动更新。
+pub const USER_AGENT: &str = concat!("RelWatch/", env!("CARGO_PKG_VERSION"));
+
 /// `build_http_client` + DNS 固定（`ClientBuilder::resolve_to_addrs`）。
 ///
 /// SSRF 场景（下载任意 URL / media 网关）使用：先把目标域名解析并校验为公网 IP，
@@ -100,7 +103,7 @@ fn build_http_client_with_dns(
         );
     }
     let mut builder = reqwest::Client::builder()
-        .user_agent("RelWatch/0.4")
+        .user_agent(USER_AGENT)
         .connect_timeout(std::time::Duration::from_secs(10));
     if config.timeout_secs > 0 {
         builder = builder.timeout(std::time::Duration::from_secs(config.timeout_secs));
@@ -167,22 +170,72 @@ pub fn parse_next_link(link_header: &str) -> Option<String> {
     None
 }
 
-/// 获取单页，返回 (items, 下一页 URL)。`token` 按请求设置 Authorization（仅作用于
+/// 单页条件请求结果：支持 ETag / Last-Modified（GitHub API 304 不消耗 Rate Limit）。
+#[derive(Debug)]
+pub enum PageFetch {
+    NotModified,
+    Ok {
+        items: Vec<serde_json::Value>,
+        next_url: Option<String>,
+        etag: Option<String>,
+        last_modified: Option<String>,
+    },
+}
+
+/// 增量分页拉取结果（第 1 页带条件请求，后续按需自动补翻）。
+#[derive(Debug)]
+pub enum IncrementalPageFetch {
+    NotModified,
+    Ok {
+        items: Vec<serde_json::Value>,
+        etag: Option<String>,
+        last_modified: Option<String>,
+        /// 达到增量补翻页数上限后仍有下一页，提示调用方上游窗口被截断。
+        truncated: bool,
+    },
+}
+
+/// 增量轮询自动补翻的页数上限（含第 1 页），避免活跃源单页吃满漏抓，同时设硬边界防失控翻页。
+pub const INCREMENTAL_BACKFILL_MAX_PAGES: usize = 5;
+
+fn extract_header_trimmed(
+    headers: &reqwest::header::HeaderMap,
+    name: reqwest::header::HeaderName,
+) -> Option<String> {
+    headers
+        .get(name)
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+}
+
+/// 获取单页（支持条件请求头），`token` 按请求设置 Authorization（仅作用于
 /// 本次请求的 URL，不会泄露给其它域名）。HuggingFace 等无需鉴权的源传 `None`。
-/// 与 `huggingface::fetch_models_page` 行为一致。
-async fn fetch_page(
+async fn fetch_page_conditional(
     client: &reqwest::Client,
     url: &str,
     token: Option<&str>,
-) -> Result<(Vec<serde_json::Value>, Option<String>), SourceError> {
+    etag: Option<&str>,
+    last_modified: Option<&str>,
+) -> Result<PageFetch, SourceError> {
     let mut req = client.get(url);
     if let Some(t) = token {
         req = req.bearer_auth(t);
+    }
+    if let Some(tag) = etag.filter(|s| !s.is_empty()) {
+        req = req.header(reqwest::header::IF_NONE_MATCH, tag);
+    }
+    if let Some(lm) = last_modified.filter(|s| !s.is_empty()) {
+        req = req.header(reqwest::header::IF_MODIFIED_SINCE, lm);
     }
     let resp = req
         .send()
         .await
         .map_err(|e| describe_request_source_error(&e))?;
+    if resp.status() == reqwest::StatusCode::NOT_MODIFIED {
+        return Ok(PageFetch::NotModified);
+    }
     let status = resp.status().as_u16();
     if !resp.status().is_success() {
         if let Some(limited) = rate_limit_error(status, resp.headers()) {
@@ -197,12 +250,33 @@ async fn fetch_page(
         .get("link")
         .and_then(|v| v.to_str().ok())
         .and_then(parse_next_link);
+    let resp_etag = extract_header_trimmed(resp.headers(), reqwest::header::ETAG);
+    let resp_lm = extract_header_trimmed(resp.headers(), reqwest::header::LAST_MODIFIED);
 
     let items: Vec<serde_json::Value> = read_json_limited(resp, MAX_JSON_BYTES)
         .await
         .map_err(|e| SourceError::raw(status, e))?;
 
-    Ok((items, next_url))
+    Ok(PageFetch::Ok {
+        items,
+        next_url,
+        etag: resp_etag,
+        last_modified: resp_lm,
+    })
+}
+
+/// 获取单页，返回 (items, 下一页 URL)。`token` 按请求设置 Authorization（仅作用于
+/// 本次请求的 URL，不会泄露给其它域名）。HuggingFace 等无需鉴权的源传 `None`。
+/// 与 `huggingface::fetch_models_page` 行为一致。
+async fn fetch_page(
+    client: &reqwest::Client,
+    url: &str,
+    token: Option<&str>,
+) -> Result<(Vec<serde_json::Value>, Option<String>), SourceError> {
+    match fetch_page_conditional(client, url, token, None, None).await? {
+        PageFetch::Ok { items, next_url, .. } => Ok((items, next_url)),
+        PageFetch::NotModified => Ok((vec![], None)),
+    }
 }
 
 fn rate_limit_error(status: u16, headers: &reqwest::header::HeaderMap) -> Option<SourceError> {
@@ -417,6 +491,19 @@ pub async fn fetch_page_with_retry(
     with_retry(default_should_retry, || async { fetch_page(client, url, token).await }).await
 }
 
+pub async fn fetch_page_conditional_with_retry(
+    client: &reqwest::Client,
+    url: &str,
+    token: Option<&str>,
+    etag: Option<&str>,
+    last_modified: Option<&str>,
+) -> Result<PageFetch, SourceError> {
+    with_retry(default_should_retry, || async {
+        fetch_page_conditional(client, url, token, etag, last_modified).await
+    })
+    .await
+}
+
 /// 分页上限：正常源（GitHub 100 条/页）远达不到；用于把「对端返回自引用 Link」
 /// 从无限翻页降级为一次有界截断。
 pub const MAX_PAGES: usize = 50;
@@ -427,6 +514,37 @@ fn same_origin(a: &reqwest::Url, b: &reqwest::Url) -> bool {
     a.scheme() == b.scheme()
         && a.host_str() == b.host_str()
         && a.port_or_known_default() == b.port_or_known_default()
+}
+
+fn resolve_next_page_url(
+    first: &reqwest::Url,
+    current: &reqwest::Url,
+    next_raw: &str,
+    seen: &mut std::collections::HashSet<String>,
+) -> Result<reqwest::Url, SourceError> {
+    // Link header 允许相对地址，先 join 成绝对 URL 再校验
+    let mut next = current
+        .join(next_raw)
+        .map_err(|_| SourceError::key(0, "err.invalid_next_url"))?;
+    // fragment 不参与请求也不影响资源，留着会让 `?page=1#1`、`?page=1#2`
+    // 这类 next 绕过去重，空跑至页数上限
+    next.set_fragment(None);
+    if !same_origin(first, &next) {
+        log::warn!(
+            "分页拉取中断: next_url 与首请求不同源 (首={}, next={})",
+            crate::redact::redact(first.as_str()),
+            crate::redact::redact(next.as_str())
+        );
+        return Err(SourceError::key(0, "err.invalid_next_url"));
+    }
+    if !seen.insert(next.to_string()) {
+        log::warn!(
+            "分页拉取中断: next_url 重复出现，疑似循环 ({})",
+            crate::redact::redact(next.as_str())
+        );
+        return Err(SourceError::key(0, "err.invalid_next_url"));
+    }
+    Ok(next)
 }
 
 pub async fn paginated_fetch(
@@ -461,29 +579,7 @@ pub async fn paginated_fetch(
         }
 
         let Some(next) = next_url else { break };
-        // Link header 允许相对地址，先 join 成绝对 URL 再校验
-        let mut next = url
-            .join(&next)
-            .map_err(|_| SourceError::key(0, "err.invalid_next_url"))?;
-        // fragment 不参与请求也不影响资源，留着会让 `?page=1#1`、`?page=1#2`
-        // 这类 next 绕过去重，空跑至页数上限
-        next.set_fragment(None);
-        if !same_origin(&first, &next) {
-            log::warn!(
-                "分页拉取中断: next_url 与首请求不同源 (首={}, next={})",
-                crate::redact::redact(first.as_str()),
-                crate::redact::redact(next.as_str())
-            );
-            return Err(SourceError::key(0, "err.invalid_next_url"));
-        }
-        if !seen.insert(next.to_string()) {
-            log::warn!(
-                "分页拉取中断: next_url 重复出现，疑似循环 ({})",
-                crate::redact::redact(next.as_str())
-            );
-            return Err(SourceError::key(0, "err.invalid_next_url"));
-        }
-        url = next;
+        url = resolve_next_page_url(&first, &url, &next, &mut seen)?;
 
         if page == MAX_PAGES {
             log::warn!("分页拉取达到上限 {} 页，停止翻页 (当前 {} 条)", MAX_PAGES, all.len());
@@ -491,6 +587,96 @@ pub async fn paginated_fetch(
     }
 
     Ok(all)
+}
+
+/// 增量分页拉取：第 1 页附带 ETag / Last-Modified（命中 304 立即返回），
+/// 若第 1 页未触达已知区域且存在 `Link: rel="next"`，则在 `max_pages` 上限内自动向后补翻。
+/// 后续页不携带第 1 页条件头；任意一页请求或判定回调失败直接返回 Err，确保外层不会半截提交缓存头。
+pub async fn paginated_fetch_incremental<F, Fut>(
+    client: &reqwest::Client,
+    first_url: String,
+    token: Option<&str>,
+    etag: Option<&str>,
+    last_modified: Option<&str>,
+    max_pages: usize,
+    mut should_continue: F,
+) -> Result<IncrementalPageFetch, SourceError>
+where
+    F: FnMut(&[serde_json::Value]) -> Fut,
+    Fut: std::future::Future<Output = Result<bool, SourceError>>,
+{
+    let first = reqwest::Url::parse(&first_url)
+        .map_err(|_| SourceError::key(0, "err.invalid_url"))?;
+    let max_pages = max_pages.clamp(1, MAX_PAGES);
+    let mut url = first.clone();
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+    seen.insert(first.to_string());
+
+    let (first_items, mut next_url, first_etag, first_lm) = match fetch_page_conditional_with_retry(
+        client,
+        url.as_str(),
+        token,
+        etag,
+        last_modified,
+    )
+    .await?
+    {
+        PageFetch::NotModified => return Ok(IncrementalPageFetch::NotModified),
+        PageFetch::Ok {
+            items,
+            next_url,
+            etag,
+            last_modified,
+        } => (items, next_url, etag, last_modified),
+    };
+
+    let mut all = Vec::new();
+    // 仅启用自动补翻（max_pages > 1）且存在下一页时才需要查询 DB 判断是否继续；
+    // 单页模式（首次建库 / 历史单页）不走补翻，也不记为增量补翻截断。
+    let mut need_more = if max_pages > 1 && next_url.is_some() && !first_items.is_empty() {
+        should_continue(&first_items).await?
+    } else {
+        false
+    };
+    all.extend(first_items);
+
+    if max_pages == 1 || !need_more || next_url.is_none() {
+        return Ok(IncrementalPageFetch::Ok {
+            items: all,
+            etag: first_etag,
+            last_modified: first_lm,
+            truncated: false,
+        });
+    }
+
+    let mut truncated = false;
+    for page in 2..=max_pages {
+        let Some(next) = next_url.take() else { break };
+        url = resolve_next_page_url(&first, &url, &next, &mut seen)?;
+        let (items, next_after) = fetch_page_with_retry(client, url.as_str(), token).await?;
+        let empty = items.is_empty();
+        next_url = next_after;
+        need_more = if !empty && next_url.is_some() {
+            should_continue(&items).await?
+        } else {
+            false
+        };
+        all.extend(items);
+
+        if !need_more || next_url.is_none() {
+            break;
+        }
+        if page == max_pages {
+            truncated = true;
+        }
+    }
+
+    Ok(IncrementalPageFetch::Ok {
+        items: all,
+        etag: first_etag,
+        last_modified: first_lm,
+        truncated,
+    })
 }
 
 /// 判断 IP 是否属于私网/回环/链路本地/保留地址（SSRF 防护用）。
@@ -1742,5 +1928,165 @@ mod tests {
             None
         );
         assert_eq!(extract_og_title("<html><title>no og</title></html>"), None);
+    }
+
+    #[tokio::test]
+    async fn test_user_agent_matches_cargo_pkg_version() {
+        use wiremock::matchers::{header, method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        assert_eq!(USER_AGENT, format!("RelWatch/{}", env!("CARGO_PKG_VERSION")));
+        assert_ne!(USER_AGENT, "RelWatch/0.4");
+
+        let mock = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/ua"))
+            .and(header("user-agent", USER_AGENT))
+            .respond_with(ResponseTemplate::new(200).set_body_string("ok"))
+            .expect(1)
+            .mount(&mock)
+            .await;
+
+        let client = build_http_client(HttpClientConfig::default()).unwrap();
+        let text = fetch_text(&client, &format!("{}/ua", mock.uri())).await.unwrap();
+        assert_eq!(text, "ok");
+    }
+
+    #[tokio::test]
+    async fn test_paginated_fetch_incremental_304_and_backfill() {
+        use wiremock::matchers::{header, method, path, query_param};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let mock = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/items"))
+            .and(query_param("page", "1"))
+            .and(header("if-none-match", "\"etag-1\""))
+            .respond_with(ResponseTemplate::new(304))
+            .expect(1)
+            .mount(&mock)
+            .await;
+
+        let client = test_client();
+        let res = paginated_fetch_incremental(
+            &client,
+            format!("{}/items?page=1", mock.uri()),
+            None,
+            Some("\"etag-1\""),
+            None,
+            3,
+            |_| async { Ok(true) },
+        )
+        .await
+        .unwrap();
+        assert!(matches!(res, IncrementalPageFetch::NotModified));
+
+        // 活跃源补翻：第 1 页带条件头返回 200 + 新 ETag + Link next，第 2 页不带 If-None-Match
+        let mock2 = MockServer::start().await;
+        let page2_url = format!("{}/items?page=2", mock2.uri());
+        Mock::given(method("GET"))
+            .and(path("/items"))
+            .and(query_param("page", "1"))
+            .and(header("if-none-match", "\"etag-old\""))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .insert_header("etag", "\"etag-new\"")
+                    .insert_header("last-modified", "Tue, 01 Jan 2026 00:00:00 GMT")
+                    .insert_header("link", format!("<{}>; rel=\"next\"", page2_url))
+                    .set_body_json(serde_json::json!([{"id": "a"}, {"id": "b"}])),
+            )
+            .expect(1)
+            .mount(&mock2)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/items"))
+            .and(query_param("page", "2"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(serde_json::json!([{"id": "c"}, {"id": "d"}])),
+            )
+            .expect(1)
+            .mount(&mock2)
+            .await;
+
+        let mut pages_seen = 0usize;
+        let res2 = paginated_fetch_incremental(
+            &client,
+            format!("{}/items?page=1", mock2.uri()),
+            None,
+            Some("\"etag-old\""),
+            None,
+            3,
+            |_| {
+                pages_seen += 1;
+                let keep_going = pages_seen == 1;
+                async move { Ok(keep_going) }
+            },
+        )
+        .await
+        .unwrap();
+        match res2 {
+            IncrementalPageFetch::Ok {
+                items,
+                etag,
+                last_modified,
+                truncated,
+            } => {
+                assert_eq!(items.len(), 4);
+                assert_eq!(etag.as_deref(), Some("\"etag-new\""));
+                assert_eq!(last_modified.as_deref(), Some("Tue, 01 Jan 2026 00:00:00 GMT"));
+                assert!(!truncated);
+            }
+            IncrementalPageFetch::NotModified => panic!("expected 200 ok"),
+        }
+        // 核验第 2 页未携带第 1 页的条件请求头
+        let reqs = mock2.received_requests().await.unwrap();
+        assert_eq!(reqs.len(), 2);
+        assert!(reqs[0].headers.contains_key("if-none-match"));
+        assert!(!reqs[1].headers.contains_key("if-none-match"));
+
+        // 达到 max_pages 仍有下一页时标记 truncated = true
+        let mock3 = MockServer::start().await;
+        let p2 = format!("{}/items?page=2", mock3.uri());
+        let p3 = format!("{}/items?page=3", mock3.uri());
+        Mock::given(method("GET"))
+            .and(path("/items"))
+            .and(query_param("page", "1"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .insert_header("link", format!("<{}>; rel=\"next\"", p2))
+                    .set_body_json(serde_json::json!([{"id": "1"}])),
+            )
+            .mount(&mock3)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/items"))
+            .and(query_param("page", "2"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .insert_header("link", format!("<{}>; rel=\"next\"", p3))
+                    .set_body_json(serde_json::json!([{"id": "2"}])),
+            )
+            .mount(&mock3)
+            .await;
+
+        let res3 = paginated_fetch_incremental(
+            &client,
+            format!("{}/items?page=1", mock3.uri()),
+            None,
+            None,
+            None,
+            2,
+            |_| async { Ok(true) },
+        )
+        .await
+        .unwrap();
+        match res3 {
+            IncrementalPageFetch::Ok { items, truncated, .. } => {
+                assert_eq!(items.len(), 2);
+                assert!(truncated);
+            }
+            IncrementalPageFetch::NotModified => panic!("expected ok"),
+        }
     }
 }

@@ -198,17 +198,21 @@ fn update_source_conn(
     poll_interval_minutes: i64,
     muted: Option<bool>,
     config: Option<String>,
-) -> AppResult<bool> {
+) -> AppResult<(bool, bool)> {
     let source = db::sources::get_source(conn, id)?;
     let old_enabled = source.as_ref().map(|s| s.enabled);
+    let old_poll_interval = source.as_ref().map(|s| s.poll_interval_minutes);
     let old_muted = source.as_ref().map(|s| s.muted);
     let old_config = source.as_ref().and_then(|s| s.config.clone());
     let mut muted_changed = false;
 
-    // poll_interval_minutes 为历史透传列（0 = 未设置，调度只读全局周期），禁止在此 clamp
+    let normalized_interval = crate::poll::normalize_source_poll_interval(poll_interval_minutes);
+    let schedule_changed =
+        old_enabled != Some(enabled) || old_poll_interval != Some(normalized_interval);
+
     let tx = conn.transaction()?;
 
-    db::sources::update_source(&tx, id, enabled, poll_interval_minutes)?;
+    db::sources::update_source(&tx, id, enabled, normalized_interval)?;
 
     if let Some(m) = muted {
         db::sources::set_source_muted(&tx, id, m)?;
@@ -217,8 +221,11 @@ fn update_source_conn(
         db::sources::update_source_config(&tx, id, c)?;
         let old_fetch_history = db::sources::config_flag(old_config.as_deref(), "fetch_history");
         let new_fetch_history = db::sources::config_flag(Some(c.as_str()), "fetch_history");
-        if old_fetch_history != new_fetch_history {
-            // 仅当抓取历史开关变更时清除 Feed 条件请求缓存，切换 ai_summary 等选项不影响 304 缓存
+        let old_check_pre = db::sources::config_flag(old_config.as_deref(), "check_prereleases");
+        let new_check_pre = db::sources::config_flag(Some(c.as_str()), "check_prereleases");
+        if old_fetch_history != new_fetch_history || old_check_pre != new_check_pre {
+            // 抓取历史或预发布过滤开关变更时清除条件请求缓存，避免旧 304 跳过本应补录的条目；
+            // 切换 ai_summary 等选项不影响抓取结果，保留 304 缓存
             db::sources::update_feed_cache(&tx, id, None, None)?;
         }
     }
@@ -266,16 +273,18 @@ fn update_source_conn(
                 }
             }
 
-            if let Some(c) = &config {
-                if old_config.as_deref() != Some(c.as_str()) {
-                    logged = true;
-                    db::logs::write_log_key(
-                        &tx,
-                        "INFO",
-                        "source.log_config_updated",
-                        &json!({"owner": &log_owner, "repo": &log_repo, "id": id}).to_string(),
-                    );
-                }
+            let config_changed = config
+                .as_deref()
+                .map(|c| old_config.as_deref() != Some(c))
+                .unwrap_or(false);
+            if config_changed || old_poll_interval != Some(normalized_interval) {
+                logged = true;
+                db::logs::write_log_key(
+                    &tx,
+                    "INFO",
+                    "source.log_config_updated",
+                    &json!({"owner": &log_owner, "repo": &log_repo, "id": id}).to_string(),
+                );
             }
 
             if !logged {
@@ -297,9 +306,11 @@ fn update_source_conn(
         }
     }
     tx.commit()?;
-    Ok(muted_changed)
+    Ok((muted_changed, schedule_changed))
 }
 
+#[cfg(test)]
+#[allow(clippy::too_many_arguments)]
 pub async fn update_source(
     pool: &DbPool,
     id: i64,
@@ -309,8 +320,45 @@ pub async fn update_source(
     config: Option<String>,
     emitter: &dyn Emitter,
 ) -> AppResult<()> {
+    update_source_with_schedule(
+        pool,
+        id,
+        enabled,
+        poll_interval_minutes,
+        muted,
+        config,
+        None,
+        emitter,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn update_source_with_schedule(
+    pool: &DbPool,
+    id: i64,
+    enabled: bool,
+    poll_interval_minutes: i64,
+    muted: Option<bool>,
+    config: Option<String>,
+    next_poll_at: Option<&std::sync::Arc<std::sync::atomic::AtomicI64>>,
+    emitter: &dyn Emitter,
+) -> AppResult<()> {
+    let next_poll_at = next_poll_at.cloned();
     let muted_changed = db::run_blocking_mut(pool, move |conn| {
-        update_source_conn(conn, id, enabled, poll_interval_minutes, muted, config)
+        let (muted_changed, schedule_changed) =
+            update_source_conn(conn, id, enabled, poll_interval_minutes, muted, config)?;
+        if schedule_changed {
+            if let Some(next_poll) = next_poll_at.as_ref() {
+                crate::poll::refresh_next_poll_at(
+                    conn,
+                    next_poll,
+                    chrono::Utc::now().timestamp(),
+                    false,
+                );
+            }
+        }
+        Ok(muted_changed)
     })
     .await?;
     emitter.emit_sources_changed(id);
@@ -731,5 +779,61 @@ mod tests {
         assert!(logs
             .iter()
             .any(|l| l.message_key.as_deref() == Some("source.batch_removed")));
+    }
+
+    #[tokio::test]
+    async fn update_source_clamps_poll_interval_refreshes_schedule_and_invalidates_prerelease_cache() {
+        let pool = init_memory_pool().unwrap();
+        let id = {
+            let conn = pool.get().unwrap();
+            let sid = db::sources::add_source(&conn, "github", "o", "r", "").unwrap();
+            db::sources::update_feed_cache(&conn, sid, Some("\"etag-1\""), None).unwrap();
+            db::sources::record_check_success(&conn, sid, 0).unwrap();
+            sid
+        };
+        let emitter = NoopEmitter::new();
+        let next_poll = std::sync::Arc::new(std::sync::atomic::AtomicI64::new(0));
+
+        // 越界正值应被钳制到 MIN_POLL_INTERVAL_MINUTES (5)，且刷新 next_poll_at
+        update_source_with_schedule(
+            &pool,
+            id,
+            true,
+            1,
+            None,
+            None,
+            Some(&next_poll),
+            &emitter,
+        )
+        .await
+        .unwrap();
+        {
+            let conn = pool.get().unwrap();
+            let s = db::sources::get_source(&conn, id).unwrap().unwrap();
+            assert_eq!(s.poll_interval_minutes, crate::poll::MIN_POLL_INTERVAL_MINUTES);
+            // 仅改轮询间隔不应破坏 304 缓存
+            assert_eq!(db::sources::get_feed_cache(&conn, id).unwrap().0.as_deref(), Some("\"etag-1\""));
+        }
+        assert!(next_poll.load(std::sync::atomic::Ordering::Relaxed) > 0);
+
+        // 切换 check_prereleases 必须清除条件请求缓存，防止旧 304 跳过预发布版本
+        update_source_with_schedule(
+            &pool,
+            id,
+            true,
+            15,
+            None,
+            Some(r#"{"check_prereleases":true}"#.into()),
+            Some(&next_poll),
+            &emitter,
+        )
+        .await
+        .unwrap();
+        {
+            let conn = pool.get().unwrap();
+            let s = db::sources::get_source(&conn, id).unwrap().unwrap();
+            assert_eq!(s.poll_interval_minutes, 15);
+            assert_eq!(db::sources::get_feed_cache(&conn, id).unwrap(), (None, None));
+        }
     }
 }

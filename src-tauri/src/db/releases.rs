@@ -73,6 +73,36 @@ pub fn insert_release(
     Ok(release_id)
 }
 
+/// 批量查询某监控源已入库的 `tag_name` 子集（分块查询防超 SQLite 参数上限），
+/// 供增量轮询自动补翻判断本页是否已触达已知区域。
+pub fn existing_tags_for_source(
+    conn: &Connection,
+    source_id: i64,
+    tags: &[String],
+) -> DbResult<std::collections::HashSet<String>> {
+    let mut existing = std::collections::HashSet::new();
+    if tags.is_empty() {
+        return Ok(existing);
+    }
+    for chunk in tags.chunks(super::BATCH_CHUNK_SIZE) {
+        let placeholders = super::in_placeholders(chunk.len(), 2);
+        let sql = format!(
+            "SELECT tag_name FROM releases WHERE source_id = ?1 AND tag_name IN ({placeholders})"
+        );
+        let mut stmt = conn.prepare(&sql)?;
+        let mut params_vec: Vec<&dyn rusqlite::ToSql> = Vec::with_capacity(chunk.len() + 1);
+        params_vec.push(&source_id);
+        for tag in chunk {
+            params_vec.push(tag);
+        }
+        let rows = stmt.query_map(params_vec.as_slice(), |r| r.get::<_, String>(0))?;
+        for row in rows {
+            existing.insert(row?);
+        }
+    }
+    Ok(existing)
+}
+
 pub fn recompute_version_bumps(conn: &Connection, source_id: i64) -> DbResult<()> {
     let mut stmt = conn.prepare(
         "SELECT id, tag_name, version_bump FROM releases

@@ -130,15 +130,17 @@ pub(super) async fn check_one_source(ctx: &CheckCtx<'_>, source: &db::sources::S
                     return Err(record_check_failure(ctx.db_pool, source.id, log_owner, log_repo, &err).await);
                 }
             };
-            // 抓到的每一条都是新内容、且吃满单页 → feed 窗口被上游截断：比它更旧的新版本没随
-            // 本次响应返回，本轮结果仍不完整（如间隔内发布数超过单页容量）。fetch/save 本身
-            // 确实成功，故源健康保持 ok，但补一条 WARN 让缺口在日志里可见。
+            // 支持增量自动补翻的源直接以 fetch 阶段透传的真实截断标志为准，避免因预发布过滤等
+            // 导致 saved.len() < releases.len() 漏报；单页源仍以吃满 per_page 且全为新条目判定。
             // 首次检查必然全为新内容，不在此列（那不是截断，是建库）。
+            let incremental_truncated = ctx.adapter.take_incremental_truncated(source.id);
             let window_truncated = !is_first_query
                 && !history_query
-                && per_page > 0
-                && releases.len() >= per_page
-                && saved.len() == releases.len();
+                && if ctx.adapter.supports_incremental_backfill() {
+                    incremental_truncated
+                } else {
+                    per_page > 0 && releases.len() >= per_page && saved.len() == releases.len()
+                };
             // save 之后的同步 DB 写入收笼进 spawn_blocking，避免阻塞 tokio worker
             let db_pool_blk = ctx.db_pool.clone();
             let source_id = source.id;
@@ -369,7 +371,13 @@ async fn check_single_source_inner(
         fetch_history_count: settings.fetch_history_count,
         log_key: "check.manual",
     };
-    let (new_ids, saved, is_first_query) = match check_one_source(&ctx, &source_obj).await {
+    let outcome = check_one_source(&ctx, &source_obj).await;
+    // 无论成功还是失败，check_one_source 都会更新 last_checked_at，统一重算下一次自动唤醒点
+    if let Ok(conn) = db_pool.get() {
+        let state = app.state::<AppState>();
+        super::refresh_next_poll_at(&conn, &state.next_poll_at, chrono::Utc::now().timestamp(), false);
+    }
+    let (new_ids, saved, is_first_query) = match outcome {
         Ok(outcome) => (outcome.new_ids, outcome.saved, outcome.is_first_query),
         Err(msg) => return Err(msg),
     };

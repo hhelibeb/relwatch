@@ -1,21 +1,147 @@
+use std::collections::{HashMap, HashSet};
+use std::sync::atomic::AtomicUsize;
+use std::sync::{Arc, Mutex};
+
 use rusqlite::Connection;
 
 use crate::db;
 use crate::db::releases;
-use crate::db::sources::Source;
+use crate::db::sources::{self, Source};
+use crate::db::DbPool;
 use crate::error::SourceError;
-use crate::http;
+use crate::http::{self, IncrementalPageFetch};
 use crate::source::{FetchedRelease, SourceAdapter, SourceExtraMetadata};
 
 const HF_API_BASE: &str = "https://huggingface.co";
 const MAX_README_BYTES: usize = 4 * 1024 * 1024;
 
-pub struct HuggingFaceAdapter;
+struct PendingCache {
+    expected_etag: Option<String>,
+    expected_last_modified: Option<String>,
+    new_etag: Option<String>,
+    new_last_modified: Option<String>,
+}
+
+#[derive(Default)]
+pub struct HuggingFaceAdapter {
+    pending_cache: Mutex<HashMap<i64, PendingCache>>,
+    last_truncated: Mutex<HashSet<i64>>,
+}
+
+impl HuggingFaceAdapter {
+    async fn fetch_org_models_with_cache(
+        &self,
+        client: &reqwest::Client,
+        db: &DbPool,
+        source: &Source,
+        api_base: &str,
+        per_page: usize,
+        use_cache: bool,
+    ) -> Result<Vec<FetchedRelease>, SourceError> {
+        let source_id = source.id;
+        if let Ok(mut pending) = self.pending_cache.lock() {
+            pending.remove(&source_id);
+        }
+        if let Ok(mut trunc) = self.last_truncated.lock() {
+            trunc.remove(&source_id);
+        }
+
+        let (etag, last_modified) = if use_cache {
+            crate::source::load_feed_cache_async(db, source_id).await
+        } else {
+            (None, None)
+        };
+
+        let is_first_query = source.last_checked_at.is_none()
+            || source.last_checked_at.as_deref() == Some("");
+        let max_pages = if use_cache && !is_first_query {
+            http::INCREMENTAL_BACKFILL_MAX_PAGES
+        } else {
+            1
+        };
+
+        let first_url = build_page_url_with_base(api_base, &source.owner, per_page);
+        let known_hits = Arc::new(AtomicUsize::new(0));
+        let fetched = http::paginated_fetch_incremental(
+            client,
+            first_url,
+            None,
+            etag.as_deref(),
+            last_modified.as_deref(),
+            max_pages,
+            |page_items| {
+                let db = db.clone();
+                let known_hits = known_hits.clone();
+                let tags: Vec<String> = page_items
+                    .iter()
+                    .filter_map(HfModel::from_json)
+                    .filter(|m| !m.id.is_empty() && !m.created_at.is_empty())
+                    .map(|m| m.id)
+                    .collect();
+                async move {
+                    crate::source::page_needs_backfill(&db, source_id, tags, &known_hits).await
+                }
+            },
+        )
+        .await?;
+
+        match fetched {
+            IncrementalPageFetch::NotModified => Ok(vec![]),
+            IncrementalPageFetch::Ok {
+                items,
+                etag: new_etag,
+                last_modified: new_lm,
+                truncated,
+            } => {
+                if truncated {
+                    if let Ok(mut trunc) = self.last_truncated.lock() {
+                        trunc.insert(source_id);
+                    }
+                    log::warn!(
+                        "huggingface {} 增量自动补翻达到上限 {} 页仍有下一页（当前 {} 条）",
+                        source.owner,
+                        max_pages,
+                        items.len()
+                    );
+                } else if use_cache && (new_etag != etag || new_lm != last_modified) {
+                    if let Ok(mut pending) = self.pending_cache.lock() {
+                        pending.insert(
+                            source_id,
+                            PendingCache {
+                                expected_etag: etag,
+                                expected_last_modified: last_modified,
+                                new_etag,
+                                new_last_modified: new_lm,
+                            },
+                        );
+                    }
+                }
+                Ok(items
+                    .iter()
+                    .filter_map(HfModel::from_json)
+                    .map(HfModel::into_fetched_release)
+                    .collect())
+            }
+        }
+    }
+}
 
 #[async_trait::async_trait]
 impl SourceAdapter for HuggingFaceAdapter {
     fn source_type(&self) -> &'static str {
         "huggingface"
+    }
+
+    fn supports_incremental_backfill(&self) -> bool {
+        true
+    }
+
+    fn take_incremental_truncated(&self, source_id: i64) -> bool {
+        self.last_truncated
+            .lock()
+            .ok()
+            .map(|mut set| set.remove(&source_id))
+            .unwrap_or(false)
     }
 
     async fn fetch(
@@ -26,6 +152,20 @@ impl SourceAdapter for HuggingFaceAdapter {
         _token: Option<&str>,
     ) -> Result<Vec<FetchedRelease>, SourceError> {
         fetch_org_models(client, &source.owner, per_page).await
+    }
+
+    async fn fetch_with_db(
+        &self,
+        client: &reqwest::Client,
+        db: &DbPool,
+        _proxy: &crate::db::settings::ProxyConfig,
+        source: &Source,
+        per_page: usize,
+        _token: Option<&str>,
+        use_cache: bool,
+    ) -> Result<Vec<FetchedRelease>, SourceError> {
+        self.fetch_org_models_with_cache(client, db, source, HF_API_BASE, per_page, use_cache)
+            .await
     }
 
     async fn fetch_all(
@@ -46,7 +186,12 @@ impl SourceAdapter for HuggingFaceAdapter {
         max_count: usize,
         client: &reqwest::Client,
     ) -> Vec<(i64, Option<String>)> {
-        save_huggingface_models(db, source, data, max_count, client).await
+        let pending_cache = self
+            .pending_cache
+            .lock()
+            .ok()
+            .and_then(|mut map| map.remove(&source.id));
+        save_huggingface_models(db, source, data, max_count, client, pending_cache).await
     }
 
     async fn verify_and_describe(
@@ -133,11 +278,17 @@ async fn fetch_models_page(
     Ok((models, next))
 }
 
-fn build_page_url(org: &str, limit: usize) -> String {
+fn build_page_url_with_base(api_base: &str, org: &str, limit: usize) -> String {
     format!(
         "{}/api/models?author={}&sort=createdAt&direction=-1&limit={}",
-        HF_API_BASE, org, limit,
+        api_base.trim_end_matches('/'),
+        org,
+        limit,
     )
+}
+
+fn build_page_url(org: &str, limit: usize) -> String {
+    build_page_url_with_base(HF_API_BASE, org, limit)
 }
 
 async fn save_huggingface_models(
@@ -146,21 +297,22 @@ async fn save_huggingface_models(
     data: &[FetchedRelease],
     max_count: usize,
     client: &reqwest::Client,
+    pending_cache: Option<PendingCache>,
 ) -> Vec<(i64, Option<String>)> {
-    let new_models = {
+    let (new_models, had_db_error) = {
         let pool = db.clone();
         let source_id = source.id;
         let data = data.to_vec();
         let inserted = tokio::task::spawn_blocking(move || match pool.get() {
-            Ok(conn) => insert_new_models(&conn, source_id, &data, max_count),
+            Ok(conn) => insert_new_models_with_status(&conn, source_id, &data, max_count),
             Err(e) => {
                 log::error!("err.db_lock|{}", e);
-                vec![]
+                (vec![], true)
             }
         })
         .await;
         match inserted {
-            Ok(models) => models,
+            Ok(res) => res,
             Err(e) => {
                 log::error!("huggingface save spawn_blocking panic: {}", e);
                 return vec![];
@@ -168,12 +320,33 @@ async fn save_huggingface_models(
         }
     };
     if new_models.is_empty() {
+        if !had_db_error {
+            commit_hf_pending_cache(db, source.id, pending_cache).await;
+        }
         return vec![];
     }
     let readmes = fetch_readmes(client, &new_models).await;
     let pool = db.clone();
+    let source_id = source.id;
     let finalized = tokio::task::spawn_blocking(move || match pool.get() {
-        Ok(conn) => finalize_models(&conn, new_models, readmes),
+        Ok(conn) => {
+            let saved = finalize_models(&conn, new_models, readmes);
+            if !had_db_error {
+                if let Some(cache) = pending_cache {
+                    if let Err(e) = sources::update_feed_cache_if_unchanged(
+                        &conn,
+                        source_id,
+                        cache.expected_etag.as_deref(),
+                        cache.expected_last_modified.as_deref(),
+                        cache.new_etag.as_deref(),
+                        cache.new_last_modified.as_deref(),
+                    ) {
+                        log::warn!("update_feed_cache failed (source_id={}): {}", source_id, e);
+                    }
+                }
+            }
+            saved
+        }
         Err(e) => {
             log::error!("err.db_lock|{}", e);
             vec![]
@@ -187,6 +360,30 @@ async fn save_huggingface_models(
             vec![]
         }
     }
+}
+
+async fn commit_hf_pending_cache(
+    db: &r2d2::Pool<crate::db::SqliteConnectionManager>,
+    source_id: i64,
+    pending_cache: Option<PendingCache>,
+) {
+    let Some(cache) = pending_cache else { return };
+    let pool = db.clone();
+    let _ = tokio::task::spawn_blocking(move || {
+        if let Ok(conn) = pool.get() {
+            if let Err(e) = sources::update_feed_cache_if_unchanged(
+                &conn,
+                source_id,
+                cache.expected_etag.as_deref(),
+                cache.expected_last_modified.as_deref(),
+                cache.new_etag.as_deref(),
+                cache.new_last_modified.as_deref(),
+            ) {
+                log::warn!("update_feed_cache failed (source_id={}): {}", source_id, e);
+            }
+        }
+    })
+    .await;
 }
 
 pub async fn fetch_org_models(
@@ -259,12 +456,22 @@ pub struct NewModel {
     pub metadata: String,
 }
 
+#[cfg(test)]
 pub fn insert_new_models(
     conn: &Connection,
     source_id: i64,
     models: &[FetchedRelease],
     max_count: usize,
 ) -> Vec<NewModel> {
+    insert_new_models_with_status(conn, source_id, models, max_count).0
+}
+
+fn insert_new_models_with_status(
+    conn: &Connection,
+    source_id: i64,
+    models: &[FetchedRelease],
+    max_count: usize,
+) -> (Vec<NewModel>, bool) {
     let entries: Vec<crate::db::save::SaveEntry> = models
         .iter()
         .filter(|m| !m.published.is_empty())
@@ -272,7 +479,7 @@ pub fn insert_new_models(
         .collect();
 
     let mut inserted = Vec::new();
-    crate::db::save::save_entries_generic(
+    let (_, had_db_error) = crate::db::save::save_entries_generic_with_status(
         conn,
         source_id,
         &entries,
@@ -286,7 +493,7 @@ pub fn insert_new_models(
         },
         |_, _, _| {},
     );
-    inserted
+    (inserted, had_db_error)
 }
 
 pub async fn fetch_readmes(
@@ -705,5 +912,41 @@ mod tests {
             readme_url("moonshotai/Kimi"),
             "https://huggingface.co/moonshotai/Kimi/raw/main/README.md"
         );
+    }
+
+    #[tokio::test]
+    async fn test_hf_conditional_304_and_backfill() {
+        use wiremock::matchers::header;
+
+        let pool = db::init::init_memory_pool().unwrap();
+        let source_id = {
+            let conn = pool.get().unwrap();
+            let sid = db::sources::add_source(&conn, "huggingface", "demo-org", "", "").unwrap();
+            db::sources::record_check_success(&conn, sid, 0).unwrap();
+            db::sources::update_feed_cache(&conn, sid, Some("\"hf-1\""), None).unwrap();
+            sid
+        };
+        let src = {
+            let conn = pool.get().unwrap();
+            db::sources::get_source(&conn, source_id).unwrap().unwrap()
+        };
+        let client = crate::http::test_client();
+        let adapter = HuggingFaceAdapter::default();
+
+        let mock = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/api/models"))
+            .and(query_param("author", "demo-org"))
+            .and(header("if-none-match", "\"hf-1\""))
+            .respond_with(ResponseTemplate::new(304))
+            .expect(1)
+            .mount(&mock)
+            .await;
+
+        let items = adapter
+            .fetch_org_models_with_cache(&client, &pool, &src, &mock.uri(), 10, true)
+            .await
+            .unwrap();
+        assert!(items.is_empty());
     }
 }

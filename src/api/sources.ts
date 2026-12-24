@@ -82,6 +82,25 @@ export function readConfigFlag(config: string | null | undefined, key: string): 
   }
 }
 
+/** 按源轮询间隔预设档位（分钟，0 = 跟随全局设置）。 */
+export const SOURCE_POLL_INTERVAL_PRESETS = [0, 5, 15, 30, 60, 180, 360, 720, 1440] as const
+
+/** 将源级轮询间隔（分钟）格式化为展示文案（0 = 跟随全局）。 */
+export function formatSourcePollInterval(
+  minutes: number,
+  translate: (key: string, ...args: string[]) => string,
+): string {
+  if (minutes <= 0) return translate('source.follow_global')
+  if (minutes >= 60 && minutes % 60 === 0) {
+    const hours = minutes / 60
+    return translate(
+      hours === 1 ? 'source.poll_interval_hour' : 'source.poll_interval_hours',
+      String(hours),
+    )
+  }
+  return translate('source.poll_interval_minutes', String(minutes))
+}
+
 export async function addSource(sourceType: string, owner: string, repo: string, config?: string): Promise<number> {
   return invokeI18nFn(() => commands.addSource(sourceType, owner, repo, config ?? null))
 }

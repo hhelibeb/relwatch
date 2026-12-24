@@ -381,6 +381,41 @@ pub fn update_feed_cache(
     Ok(())
 }
 
+/// CAS 提交条件请求缓存：仅当当前库中的 `(http_etag, http_last_modified)` 与拉取前读到的
+/// `(expected_etag, expected_last_modified)` 一致时才写入新值，防止在途 fetch/save 将
+/// 并发清缓存（如用户中途切换 `check_prereleases` / `fetch_history`）覆盖掉。
+pub fn update_feed_cache_if_unchanged(
+    conn: &Connection,
+    id: i64,
+    expected_etag: Option<&str>,
+    expected_last_modified: Option<&str>,
+    new_etag: Option<&str>,
+    new_last_modified: Option<&str>,
+) -> DbResult<bool> {
+    let changed = conn.execute(
+        "UPDATE sources
+         SET http_etag = ?1, http_last_modified = ?2
+         WHERE id = ?3 AND http_etag IS ?4 AND http_last_modified IS ?5",
+        params![
+            new_etag,
+            new_last_modified,
+            id,
+            expected_etag,
+            expected_last_modified,
+        ],
+    )?;
+    Ok(changed > 0)
+}
+
+/// 按源类型批量清空条件请求缓存（例如全局开启 `check_prereleases` 时需让 GitHub 源重新拉全量首页）。
+pub fn clear_feed_cache_by_type(conn: &Connection, source_type: &str) -> DbResult<usize> {
+    let n = conn.execute(
+        "UPDATE sources SET http_etag = NULL, http_last_modified = NULL WHERE source_type = ?1",
+        params![source_type],
+    )?;
+    Ok(n)
+}
+
 /// 仅当 `sources.config` 中尚无指定字符串键时补写（不覆盖用户已有配置）。
 pub fn set_source_config_str_if_absent(
     conn: &Connection,

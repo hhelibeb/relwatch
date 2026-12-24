@@ -13,6 +13,8 @@ import {
   parseYtConfig,
   patchSourceConfig,
   readConfigFlag,
+  SOURCE_POLL_INTERVAL_PRESETS,
+  formatSourcePollInterval,
   getSourceTypeDef,
   sourceDisplayName,
   sourceSearchQuery,
@@ -136,6 +138,27 @@ function buildBulkSourceMenuItems(): AppMenuItem[] {
   ]
 }
 
+function buildSourcePollIntervalSubmenu(source: Source): AppMenuItem {
+  const current = source.poll_interval_minutes > 0 ? source.poll_interval_minutes : 0
+  const presets: number[] = [...SOURCE_POLL_INTERVAL_PRESETS]
+  if (current > 0 && !presets.includes(current)) {
+    presets.push(current)
+    presets.sort((a, b) => a - b)
+  }
+  return {
+    type: 'submenu',
+    id: 'source-poll-interval',
+    text: t('source.poll_interval'),
+    items: presets.map((minutes) => ({
+      type: 'check',
+      id: `source-poll-interval-${minutes}`,
+      text: formatSourcePollInterval(minutes, t),
+      checked: current === minutes,
+      action: () => handleSourcePollIntervalChange(source, minutes),
+    })),
+  }
+}
+
 function buildSourceFlagSubmenu(
   source: Source,
   key: SourceFlagKey,
@@ -239,6 +262,7 @@ function buildSourceMenuItems(source: Source): AppMenuItem[] {
   }
 
   const settingItems: AppMenuItem[] = [
+    buildSourcePollIntervalSubmenu(source),
     buildSourceFlagSubmenu(source, 'fetch_history', t('source.fetch_history')),
   ]
   if (def?.supportsPrerelease) {
@@ -474,6 +498,17 @@ async function handleYtConfigToggle(source: Source, key: 'videos' | 'live', valu
   }
 }
 
+async function handleSourcePollIntervalChange(source: Source, minutes: number) {
+  const current = source.poll_interval_minutes > 0 ? source.poll_interval_minutes : 0
+  if (current === minutes) return
+  try {
+    await updateSource(source.id, source.enabled, minutes)
+    emit('update')
+  } catch (e: unknown) {
+    ui.showToast(t('source.operation_failed') + extractErrorMessage(e))
+  }
+}
+
 async function handleSourceFlagChange(source: Source, key: SourceFlagKey, value: string) {
   const flag = value === 'on' ? true : value === 'off' ? false : undefined
   const config = patchSourceConfig(source.config, { [key]: flag })
@@ -587,6 +622,12 @@ function showHealthTooltip(e: MouseEvent, source: Source) {
   else if (source.last_check_status === 'error') statusText = t('source.health_error')
   else statusText = t('source.health_unknown')
   lines.push({ text: t('source.tooltip_status') + statusText, wrap: false })
+  if (source.poll_interval_minutes > 0) {
+    lines.push({
+      text: t('source.tooltip_poll_interval') + formatSourcePollInterval(source.poll_interval_minutes, t),
+      wrap: false,
+    })
+  }
   const count = props.totalReleaseCounts[sourceKey(source)]
   if (count > 0) {
     lines.push({ text: t('source.tooltip_history') + t('source.recorded_versions', String(count)), wrap: false })

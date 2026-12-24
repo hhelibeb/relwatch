@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { type Source, getSourceTypeDef, sourceDisplayName } from '../../api/sources'
+import { type Source, formatSourcePollInterval, getSourceTypeDef, sourceDisplayName } from '../../api/sources'
 import { translateError } from '../../api/client'
 import { t } from '../../i18n'
 import { formatDate } from '../../utils'
@@ -75,6 +75,10 @@ function sourceCheckedText(source: Source): string {
   if (!source.last_checked_at) return t('source.never_checked')
   return t('source.last_checked', formatDate(source.last_checked_at))
 }
+
+function sourcePollIntervalText(source: Source): string {
+  return formatSourcePollInterval(source.poll_interval_minutes, t)
+}
 </script>
 
 <template>
@@ -130,10 +134,22 @@ function sourceCheckedText(source: Source): string {
             {{ t('source.pending_updates', String(unreadCount)) }}
           </button>
           <span class="source-health-meta">{{ sourceCheckedText(source) }}</span>
+          <span
+            v-if="source.poll_interval_minutes > 0"
+            class="source-health-meta source-interval-meta"
+          >
+            · {{ sourcePollIntervalText(source) }}
+          </span>
         </template>
         <template v-else>
           <span class="source-health-label">{{ sourceHealthLabel(source) }}</span>
           <span class="source-health-meta">{{ sourceCheckedText(source) }}</span>
+          <span
+            v-if="source.poll_interval_minutes > 0"
+            class="source-health-meta source-interval-meta"
+          >
+            · {{ sourcePollIntervalText(source) }}
+          </span>
           <span v-if="source.consecutive_failures > 0" class="source-health-meta">
             {{ t('source.failure_count', String(source.consecutive_failures)) }}
           </span>

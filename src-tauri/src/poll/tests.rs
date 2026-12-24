@@ -711,8 +711,79 @@ fn make_source(conn: &rusqlite::Connection, owner: &str, repo: &str) -> db::sour
     db::sources::get_source(conn, id).unwrap().unwrap()
 }
 
-// 说明：`sources.poll_interval_minutes` 是死字段（无读取方），调度只读全局周期，
-// 故此处**刻意没有**按源间隔调度的用例（「未设置」约定见 `db::init` Migration 20）。
+// ── 按源轮询周期调度：归一、到期判定、合批与下次唤醒计算 ─────
+
+#[test]
+fn per_source_poll_interval_normalize_and_effective() {
+    assert_eq!(normalize_source_poll_interval(-10), 0);
+    assert_eq!(normalize_source_poll_interval(0), 0);
+    assert_eq!(normalize_source_poll_interval(1), MIN_POLL_INTERVAL_MINUTES);
+    assert_eq!(normalize_source_poll_interval(15), 15);
+    assert_eq!(normalize_source_poll_interval(9999), MAX_POLL_INTERVAL_MINUTES);
+
+    assert_eq!(effective_source_interval_minutes(0, 30), 30);
+    assert_eq!(effective_source_interval_minutes(15, 30), 15);
+    assert_eq!(effective_source_interval_minutes(120, 30), 120);
+}
+
+#[test]
+fn per_source_due_coalescing_and_next_poll_at() {
+    let conn = db::init::init_memory_db().unwrap();
+    let now = 1_750_000_000i64;
+    let ts = |delta_secs: i64| {
+        chrono::DateTime::from_timestamp(now + delta_secs, 0)
+            .unwrap()
+            .to_rfc3339()
+    };
+
+    let mut s_global = make_source(&conn, "o1", "r1");
+    s_global.poll_interval_minutes = 0; // 跟随全局 30m
+    s_global.last_checked_at = Some(ts(-30 * 60 + 40)); // 还差 40s 到期 → 在 60s 合批窗口内
+
+    let mut s_fast = make_source(&conn, "o2", "r2");
+    s_fast.poll_interval_minutes = 10; // 自定义 10m
+    s_fast.last_checked_at = Some(ts(-12 * 60)); // 已过期 2m
+
+    let mut s_slow = make_source(&conn, "o3", "r3");
+    s_slow.poll_interval_minutes = 120; // 自定义 2h
+    s_slow.last_checked_at = Some(ts(-30 * 60)); // 还有 90m 才到期
+
+    let mut s_never = make_source(&conn, "o4", "r4");
+    s_never.poll_interval_minutes = 60;
+    s_never.last_checked_at = None; // 从未检查过
+
+    let mut s_disabled = make_source(&conn, "o5", "r5");
+    s_disabled.enabled = false;
+    s_disabled.poll_interval_minutes = 5;
+    s_disabled.last_checked_at = Some(ts(-60 * 60));
+
+    assert!(is_source_due(&s_global, 30, now), "合批窗口内应一并到期");
+    assert!(is_source_due(&s_fast, 30, now), "已过期应到期");
+    assert!(!is_source_due(&s_slow, 30, now), "低频源未到期应跳过");
+    assert!(is_source_due(&s_never, 30, now), "从未检查过的源应立即到期");
+
+    // 下一轮唤醒点应取启用源中最早的 due_at（忽略已禁用源）
+    s_fast.last_checked_at = Some(ts(-2 * 60)); // 8m 后到期
+    s_global.last_checked_at = Some(ts(-5 * 60)); // 25m 后到期
+    let next = compute_next_poll_at(
+        &[s_global.clone(), s_fast.clone(), s_slow.clone(), s_disabled.clone()],
+        30,
+        now,
+    );
+    assert_eq!(next, now + 8 * 60);
+
+    // 仅禁用源时退化为全局周期
+    assert_eq!(compute_next_poll_at(&[s_disabled], 45, now), now + 45 * 60);
+
+    // 调大全局周期到 60m 时，不应把已配置 10m（8m 后到期）的高频源推迟到 60m 后
+    let next_on_global_larger =
+        compute_next_poll_at(&[s_global.clone(), s_fast.clone(), s_slow.clone()], 60, now);
+    assert_eq!(next_on_global_larger, now + 8 * 60);
+
+    // 调小全局周期到 5m 时，5 分钟前查过的跟随全局源应立即到期（<= now）
+    let next_on_global_smaller = compute_next_poll_at(&[s_global, s_fast, s_slow], 5, now);
+    assert_eq!(next_on_global_smaller, now);
+}
 
 // ── 断路器：不计入失败分类 + 整轮回退 ─────────────────
 

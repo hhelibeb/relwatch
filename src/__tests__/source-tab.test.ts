@@ -1333,4 +1333,34 @@ describe('SourceTab — 源设置', () => {
 
     expect(showToast).toHaveBeenCalled()
   })
+
+  it('源设置包含轮询间隔子菜单：支持切换档位、展示自定义值且相同值不重复保存', async () => {
+    const source = createSource({ id: 12, enabled: true, poll_interval_minutes: 0 })
+    const { wrapper } = mountSourceTab([source])
+    expect(wrapper.find('.source-interval-meta').exists()).toBe(false)
+
+    const items = await openMoreMenu(wrapper)
+    const intervalMenu = findMenuItem(items, 'source-poll-interval')
+    expect(intervalMenu?.type).toBe('submenu')
+
+    // 默认跟随全局（0）已勾选，重复点击不触发 updateSource
+    await triggerMenuItem(items, 'source-poll-interval-0')
+    expect(updateSourceMock).not.toHaveBeenCalled()
+
+    // 切换到每 15 分钟
+    await triggerMenuItem(items, 'source-poll-interval-15')
+    expect(updateSourceMock).toHaveBeenCalledWith(12, true, 15)
+    expect(wrapper.emitted('update')).toBeTruthy()
+
+    // 非预设自定义值（45 分钟）应在卡片元信息与子菜单中完整展示并勾选
+    const customSource = createSource({ id: 13, enabled: true, poll_interval_minutes: 45 })
+    const { wrapper: customWrapper } = mountSourceTab([customSource])
+    expect(customWrapper.get('.source-interval-meta').text()).toContain(
+      t('source.poll_interval_minutes', '45'),
+    )
+    const customItems = await openMoreMenu(customWrapper)
+    const customChoice = findMenuItem(customItems, 'source-poll-interval-45')
+    expect(customChoice?.type).toBe('check')
+    expect(customChoice?.type === 'check' && customChoice.checked).toBe(true)
+  })
 })

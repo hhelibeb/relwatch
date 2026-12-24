@@ -493,11 +493,16 @@ async fn handle_sources_update(ctx: &HandlerContext, id: &str, params: Value) ->
     )
     .await
     {
-        Ok(Some(updated)) => RpcResponse::ok(
-            id,
-            json!({ "source": to_source_summary(updated) }),
-            None,
-        ),
+        Ok(Some(updated)) => {
+            if params.enabled.is_some() {
+                crate::poll::refresh_next_poll_at_pool(&ctx.db, &ctx.next_poll_at).await;
+            }
+            RpcResponse::ok(
+                id,
+                json!({ "source": to_source_summary(updated) }),
+                None,
+            )
+        }
         Ok(None) => RpcResponse::err(
             Some(id.into()),
             error_codes::NOT_FOUND,

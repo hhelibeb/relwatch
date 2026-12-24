@@ -1,13 +1,162 @@
+use std::collections::{HashMap, HashSet};
+use std::sync::atomic::AtomicUsize;
+use std::sync::{Arc, Mutex};
+
 use rusqlite::Connection;
 
-use crate::db::sources::Source;
+use crate::db::sources::{self, Source};
+use crate::db::DbPool;
 use crate::error::SourceError;
-use crate::http;
+use crate::http::{self, IncrementalPageFetch};
 use crate::source::{FetchedRelease, SourceAdapter, SourceExtraMetadata};
 
 const GH_API_BASE: &str = "https://api.github.com";
 
-pub struct GithubAdapter;
+struct PendingCache {
+    expected_etag: Option<String>,
+    expected_last_modified: Option<String>,
+    new_etag: Option<String>,
+    new_last_modified: Option<String>,
+    check_prereleases: bool,
+}
+
+fn effective_check_prereleases(conn: &Connection, source_id: i64) -> bool {
+    crate::db::sources::source_config_flag(conn, source_id, "check_prereleases")
+        .or_else(|| {
+            crate::db::settings::get_setting(conn, crate::db::settings::KEY_CHECK_PRERELEASES)
+                .ok()
+                .flatten()
+                .map(|v| v == "true")
+        })
+        .unwrap_or(false)
+}
+
+#[derive(Default)]
+pub struct GithubAdapter {
+    /// fetch 阶段拿到的新 ETag / Last-Modified 暂存于此，待 `save()` 无 DB 错误且配置未漂移后再提交，
+    /// 避免 save 失败或中途切换预发布开关后下一轮带着旧配置缓存头命中 304 导致漏版本。
+    pending_cache: Mutex<HashMap<i64, PendingCache>>,
+    /// 记录最近一次增量拉取是否撞到补翻页数上限仍有下一页，供 `check_one_source` 精准写 `check.partial`。
+    last_truncated: Mutex<HashSet<i64>>,
+}
+
+impl GithubAdapter {
+    #[allow(clippy::too_many_arguments)]
+    async fn fetch_releases_with_cache(
+        &self,
+        client: &reqwest::Client,
+        db: &DbPool,
+        source: &Source,
+        api_base: &str,
+        per_page: usize,
+        token: Option<&str>,
+        use_cache: bool,
+    ) -> Result<Vec<FetchedRelease>, SourceError> {
+        let source_id = source.id;
+        if let Ok(mut pending) = self.pending_cache.lock() {
+            pending.remove(&source_id);
+        }
+        if let Ok(mut trunc) = self.last_truncated.lock() {
+            trunc.remove(&source_id);
+        }
+
+        let (etag, last_modified) = if use_cache {
+            crate::source::load_feed_cache_async(db, source_id).await
+        } else {
+            (None, None)
+        };
+        let check_pre = {
+            let db_read = db.clone();
+            tokio::task::spawn_blocking(move || {
+                db_read
+                    .get()
+                    .ok()
+                    .map(|conn| effective_check_prereleases(&conn, source_id))
+                    .unwrap_or(false)
+            })
+            .await
+            .unwrap_or(false)
+        };
+
+        let is_first_query = source.last_checked_at.is_none()
+            || source.last_checked_at.as_deref() == Some("");
+        let max_pages = if use_cache && !is_first_query {
+            http::INCREMENTAL_BACKFILL_MAX_PAGES
+        } else {
+            1
+        };
+
+        let first_url = format!(
+            "{}/repos/{}/{}/releases?per_page={}",
+            api_base.trim_end_matches('/'),
+            source.owner,
+            source.repo,
+            per_page,
+        );
+        let known_hits = Arc::new(AtomicUsize::new(0));
+        let fetched = http::paginated_fetch_incremental(
+            client,
+            first_url,
+            token,
+            etag.as_deref(),
+            last_modified.as_deref(),
+            max_pages,
+            |page_items| {
+                let db = db.clone();
+                let known_hits = known_hits.clone();
+                // 与 save_releases_with_status 保持同一过滤口径：跳过无 published_at 或
+                // 未启用时会被过滤的 prerelease，避免未入库预发布反复清零 known_hits 导致白翻满 5 页。
+                let tags: Vec<String> = page_items
+                    .iter()
+                    .filter_map(parse_github_release)
+                    .filter(|rel| (!rel.prerelease || check_pre) && !rel.tag.is_empty())
+                    .map(|rel| rel.tag)
+                    .collect();
+                async move {
+                    crate::source::page_needs_backfill(&db, source_id, tags, &known_hits).await
+                }
+            },
+        )
+        .await?;
+
+        match fetched {
+            IncrementalPageFetch::NotModified => Ok(vec![]),
+            IncrementalPageFetch::Ok {
+                items,
+                etag: new_etag,
+                last_modified: new_lm,
+                truncated,
+            } => {
+                if truncated {
+                    if let Ok(mut trunc) = self.last_truncated.lock() {
+                        trunc.insert(source_id);
+                    }
+                    log::warn!(
+                        "github {}/{} 增量自动补翻达到上限 {} 页仍有下一页（当前 {} 条）",
+                        source.owner,
+                        source.repo,
+                        max_pages,
+                        items.len()
+                    );
+                } else if use_cache && (new_etag != etag || new_lm != last_modified) {
+                    if let Ok(mut pending) = self.pending_cache.lock() {
+                        pending.insert(
+                            source_id,
+                            PendingCache {
+                                expected_etag: etag,
+                                expected_last_modified: last_modified,
+                                new_etag,
+                                new_last_modified: new_lm,
+                                check_prereleases: check_pre,
+                            },
+                        );
+                    }
+                }
+                Ok(items.iter().filter_map(parse_github_release).collect())
+            }
+        }
+    }
+}
 
 #[async_trait::async_trait]
 impl SourceAdapter for GithubAdapter {
@@ -23,6 +172,18 @@ impl SourceAdapter for GithubAdapter {
         true
     }
 
+    fn supports_incremental_backfill(&self) -> bool {
+        true
+    }
+
+    fn take_incremental_truncated(&self, source_id: i64) -> bool {
+        self.last_truncated
+            .lock()
+            .ok()
+            .map(|mut set| set.remove(&source_id))
+            .unwrap_or(false)
+    }
+
     async fn fetch(
         &self,
         client: &reqwest::Client,
@@ -31,6 +192,20 @@ impl SourceAdapter for GithubAdapter {
         token: Option<&str>,
     ) -> Result<Vec<FetchedRelease>, SourceError> {
         fetch_releases(client, &source.owner, &source.repo, per_page, token).await
+    }
+
+    async fn fetch_with_db(
+        &self,
+        client: &reqwest::Client,
+        db: &DbPool,
+        _proxy: &crate::db::settings::ProxyConfig,
+        source: &Source,
+        per_page: usize,
+        token: Option<&str>,
+        use_cache: bool,
+    ) -> Result<Vec<FetchedRelease>, SourceError> {
+        self.fetch_releases_with_cache(client, db, source, GH_API_BASE, per_page, token, use_cache)
+            .await
     }
 
     async fn fetch_all(
@@ -54,6 +229,11 @@ impl SourceAdapter for GithubAdapter {
         let db = db.clone();
         let source_id = source.id;
         let data = data.to_vec();
+        let pending_cache = self
+            .pending_cache
+            .lock()
+            .ok()
+            .and_then(|mut map| map.remove(&source_id));
         tokio::task::spawn_blocking(move || {
             let conn = match db.get() {
                 Ok(c) => c,
@@ -62,7 +242,26 @@ impl SourceAdapter for GithubAdapter {
                     return vec![];
                 }
             };
-            save_releases(&conn, source_id, &data, max_count)
+            let (saved, had_db_error) = save_releases_with_status(&conn, source_id, &data, max_count);
+            if !had_db_error {
+                if let Some(cache) = pending_cache {
+                    // 复查预发布配置未在 fetch→save 在途期间变更，且旧缓存头未被并发清除
+                    let current_check_pre = effective_check_prereleases(&conn, source_id);
+                    if current_check_pre == cache.check_prereleases {
+                        if let Err(e) = sources::update_feed_cache_if_unchanged(
+                            &conn,
+                            source_id,
+                            cache.expected_etag.as_deref(),
+                            cache.expected_last_modified.as_deref(),
+                            cache.new_etag.as_deref(),
+                            cache.new_last_modified.as_deref(),
+                        ) {
+                            log::warn!("update_feed_cache failed (source_id={}): {}", source_id, e);
+                        }
+                    }
+                }
+            }
+            saved
         })
         .await
         .unwrap_or_else(|e| {
@@ -192,20 +391,23 @@ pub async fn fetch_repo_info(
     Ok(info["description"].as_str().unwrap_or("").to_string())
 }
 
+#[cfg(test)]
 pub fn save_releases(
     conn: &Connection,
     source_id: i64,
     gh_releases: &[FetchedRelease],
     max_count: usize,
 ) -> Vec<(i64, Option<String>)> {
-    let check_pre = crate::db::sources::source_config_flag(conn, source_id, "check_prereleases")
-        .or_else(|| {
-            crate::db::settings::get_setting(conn, crate::db::settings::KEY_CHECK_PRERELEASES)
-                .ok()
-                .flatten()
-                .map(|v| v == "true")
-        })
-        .unwrap_or(false);
+    save_releases_with_status(conn, source_id, gh_releases, max_count).0
+}
+
+fn save_releases_with_status(
+    conn: &Connection,
+    source_id: i64,
+    gh_releases: &[FetchedRelease],
+    max_count: usize,
+) -> (Vec<(i64, Option<String>)>, bool) {
+    let check_pre = effective_check_prereleases(conn, source_id);
 
     let entries: Vec<crate::db::save::SaveEntry> = gh_releases
         .iter()
@@ -214,7 +416,7 @@ pub fn save_releases(
         .map(FetchedRelease::to_save_entry)
         .collect();
 
-    crate::db::save::save_entries_generic(
+    crate::db::save::save_entries_generic_with_status(
         conn,
         source_id,
         &entries,
@@ -722,5 +924,231 @@ mod tests {
         assert_eq!(get_status("v1.15.7"), "clicked");
         assert_eq!(get_status("v1.15.10"), "pending");
         assert_eq!(releases.len(), 3);
+    }
+
+    #[tokio::test]
+    async fn test_github_conditional_304_and_incremental_backfill() {
+        use wiremock::matchers::header;
+
+        let pool = db::init::init_memory_pool().unwrap();
+        let source_id = {
+            let conn = pool.get().unwrap();
+            db::sources::add_source(&conn, "github", "owner", "repo", "").unwrap()
+        };
+        let client = crate::http::test_client();
+        let adapter = GithubAdapter::default();
+
+        let make_gh_json = |tags: &[(&str, &str)]| -> serde_json::Value {
+            serde_json::Value::Array(
+                tags.iter()
+                    .map(|(tag, pub_at)| {
+                        serde_json::json!({
+                            "tag_name": tag,
+                            "name": tag,
+                            "html_url": format!("https://github.com/owner/repo/releases/tag/{}", tag),
+                            "published_at": pub_at,
+                            "prerelease": false,
+                            "body": "notes"
+                        })
+                    })
+                    .collect(),
+            )
+        };
+
+        // 第 1 轮（首次查询）：写入 3 条已知版本，提交 ETag，不触发补翻
+        let mock = MockServer::start().await;
+        let page2_url = format!("{}/repos/owner/repo/releases?per_page=3&page=2", mock.uri());
+        Mock::given(method("GET"))
+            .and(path("/repos/owner/repo/releases"))
+            .and(query_param("per_page", "3"))
+            .and(query_param_is_missing("page"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .insert_header("etag", "W/\"gh-etag-1\"")
+                    .insert_header("link", format!("<{}>; rel=\"next\"", page2_url))
+                    .set_body_json(make_gh_json(&[
+                        ("v1.0.3", "2025-01-03T00:00:00Z"),
+                        ("v1.0.2", "2025-01-02T00:00:00Z"),
+                        ("v1.0.1", "2025-01-01T00:00:00Z"),
+                    ])),
+            )
+            .expect(1)
+            .mount(&mock)
+            .await;
+
+        let src_first = {
+            let conn = pool.get().unwrap();
+            db::sources::get_source(&conn, source_id).unwrap().unwrap()
+        };
+        let first_fetched = adapter
+            .fetch_releases_with_cache(&client, &pool, &src_first, &mock.uri(), 3, None, true)
+            .await
+            .unwrap();
+        assert_eq!(first_fetched.len(), 3, "首次查询不自动补翻，只取第 1 页");
+        let saved1 = adapter.save(&pool, &src_first, &first_fetched, usize::MAX, &client).await;
+        assert_eq!(saved1.len(), 3);
+        {
+            let conn = pool.get().unwrap();
+            db::sources::record_check_success(&conn, source_id, 3).unwrap();
+            let (etag, _) = db::sources::get_feed_cache(&conn, source_id).unwrap();
+            assert_eq!(etag.as_deref(), Some("W/\"gh-etag-1\""));
+        }
+
+        // 第 2 轮（增量，命中 304）：带 If-None-Match，零新条目且保留原 ETag
+        let mock_304 = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/repos/owner/repo/releases"))
+            .and(query_param("per_page", "3"))
+            .and(header("if-none-match", "W/\"gh-etag-1\""))
+            .respond_with(ResponseTemplate::new(304))
+            .expect(1)
+            .mount(&mock_304)
+            .await;
+
+        let src_second = {
+            let conn = pool.get().unwrap();
+            db::sources::get_source(&conn, source_id).unwrap().unwrap()
+        };
+        let second_fetched = adapter
+            .fetch_releases_with_cache(&client, &pool, &src_second, &mock_304.uri(), 3, None, true)
+            .await
+            .unwrap();
+        assert!(second_fetched.is_empty());
+
+        // 第 3 轮（增量，一口气发了 4 个新版本超过 per_page=3）：
+        // 第 1 页 3 条全为新 → 自动补翻第 2 页（含 1 条新 + 2 条旧），第 3 页撞到第 3 条已知停止
+        let mock_bf = MockServer::start().await;
+        let bf_p2 = format!("{}/repos/owner/repo/releases?per_page=3&page=2", mock_bf.uri());
+        let bf_p3 = format!("{}/repos/owner/repo/releases?per_page=3&page=3", mock_bf.uri());
+        Mock::given(method("GET"))
+            .and(path("/repos/owner/repo/releases"))
+            .and(query_param("per_page", "3"))
+            .and(query_param_is_missing("page"))
+            .and(header("if-none-match", "W/\"gh-etag-1\""))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .insert_header("etag", "W/\"gh-etag-2\"")
+                    .insert_header("link", format!("<{}>; rel=\"next\"", bf_p2))
+                    .set_body_json(make_gh_json(&[
+                        ("v1.0.7", "2025-01-07T00:00:00Z"),
+                        ("v1.0.6", "2025-01-06T00:00:00Z"),
+                        ("v1.0.5", "2025-01-05T00:00:00Z"),
+                    ])),
+            )
+            .expect(1)
+            .mount(&mock_bf)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/repos/owner/repo/releases"))
+            .and(query_param("per_page", "3"))
+            .and(query_param("page", "2"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .insert_header("link", format!("<{}>; rel=\"next\"", bf_p3))
+                    .set_body_json(make_gh_json(&[
+                        ("v1.0.4", "2025-01-04T00:00:00Z"),
+                        ("v1.0.3", "2025-01-03T00:00:00Z"),
+                        ("v1.0.2", "2025-01-02T00:00:00Z"),
+                    ])),
+            )
+            .expect(1)
+            .mount(&mock_bf)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/repos/owner/repo/releases"))
+            .and(query_param("per_page", "3"))
+            .and(query_param("page", "3"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(make_gh_json(&[
+                ("v1.0.1", "2025-01-01T00:00:00Z"),
+            ])))
+            .expect(1)
+            .mount(&mock_bf)
+            .await;
+
+        let third_fetched = adapter
+            .fetch_releases_with_cache(&client, &pool, &src_second, &mock_bf.uri(), 3, None, true)
+            .await
+            .unwrap();
+        assert_eq!(third_fetched.len(), 7);
+        let saved3 = adapter.save(&pool, &src_second, &third_fetched, usize::MAX, &client).await;
+        assert_eq!(saved3.len(), 4, "被挤到第 2 页的 v1.0.4 应被自动补抓入库");
+        {
+            let conn = pool.get().unwrap();
+            let (etag, _) = db::sources::get_feed_cache(&conn, source_id).unwrap();
+            assert_eq!(etag.as_deref(), Some("W/\"gh-etag-2\""));
+        }
+    }
+
+    #[tokio::test]
+    async fn test_github_prerelease_does_not_reset_known_hits_and_cas_guards_etag() {
+        let pool = db::init::init_memory_pool().unwrap();
+        let source_id = {
+            let conn = pool.get().unwrap();
+            db::settings::set_setting(&conn, db::settings::KEY_CHECK_PRERELEASES, "false").unwrap();
+            let sid = db::sources::add_source(&conn, "github", "owner", "repo", "").unwrap();
+            let existing = vec![
+                rel("v1.0.3", "2025-01-03T00:00:00Z", false, Some("n")),
+                rel("v1.0.2", "2025-01-02T00:00:00Z", false, Some("n")),
+                rel("v1.0.1", "2025-01-01T00:00:00Z", false, Some("n")),
+            ];
+            save_releases(&conn, sid, &existing, usize::MAX);
+            db::sources::record_check_success(&conn, sid, 3).unwrap();
+            db::sources::update_feed_cache(&conn, sid, Some("W/\"old\""), None).unwrap();
+            sid
+        };
+        let src = {
+            let conn = pool.get().unwrap();
+            db::sources::get_source(&conn, source_id).unwrap().unwrap()
+        };
+        let client = crate::http::test_client();
+        let adapter = GithubAdapter::default();
+
+        // 稳定版之间穿插未入库的预发布：check_prereleases=false 时应忽略预发布，
+        // 第 1 页内即凑满 3 条已知稳定版并停止，绝不请求第 2 页
+        let mock = MockServer::start().await;
+        let p2_url = format!("{}/repos/owner/repo/releases?per_page=5&page=2", mock.uri());
+        Mock::given(method("GET"))
+            .and(path("/repos/owner/repo/releases"))
+            .and(query_param("per_page", "5"))
+            .and(query_param_is_missing("page"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .insert_header("etag", "W/\"new\"")
+                    .insert_header("link", format!("<{}>; rel=\"next\"", p2_url))
+                    .set_body_json(serde_json::json!([
+                        {"tag_name": "v1.0.3", "name": "v1.0.3", "html_url": "https://github.com/o/r/1", "published_at": "2025-01-03T00:00:00Z", "prerelease": false},
+                        {"tag_name": "v1.0.3-rc1", "name": "rc1", "html_url": "https://github.com/o/r/rc1", "published_at": "2025-01-02T12:00:00Z", "prerelease": true},
+                        {"tag_name": "v1.0.2", "name": "v1.0.2", "html_url": "https://github.com/o/r/2", "published_at": "2025-01-02T00:00:00Z", "prerelease": false},
+                        {"tag_name": "v1.0.2-rc1", "name": "rc2", "html_url": "https://github.com/o/r/rc2", "published_at": "2025-01-01T12:00:00Z", "prerelease": true},
+                        {"tag_name": "v1.0.1", "name": "v1.0.1", "html_url": "https://github.com/o/r/3", "published_at": "2025-01-01T00:00:00Z", "prerelease": false}
+                    ])),
+            )
+            .expect(1)
+            .mount(&mock)
+            .await;
+
+        let fetched = adapter
+            .fetch_releases_with_cache(&client, &pool, &src, &mock.uri(), 5, None, true)
+            .await
+            .unwrap();
+        assert_eq!(fetched.len(), 5);
+        assert!(!adapter.take_incremental_truncated(source_id));
+
+        // 模拟 fetch→save 在途期间用户开启全局 check_prereleases 并清空缓存：
+        // save() 必须检测到配置/缓存漂移，不得将旧配置下的 W/"new" 写回库中
+        {
+            let conn = pool.get().unwrap();
+            db::settings::set_setting(&conn, db::settings::KEY_CHECK_PRERELEASES, "true").unwrap();
+            db::sources::clear_feed_cache_by_type(&conn, "github").unwrap();
+        }
+        adapter.save(&pool, &src, &fetched, usize::MAX, &client).await;
+        {
+            let conn = pool.get().unwrap();
+            assert_eq!(
+                db::sources::get_feed_cache(&conn, source_id).unwrap(),
+                (None, None),
+                "并发清缓存后 save() 不得回写旧配置对应的 ETag"
+            );
+        }
     }
 }

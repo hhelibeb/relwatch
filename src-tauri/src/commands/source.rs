@@ -51,7 +51,9 @@ pub async fn remove_source(
 ) -> Result<(), String> {
     source_service::remove_source(&state.db, id, &app)
         .await
-        .map_err(|e| e.to_ipc_string())
+        .map_err(|e| e.to_ipc_string())?;
+    crate::poll::refresh_next_poll_at_pool(&state.db, &state.next_poll_at).await;
+    Ok(())
 }
 
 #[tauri::command]
@@ -65,9 +67,18 @@ pub async fn update_source(
     muted: Option<bool>,
     config: Option<String>,
 ) -> Result<(), String> {
-    source_service::update_source(&state.db, id, enabled, poll_interval_minutes, muted, config, &app)
-        .await
-        .map_err(|e| e.to_ipc_string())
+    source_service::update_source_with_schedule(
+        &state.db,
+        id,
+        enabled,
+        poll_interval_minutes,
+        muted,
+        config,
+        Some(&state.next_poll_at),
+        &app,
+    )
+    .await
+    .map_err(|e| e.to_ipc_string())
 }
 
 #[tauri::command]
@@ -89,9 +100,13 @@ pub async fn batch_update_sources(
     enabled: Option<bool>,
     muted: Option<bool>,
 ) -> Result<u32, String> {
-    source_service::batch_update_sources(&state.db, ids, enabled, muted, &app)
+    let count = source_service::batch_update_sources(&state.db, ids, enabled, muted, &app)
         .await
-        .map_err(|e| e.to_ipc_string())
+        .map_err(|e| e.to_ipc_string())?;
+    if count > 0 && enabled.is_some() {
+        crate::poll::refresh_next_poll_at_pool(&state.db, &state.next_poll_at).await;
+    }
+    Ok(count)
 }
 
 #[tauri::command]
@@ -101,7 +116,11 @@ pub async fn batch_remove_sources(
     state: tauri::State<'_, AppState>,
     ids: Vec<i64>,
 ) -> Result<u32, String> {
-    source_service::batch_remove_sources(&state.db, ids, &app)
+    let count = source_service::batch_remove_sources(&state.db, ids, &app)
         .await
-        .map_err(|e| e.to_ipc_string())
+        .map_err(|e| e.to_ipc_string())?;
+    if count > 0 {
+        crate::poll::refresh_next_poll_at_pool(&state.db, &state.next_poll_at).await;
+    }
+    Ok(count)
 }
