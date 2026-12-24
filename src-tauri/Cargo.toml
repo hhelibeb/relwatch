@@ -95,7 +95,8 @@ tauri = { version = "~2.13.1", features = ["test"] }
 
 [target.'cfg(windows)'.dependencies]
 # >= 0.7.3 起不再依赖 quick-xml（旧版 0.7.2 拉入的 0.37.5 受 RUSTSEC-2026-0194/0195 影响）
-tauri-winrt-notification = "0.8.0"
+# 0.9.0 起新增 Toast::launch，供后续需要显式传递主体激活参数时使用
+tauri-winrt-notification = "0.9.0"
 # Win32_System_JobObjects：把 pi 常驻进程纳入 JobObject（句柄关闭时由内核
 # 终止作业内全部进程，消除「pi 自身退出后其工具子进程残留」的窗口）。
 # Win32_System_Threading：OpenProcess 取进程句柄以纳管进 JobObject。
