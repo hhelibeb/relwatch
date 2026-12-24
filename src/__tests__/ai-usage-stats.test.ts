@@ -1,6 +1,8 @@
-import { describe, it, expect, vi } from 'vitest'
+import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { effectScope } from 'vue'
 import { mount, flushPromises } from '@vue/test-utils'
 import {
+  useAiUsageStats,
   buildHeatmap,
   heatLevel,
   heatmapWeeks,
@@ -12,10 +14,26 @@ import {
   dailyTotalTokens,
   todayUsage,
 } from '../composables/useAiUsageStats'
-import type { AiUsageSourceRow, AiUsageActionRow } from '../api/aiUsage'
+import type { AiUsageSourceRow, AiUsageActionRow, AiUsageStats } from '../api/aiUsage'
 import type { Source } from '../api/sources'
+import { useCatalogStore } from '../stores/catalog'
 import AiUsageHeatmap from '../components/AiUsageHeatmap.vue'
 import { toDateKey } from '../utils/dateKey'
+
+const { getAiUsageStatsMock, listSourcesMock } = vi.hoisted(() => ({
+  getAiUsageStatsMock: vi.fn(),
+  listSourcesMock: vi.fn(),
+}))
+
+vi.mock('../api/aiUsage', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../api/aiUsage')>()
+  return { ...actual, getAiUsageStats: getAiUsageStatsMock }
+})
+
+vi.mock('../api/sources', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../api/sources')>()
+  return { ...actual, listSources: listSourcesMock }
+})
 
 // AI Token 用量统计：热力图网格构建（GitHub 风格周列×7 行）、
 // 饼图聚合（前 7 + 其他）、TSV 导出与 token 缩写。组件层只测
@@ -355,5 +373,72 @@ describe('buildSourceTsv / formatTokens', () => {
 describe('toDateKey（buildHeatmap 依赖）', () => {
   it('YYYY-MM-DD 格式', () => {
     expect(toDateKey(new Date(2026, 8, 5))).toBe('2026-09-05')
+  })
+})
+
+describe('useAiUsageStats', () => {
+  const makeStats = (calls: number): AiUsageStats => ({
+    daily: [
+      {
+        day: '2026-09-15',
+        prompt_tokens: calls * 10,
+        completion_tokens: calls * 5,
+        cache_hit_tokens: 0,
+        cache_miss_tokens: 0,
+        estimated_tokens: 0,
+        calls,
+      },
+    ],
+    by_source: [],
+    by_action: [],
+  })
+
+  beforeEach(() => {
+    getAiUsageStatsMock.mockReset()
+    listSourcesMock.mockReset()
+  })
+
+  it('快速切换筛选条件时丢弃后发先至的旧响应，不覆盖最新结果', async () => {
+    let resolveFirst!: (v: AiUsageStats) => void
+    let resolveSecond!: (v: AiUsageStats) => void
+    getAiUsageStatsMock
+      .mockImplementationOnce(() => new Promise<AiUsageStats>((r) => { resolveFirst = r }))
+      .mockImplementationOnce(() => new Promise<AiUsageStats>((r) => { resolveSecond = r }))
+
+    const catalog = useCatalogStore()
+    catalog.sourcesLoaded = true
+
+    const scope = effectScope()
+    const state = scope.run(() => useAiUsageStats())!
+
+    state.days.value = 30
+    await flushPromises()
+
+    resolveSecond(makeStats(2))
+    await flushPromises()
+    expect(state.totalCalls.value).toBe(2)
+    expect(state.loading.value).toBe(false)
+
+    // 第一个慢请求晚到时必须被忽略
+    resolveFirst(makeStats(99))
+    await flushPromises()
+    expect(state.totalCalls.value).toBe(2)
+    expect(state.loading.value).toBe(false)
+    scope.stop()
+  })
+
+  it('复用 catalogStore 已加载的 sources，不重复调用 listSources', async () => {
+    getAiUsageStatsMock.mockResolvedValue(makeStats(1))
+    const catalog = useCatalogStore()
+    catalog.sources = [{ id: 1, source_type: 'github', owner: 'org', repo: 'app' } as unknown as Source]
+    catalog.sourcesLoaded = true
+
+    const scope = effectScope()
+    const state = scope.run(() => useAiUsageStats())!
+    await flushPromises()
+
+    expect(listSourcesMock).not.toHaveBeenCalled()
+    expect(state.sources.value).toHaveLength(1)
+    scope.stop()
   })
 })

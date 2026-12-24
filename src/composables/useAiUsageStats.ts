@@ -2,7 +2,8 @@ import { computed, ref, watch } from 'vue'
 import { getAiUsageStats } from '../api/aiUsage'
 import type { AiUsageActionRow, AiUsageSourceRow, AiUsageStats } from '../api/aiUsage'
 import type { Source } from '../api/sources'
-import { listSources, sourceDisplayName } from '../api/sources'
+import { sourceDisplayName } from '../api/sources'
+import { useCatalogStore } from '../stores/catalog'
 import { toDateKey, parseDateKey } from '../utils/dateKey'
 import { extractErrorMessage } from '../services/feedback'
 
@@ -216,38 +217,41 @@ export function heatmapWeeks(
 }
 
 export function useAiUsageStats() {
+  const catalog = useCatalogStore()
   const sourceId = ref<number | null>(null)
   const days = ref<number | null>(365)
   const stats = ref<AiUsageStats | null>(null)
   const loading = ref(false)
   const error = ref('')
-  const sources = ref<Source[]>([])
+  const sources = computed(() => catalog.sources)
+
+  // 请求序号竞态防护：快速切换源或时间窗口时丢弃过期响应，避免慢请求覆盖新结果
+  let loadReqId = 0
 
   async function load() {
+    const reqId = ++loadReqId
     loading.value = true
     error.value = ''
     try {
-      stats.value = await getAiUsageStats(sourceId.value, days.value)
+      const next = await getAiUsageStats(sourceId.value, days.value)
+      if (reqId !== loadReqId) return
+      stats.value = next
     } catch (e: unknown) {
+      if (reqId !== loadReqId) return
       error.value = extractErrorMessage(e)
       stats.value = null
     } finally {
-      loading.value = false
-    }
-  }
-
-  async function loadSources() {
-    try {
-      sources.value = await listSources()
-    } catch {
-      // 筛选下拉失败不阻塞主数据；下拉退化为「全部」
-      sources.value = []
+      if (reqId === loadReqId) {
+        loading.value = false
+      }
     }
   }
 
   watch([sourceId, days], load)
-  load()
-  loadSources()
+  void load()
+  if (!catalog.sourcesLoaded && !catalog.sourcesLoading) {
+    void catalog.loadSources()
+  }
 
   /** 按源聚合行（已解析可读源名）：表格 / 饼图 / TSV 导出共用。 */
   const bySource = computed(() => resolveSourceLabels(stats.value?.by_source ?? [], sources.value))
