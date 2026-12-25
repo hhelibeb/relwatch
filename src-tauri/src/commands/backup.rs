@@ -108,10 +108,15 @@ pub async fn import_backup(app: tauri::AppHandle) -> Result<(), String> {
         .map_err(|e| e.to_ipc_string())?;
 
     let state = app.state::<crate::types::AppState>();
-    // 在替换数据库前先关停本地控制面并取消在途 IPC 请求，防止旧写请求落到新库，
-    // 同时也落实导入后 fail-closed（backup_service 事务内会同步把 DB 中的外部/内置控制面开关全部重置关闭）。
+    // 在替换数据库前先关停本地控制面并释放全局快捷键，防止旧写请求落到新库，
+    // 同时也落实导入后 fail-closed（backup_service 事务内会同步把 DB 中的控制面与全局快捷键开关重置关闭）。
     let prev_policy = state.local_api.current_policy();
+    let prev_shortcut = state.global_shortcut.current_active_shortcut();
     state.local_api.shutdown().await;
+    let _ = state
+        .global_shortcut
+        .apply_config_arc(app.clone(), false, String::new())
+        .await;
 
     let restore_attempted = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     if let Err(e) = backup_service::import_backup_from_path_tracked(
@@ -138,6 +143,12 @@ pub async fn import_backup(app: tauri::AppHandle) -> Result<(), String> {
                         state.agent_runtime.clone(),
                         prev_policy,
                     )
+                    .await;
+            }
+            if let Some(shortcut) = prev_shortcut {
+                let _ = state
+                    .global_shortcut
+                    .apply_config_arc(app.clone(), true, shortcut)
                     .await;
             }
         } else {
@@ -172,6 +183,11 @@ pub async fn import_backup(app: tauri::AppHandle) -> Result<(), String> {
                     conn,
                     crate::db::settings::KEY_LAST_AUTO_BACKUP_AT,
                     "",
+                )?;
+                crate::db::settings::set_setting(
+                    conn,
+                    crate::db::settings::KEY_GLOBAL_SHORTCUT_ENABLED,
+                    "false",
                 )?;
                 Ok(())
             })

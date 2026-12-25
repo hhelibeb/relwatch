@@ -29,6 +29,7 @@ pub mod agent_gate;
 pub mod agent_rpc;
 pub mod agent_session;
 pub mod automation;
+pub mod global_shortcut;
 pub mod local_api;
 pub mod window_state;
 
@@ -90,6 +91,7 @@ fn specta_builder() -> Builder<tauri::Wry> {
         commands::check_single_source,
         commands::get_settings,
         commands::update_settings,
+        commands::set_global_shortcut_paused,
         commands::get_poll_countdown,
         commands::set_credential,
         commands::read_bilibili_login_cookie,
@@ -367,6 +369,9 @@ pub fn run() {
             agent_gate,
             automation_gate,
             local_api: std::sync::Arc::new(crate::local_api::LocalApiManager::new()),
+            global_shortcut: std::sync::Arc::new(
+                crate::global_shortcut::GlobalShortcutManager::new(),
+            ),
             window_state: std::sync::Arc::new(crate::window_state::MainWindowStateTracker::new()),
         })
         // 命令清单单一来源：invoke_handler 从同一个 specta Builder 生成，与 collect_commands! 共用一份清单。
@@ -558,6 +563,24 @@ pub fn run() {
             let app_handle = app.handle().clone();
             poll::start_poll_thread(app_handle, next_poll.clone());
             services::backup_service::start_auto_backup_task(app.handle().clone());
+
+            // 全局快捷键插件容错挂载：纯 Wayland / 无桌面环境下初始化失败不应阻断主程序启动；
+            // 启动注册放进异步任务，避开插件内部 `run_on_main_thread` 在 setup 主线程阻塞死锁。
+            if let Err(e) = app.handle().plugin(
+                tauri_plugin_global_shortcut::Builder::new()
+                    .with_handler(|app, _shortcut, event| {
+                        global_shortcut::handle_shortcut_event(app, event.state);
+                    })
+                    .build(),
+            ) {
+                log::warn!(
+                    "global_shortcut: 插件初始化失败（当前桌面环境可能不支持全局快捷键）: {}",
+                    e
+                );
+            } else {
+                let state = app.state::<AppState>();
+                state.global_shortcut.spawn_init_from_db(app.handle().clone());
+            }
 
             // 按已保存设置启动本地控制面（外部通道与内置 Agent 通道独立，全 off 时不监听也不写发现文件）
             {

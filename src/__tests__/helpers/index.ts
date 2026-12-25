@@ -43,6 +43,8 @@ export const defaultSettings: AppSettings = {
   proxy_mode: 'none',
   proxy_url: '',
   minimize_to_tray: true,
+  global_shortcut_enabled: false,
+  global_shortcut: '',
   log_retention_days: 0,
   deepseek_enabled: false,
   deepseek_model: 'deepseek-v4-flash',

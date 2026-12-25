@@ -504,6 +504,11 @@ async function handleSave() {
   let mainSettingsSaved = false
   let pollChanged = false
   try {
+    if (form.value.global_shortcut_enabled && !form.value.global_shortcut.trim()) {
+      ui.showToast(t('settings.global_shortcut_required'))
+      savingSettings.value = false
+      return
+    }
     if (form.value.deepseek_prompt && !form.value.deepseek_prompt.includes('{}')) {
       ui.showToast(t('settings.deepseek_prompt_validate_failed'))
       savingSettings.value = false
@@ -511,6 +516,7 @@ async function handleSave() {
     }
     const payload: AppSettings = {
       ...form.value,
+      global_shortcut: form.value.global_shortcut.trim(),
       proxy_url: form.value.proxy_url.trim(),
       deepseek_model: form.value.deepseek_model.trim() || 'deepseek-v4-flash',
       deepseek_base_url: form.value.deepseek_base_url.trim() || 'https://api.deepseek.com',

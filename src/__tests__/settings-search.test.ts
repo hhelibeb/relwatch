@@ -27,6 +27,7 @@ vi.mock('../api/settings', async (importOriginal) => {
   return {
     ...actual,
     updateSettings: vi.fn().mockResolvedValue(undefined),
+    setGlobalShortcutPaused: vi.fn().mockResolvedValue(undefined),
     setCredential: vi.fn().mockResolvedValue(undefined),
     testDeepseekConnection: vi.fn().mockResolvedValue(undefined),
     exportBackup: vi.fn().mockResolvedValue('/tmp/backup.db'),
@@ -77,6 +78,7 @@ function gateState(overrides: Partial<SettingGateState> = {}): SettingGateState 
       fetch_history: false,
       deepseek_enabled: false,
       auto_backup_enabled: false,
+      global_shortcut_enabled: false,
     },
     agentEnabled: false,
     automationEnabled: false,
@@ -134,6 +136,7 @@ describe('settingsCatalog — 声明式索引防漂移与检索规则', () => {
         fetch_history: true,
         deepseek_enabled: true,
         auto_backup_enabled: true,
+        global_shortcut_enabled: true,
       },
       agentEnabled: true,
       automationEnabled: true,
@@ -174,6 +177,7 @@ describe('settingsCatalog — 声明式索引防漂移与检索规则', () => {
           fetch_history: false,
           deepseek_enabled: true,
           auto_backup_enabled: false,
+          global_shortcut_enabled: false,
         },
       }),
     )

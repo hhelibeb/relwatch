@@ -478,6 +478,7 @@ fn force_local_api_off_best_effort(conn: &Connection) {
         (crate::db::settings::KEY_AUTO_BACKUP_ENABLED, "false"),
         (crate::db::settings::KEY_AUTO_BACKUP_DIR, ""),
         (crate::db::settings::KEY_LAST_AUTO_BACKUP_AT, ""),
+        (crate::db::settings::KEY_GLOBAL_SHORTCUT_ENABLED, "false"),
     ] {
         if let Err(e) = crate::db::settings::set_setting(conn, key, value) {
             log::warn!("导入失败后 fail-closed 重置 {} 失败: {}", key, e);
@@ -574,11 +575,12 @@ pub async fn import_backup_from_path_tracked(
                     ),
                     (crate::db::settings::KEY_AGENT_LOCAL_API_READ, "false"),
                     (crate::db::settings::KEY_AGENT_LOCAL_API_WRITE, "false"),
-                    // 跨设备或不可信备份中的自动备份开关、目录与时间戳一律 fail-closed 重置，
-                    // 防止导入后后台静默写入并轮转删除本机既有自动备份
+                    // 跨设备或不可信备份中的自动备份开关、目录、时间戳与全局快捷键开关一律 fail-closed 重置，
+                    // 防止导入后后台静默写入/轮转删除本机既有自动备份或静默劫持本机热键
                     (crate::db::settings::KEY_AUTO_BACKUP_ENABLED, "false"),
                     (crate::db::settings::KEY_AUTO_BACKUP_DIR, ""),
                     (crate::db::settings::KEY_LAST_AUTO_BACKUP_AT, ""),
+                    (crate::db::settings::KEY_GLOBAL_SHORTCUT_ENABLED, "false"),
                 ] {
                     crate::db::settings::set_setting(&tx, key, value).map_err(|e| {
                         AppError::validation_args("err.backup_reinit_failed", [e.to_string()])

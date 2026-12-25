@@ -30,6 +30,8 @@ pub async fn update_settings(
     let next_local_api_mode = relwatch_ipc::LocalApiMode::parse_lossy(&payload.local_api_mode);
     let next_deepseek_max_concurrency =
         crate::db::settings::clamp_deepseek_max_concurrency(payload.deepseek_max_concurrency);
+    let next_shortcut_enabled = payload.global_shortcut_enabled;
+    let next_shortcut_raw = payload.global_shortcut.clone();
     let state = app.state::<AppState>();
     let prev_local_api_mode = crate::db::run_blocking(&state.db, |conn| {
         Ok(crate::db::settings::get_setting_str(
@@ -41,9 +43,25 @@ pub async fn update_settings(
     .await
     .unwrap_or_else(|_| crate::db::settings::DEFAULT_LOCAL_API_MODE.to_string());
 
-    setting_service::update_settings(&state.db, &state.next_poll_at, payload)
-        .await
-        .map_err(|e| e.to_ipc_string())?;
+    // 先应用全局快捷键注册/注销：若格式非法、热键被占用或环境不支持，直接失败且不污染 DB
+    let prev_active_shortcut = state.global_shortcut.current_active_shortcut();
+    state
+        .global_shortcut
+        .apply_config_arc(app.clone(), next_shortcut_enabled, next_shortcut_raw)
+        .await?;
+
+    if let Err(e) = setting_service::update_settings(&state.db, &state.next_poll_at, payload).await
+    {
+        let (prev_enabled, prev_str) = match prev_active_shortcut {
+            Some(s) => (true, s),
+            None => (false, String::new()),
+        };
+        let _ = state
+            .global_shortcut
+            .apply_config_arc(app.clone(), prev_enabled, prev_str)
+            .await;
+        return Err(e.to_ipc_string());
+    }
     state
         .deepseek_semaphore
         .set_limit(next_deepseek_max_concurrency);
@@ -75,6 +93,19 @@ pub async fn update_settings(
     }
     crate::tray::refresh_tray_menu_locale(&app);
     Ok(())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn set_global_shortcut_paused(
+    app: tauri::AppHandle,
+    paused: bool,
+) -> Result<(), String> {
+    let state = app.state::<AppState>();
+    state
+        .global_shortcut
+        .set_paused_arc(app.clone(), paused)
+        .await
 }
 
 #[tauri::command]

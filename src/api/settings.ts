@@ -53,6 +53,11 @@ export async function updateSettings(payload: AppSettings): Promise<void> {
   await invokeI18nFn(() => commands.updateSettings(payload))
 }
 
+/** 快捷键录制框聚焦期间临时暂停全局热键，失焦或取消时恢复（避免按下当前热键误隐藏窗口）。 */
+export async function setGlobalShortcutPaused(paused: boolean): Promise<void> {
+  await invokeI18nFn(() => commands.setGlobalShortcutPaused(paused))
+}
+
 /** 设置/更新单个加密凭据：空值清除，非空值加密存储（后端 set_credential）。 */
 export async function setCredential(kind: CredentialKind, value: string): Promise<void> {
   await invokeI18nFn(() => commands.setCredential(kind, value))
@@ -67,6 +72,8 @@ export const DEFAULT_SETTINGS: AppSettings = {
   proxy_mode: 'none',
   proxy_url: '',
   minimize_to_tray: true,
+  global_shortcut_enabled: false,
+  global_shortcut: '',
   log_retention_days: 0,
   deepseek_enabled: false,
   deepseek_model: 'deepseek-v4-flash',

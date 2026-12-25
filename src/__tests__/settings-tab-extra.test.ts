@@ -24,6 +24,7 @@ vi.mock('../api/settings', async (importOriginal) => {
   return {
     ...actual,
     updateSettings: vi.fn().mockResolvedValue(undefined),
+    setGlobalShortcutPaused: vi.fn().mockResolvedValue(undefined),
     setCredential: vi.fn().mockResolvedValue(undefined),
     testDeepseekConnection: vi.fn().mockResolvedValue(undefined),
     exportBackup: vi.fn().mockResolvedValue('/tmp/relwatch-backup.zip'),
@@ -71,6 +72,8 @@ function createSettings(overrides: Partial<AppSettings> = {}): AppSettings {
     proxy_url: '',
     auto_start: false,
     minimize_to_tray: false,
+    global_shortcut_enabled: false,
+    global_shortcut: '',
     log_retention_days: 30,
     deepseek_enabled: true,
     deepseek_model: 'deepseek-v4-flash',

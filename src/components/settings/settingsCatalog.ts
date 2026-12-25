@@ -20,7 +20,10 @@ export const SETTINGS_TABS: readonly SettingsTabMeta[] = [
 ] as const
 
 export interface SettingGateState {
-  form: Pick<AppSettings, 'proxy_mode' | 'fetch_history' | 'deepseek_enabled' | 'auto_backup_enabled'>
+  form: Pick<
+    AppSettings,
+    'proxy_mode' | 'fetch_history' | 'deepseek_enabled' | 'auto_backup_enabled' | 'global_shortcut_enabled'
+  >
   agentEnabled: boolean
   automationEnabled: boolean
 }
@@ -84,6 +87,12 @@ const AUTO_BACKUP_ENABLED_GATE: SettingGate = {
   isSatisfied: (s) => s.form.auto_backup_enabled,
 }
 
+const GLOBAL_SHORTCUT_ENABLED_GATE: SettingGate = {
+  gateKey: 'global_shortcut_enabled',
+  gateLabelKey: 'settings.global_shortcut_enabled',
+  isSatisfied: (s) => s.form.global_shortcut_enabled,
+}
+
 export const SETTINGS_CATALOG: readonly SettingCatalogEntry[] = [
   // ── 常规 ──
   {
@@ -99,6 +108,23 @@ export const SETTINGS_CATALOG: readonly SettingCatalogEntry[] = [
     sectionKey: 'settings.section_startup',
     labelKey: 'settings.minimize_tray',
     keywords: ['tray', 'close', 'window', '托盘', '最小化', '后台'],
+  },
+  {
+    key: 'global_shortcut_enabled',
+    tab: 'general',
+    sectionKey: 'settings.section_startup',
+    labelKey: 'settings.global_shortcut_enabled',
+    descKey: 'settings.global_shortcut_enabled_hint',
+    keywords: ['shortcut', 'hotkey', 'global', 'summon', 'wake', 'toggle', '快捷键', '热键', '全局', '唤起'],
+  },
+  {
+    key: 'global_shortcut',
+    tab: 'general',
+    sectionKey: 'settings.section_startup',
+    labelKey: 'settings.global_shortcut',
+    descKey: 'settings.global_shortcut_hint',
+    keywords: ['shortcut', 'hotkey', 'global', 'keybinding', 'combo', '快捷键', '热键', '全局', '唤起', '组合键'],
+    gate: GLOBAL_SHORTCUT_ENABLED_GATE,
   },
   {
     key: 'poll_interval_minutes',

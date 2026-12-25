@@ -49,6 +49,7 @@ const EVENT_LABELS: Record<KnownUsageEventKey, string> = {
   'tray.check_now': '托盘-立即检查',
   'tray.quit': '托盘-退出',
   'tray.toggle_window': '托盘-切换窗口',
+  'shortcut.toggle_window': '全局快捷键-切换窗口',
   'notify.click': '通知-点击主体',
   'notify.automation_click': '通知-点击自动化',
   'notify.go': '通知-打开链接',

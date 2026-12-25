@@ -164,6 +164,7 @@ export type BackendUsageEventKey =
   | 'tray.check_now'
   | 'tray.quit'
   | 'tray.toggle_window'
+  | 'shortcut.toggle_window'
   | 'notify.click'
   | 'notify.automation_click'
   | 'notify.go'

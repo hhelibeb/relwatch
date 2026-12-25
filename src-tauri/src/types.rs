@@ -201,6 +201,8 @@ pub struct AppState {
     pub agent_runtime: std::sync::Arc<crate::agent_gate::AgentRuntimeTracker>,
     /// 本地控制面（外部 Agent + 内置 Agent 双通道，Named Pipe / Unix Socket，默认关闭，支持热切换）。
     pub local_api: std::sync::Arc<crate::local_api::LocalApiManager>,
+    /// 全局快捷键唤起管理器（默认不启用，支持热切换与录制期间暂停）。
+    pub global_shortcut: std::sync::Arc<crate::global_shortcut::GlobalShortcutManager>,
     /// 主窗口位置/尺寸/最大化状态追踪器（退出或隐藏到托盘时落盘，启动时恢复）。
     pub window_state: std::sync::Arc<crate::window_state::MainWindowStateTracker>,
 }
@@ -228,6 +230,10 @@ pub struct AppSettings {
     pub proxy_mode: String,
     pub auto_start: bool,
     pub minimize_to_tray: bool,
+    /// 是否启用全局快捷键唤起/隐藏主窗口（默认不启用）。
+    pub global_shortcut_enabled: bool,
+    /// 全局唤起快捷键字符串（如 `Ctrl+Alt+R`，默认空串）。
+    pub global_shortcut: String,
     pub log_retention_days: i64,
     pub deepseek_enabled: bool,
     pub deepseek_model: String,
@@ -289,6 +295,8 @@ mod tests {
             proxy_mode: "manual".into(),
             auto_start: true,
             minimize_to_tray: true,
+            global_shortcut_enabled: false,
+            global_shortcut: String::new(),
             log_retention_days: 7,
             deepseek_enabled: true,
             deepseek_model: "deepseek-chat".into(),

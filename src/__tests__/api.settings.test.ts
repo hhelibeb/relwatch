@@ -14,6 +14,7 @@ import { invoke } from '@tauri-apps/api/core'
 import {
   getSettings,
   updateSettings,
+  setGlobalShortcutPaused,
   setCredential,
   testDeepseekConnection,
   exportBackup,
@@ -55,6 +56,8 @@ describe('updateSettings', () => {
     proxy_url: '',
     auto_start: true,
     minimize_to_tray: true,
+    global_shortcut_enabled: false,
+    global_shortcut: '',
     log_retention_days: 30,
     deepseek_enabled: false,
     deepseek_model: 'deepseek-v4-flash',
@@ -103,6 +106,16 @@ describe('updateSettings', () => {
     const callArgs = vi.mocked(invoke).mock.calls[0][1] as { payload: AppSettings }
     expect(callArgs.payload.language).toBe('en-US')
     expect(callArgs.payload.theme).toBe('dark')
+  })
+
+  it('setGlobalShortcutPaused 调起 set_global_shortcut_paused 命令', async () => {
+    vi.mocked(invoke).mockResolvedValue(undefined)
+
+    await setGlobalShortcutPaused(true)
+    expect(invoke).toHaveBeenCalledWith('set_global_shortcut_paused', { paused: true })
+
+    await setGlobalShortcutPaused(false)
+    expect(invoke).toHaveBeenCalledWith('set_global_shortcut_paused', { paused: false })
   })
 })
 

@@ -14,16 +14,16 @@ use crate::db::settings::{
     AUTO_BACKUP_KEEP_MIN, DEFAULT_AUTO_BACKUP_DIR, DEFAULT_AUTO_READ_DETAIL,
     DEFAULT_DEEPSEEK_BASE_URL, DEFAULT_DEEPSEEK_MIN_IMPORTANCE, DEFAULT_DEEPSEEK_MODEL,
     DEFAULT_DEEPSEEK_PROMPT_EDITABLE, DEFAULT_DEEPSEEK_TRANSLATE_TARGET_LANG,
-    DEFAULT_LOCAL_API_MODE, DEFAULT_THEME, FONT_SCALE_MAX, FONT_SCALE_MIN, KEY_AUTO_BACKUP_DIR,
-    KEY_AUTO_BACKUP_ENABLED, KEY_AUTO_BACKUP_INTERVAL_DAYS, KEY_AUTO_BACKUP_KEEP_COUNT,
-    KEY_AUTO_CHECK_UPDATE, KEY_AUTO_READ_DETAIL, KEY_AUTO_START, KEY_BILIBILI_COOKIE,
-    KEY_CHECK_PRERELEASES, KEY_DEEPSEEK_API_KEY, KEY_DEEPSEEK_BASE_URL, KEY_DEEPSEEK_ENABLED,
-    KEY_DEEPSEEK_MIN_IMPORTANCE, KEY_DEEPSEEK_MODEL, KEY_DEEPSEEK_PROMPT,
+    DEFAULT_GLOBAL_SHORTCUT, DEFAULT_LOCAL_API_MODE, DEFAULT_THEME, FONT_SCALE_MAX, FONT_SCALE_MIN,
+    KEY_AUTO_BACKUP_DIR, KEY_AUTO_BACKUP_ENABLED, KEY_AUTO_BACKUP_INTERVAL_DAYS,
+    KEY_AUTO_BACKUP_KEEP_COUNT, KEY_AUTO_CHECK_UPDATE, KEY_AUTO_READ_DETAIL, KEY_AUTO_START,
+    KEY_BILIBILI_COOKIE, KEY_CHECK_PRERELEASES, KEY_DEEPSEEK_API_KEY, KEY_DEEPSEEK_BASE_URL,
+    KEY_DEEPSEEK_ENABLED, KEY_DEEPSEEK_MIN_IMPORTANCE, KEY_DEEPSEEK_MODEL, KEY_DEEPSEEK_PROMPT,
     KEY_DEEPSEEK_PROXY_BYPASS, KEY_DEEPSEEK_TRANSLATE_RELEASE, KEY_DEEPSEEK_TRANSLATE_TARGET_LANG,
     KEY_ENABLE_USAGE_STATS, KEY_FETCH_HISTORY, KEY_FETCH_HISTORY_COUNT, KEY_FONT_SCALE,
-    KEY_GITHUB_TOKEN, KEY_LANGUAGE, KEY_LOCAL_API_MODE, KEY_LOG_RETENTION, KEY_MINIMIZE_TO_TRAY,
-    KEY_POLL_INTERVAL, KEY_SHOW_IMPORTANCE, KEY_SHOW_SOURCE_TYPE_ICONS, KEY_THEME,
-    KEY_YOUTUBE_API_KEY, SETTING_SPECS,
+    KEY_GITHUB_TOKEN, KEY_GLOBAL_SHORTCUT, KEY_GLOBAL_SHORTCUT_ENABLED, KEY_LANGUAGE,
+    KEY_LOCAL_API_MODE, KEY_LOG_RETENTION, KEY_MINIMIZE_TO_TRAY, KEY_POLL_INTERVAL,
+    KEY_SHOW_IMPORTANCE, KEY_SHOW_SOURCE_TYPE_ICONS, KEY_THEME, KEY_YOUTUBE_API_KEY, SETTING_SPECS,
 };
 use crate::db::{self, DbPool};
 use crate::deepseek;
@@ -83,6 +83,7 @@ fn sanitize_settings(payload: AppSettings) -> AppSettings {
             .auto_backup_keep_count
             .clamp(AUTO_BACKUP_KEEP_MIN, AUTO_BACKUP_KEEP_MAX),
         auto_backup_dir: payload.auto_backup_dir.trim().to_string(),
+        global_shortcut: crate::global_shortcut::sanitize_shortcut_str(&payload.global_shortcut),
         ..payload
     }
 }
@@ -96,6 +97,12 @@ pub async fn get_settings(pool: &DbPool) -> AppResult<AppSettings> {
             proxy_mode: proxy.mode,
             auto_start: get_setting_bool(conn, KEY_AUTO_START, false)?,
             minimize_to_tray: get_setting_bool(conn, KEY_MINIMIZE_TO_TRAY, true)?,
+            global_shortcut_enabled: get_setting_bool(conn, KEY_GLOBAL_SHORTCUT_ENABLED, false)?,
+            global_shortcut: crate::global_shortcut::sanitize_shortcut_str(&get_setting_str(
+                conn,
+                KEY_GLOBAL_SHORTCUT,
+                DEFAULT_GLOBAL_SHORTCUT,
+            )?),
             log_retention_days: get_setting_i64(conn, KEY_LOG_RETENTION, 0)?,
             deepseek_enabled: get_setting_bool(conn, KEY_DEEPSEEK_ENABLED, false)?,
             deepseek_model: get_setting_str(conn, KEY_DEEPSEEK_MODEL, DEFAULT_DEEPSEEK_MODEL)?,
@@ -449,6 +456,8 @@ mod tests {
             "proxy_url": "",
             "auto_start": false,
             "minimize_to_tray": true,
+            "global_shortcut_enabled": false,
+            "global_shortcut": "",
             "log_retention_days": 0,
             "deepseek_enabled": false,
             "deepseek_model": "m",
@@ -491,7 +500,7 @@ mod tests {
         for spec in SETTING_SPECS {
             assert!(obj.contains_key(spec.key), "missing key '{}'", spec.key);
         }
-        assert_eq!(SETTING_SPECS.len(), 31);
+        assert_eq!(SETTING_SPECS.len(), 33);
     }
 
     #[test]

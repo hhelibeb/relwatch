@@ -67,6 +67,7 @@ keyring = "3"
 tauri-plugin-single-instance = "2"
 tauri-plugin-dialog = "2"
 tauri-plugin-clipboard-manager = "2"
+tauri-plugin-global-shortcut = "2"
 tauri-plugin-prevent-default = "6"
 # 应用内检查更新：静态 JSON（GitHub Releases latest.json）+ Ed25519 强制签名验证
 # 2.14.1 起依赖 zip ^9（4.x 的 4 条 RUSTSEC 公告因此消除）；2.14 要求 tauri ^2.12

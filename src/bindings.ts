@@ -30,6 +30,7 @@ export const commands = {
 	checkSingleSource: (id: number) => __TAURI_INVOKE<PollResult>("check_single_source", { id }),
 	getSettings: () => __TAURI_INVOKE<AppSettings>("get_settings"),
 	updateSettings: (payload: AppSettings) => __TAURI_INVOKE<null>("update_settings", { payload }),
+	setGlobalShortcutPaused: (paused: boolean) => __TAURI_INVOKE<null>("set_global_shortcut_paused", { paused }),
 	getPollCountdown: () => __TAURI_INVOKE<number>("get_poll_countdown"),
 	setCredential: (kind: string, value: string) => __TAURI_INVOKE<null>("set_credential", { kind, value }),
 	readBilibiliLoginCookie: (windowLabel: string) => __TAURI_INVOKE<boolean>("read_bilibili_login_cookie", { windowLabel }),
@@ -483,6 +484,10 @@ export type AppSettings = {
 	proxy_mode: string,
 	auto_start: boolean,
 	minimize_to_tray: boolean,
+	/**  是否启用全局快捷键唤起/隐藏主窗口（默认不启用）。 */
+	global_shortcut_enabled: boolean,
+	/**  全局唤起快捷键字符串（如 `Ctrl+Alt+R`，默认空串）。 */
+	global_shortcut: string,
 	log_retention_days: number,
 	deepseek_enabled: boolean,
 	deepseek_model: string,

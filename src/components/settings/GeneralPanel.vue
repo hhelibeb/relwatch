@@ -1,6 +1,12 @@
 <script setup lang="ts">
-import type { AppSettings, LocalApiCliInfo } from '../../api/settings'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { setGlobalShortcutPaused, type AppSettings, type LocalApiCliInfo } from '../../api/settings'
 import { t } from '../../i18n'
+import {
+  captureShortcutFromEvent,
+  formatPendingModifiers,
+  formatShortcutDisplay,
+} from '../../utils/shortcut'
 
 const form = defineModel<AppSettings>('form', { required: true })
 defineProps<{
@@ -17,6 +23,116 @@ const emit = defineEmits<{
   copyMcpConfig: []
   exportLocalApiSkill: []
 }>()
+
+const shortcutInputRef = ref<HTMLInputElement | null>(null)
+const recordingShortcut = ref(false)
+const pendingShortcutPreview = ref('')
+const shortcutHintError = ref('')
+
+const shortcutDisplayValue = computed(() => {
+  if (recordingShortcut.value) {
+    return pendingShortcutPreview.value
+  }
+  return formatShortcutDisplay(form.value.global_shortcut)
+})
+
+const shortcutPlaceholder = computed(() =>
+  recordingShortcut.value
+    ? t('settings.global_shortcut_recording')
+    : t('settings.global_shortcut_placeholder'),
+)
+
+function pauseGlobalShortcut(paused: boolean) {
+  void setGlobalShortcutPaused(paused).catch(() => {
+    // 暂停/恢复热键仅用于防录制期自触发；非关键路径容错静默
+  })
+}
+
+function handleShortcutFocus() {
+  if (recordingShortcut.value) return
+  recordingShortcut.value = true
+  pendingShortcutPreview.value = ''
+  shortcutHintError.value = ''
+  pauseGlobalShortcut(true)
+}
+
+function stopShortcutRecording() {
+  if (!recordingShortcut.value) return
+  recordingShortcut.value = false
+  pendingShortcutPreview.value = ''
+  pauseGlobalShortcut(false)
+}
+
+function handleShortcutBlur() {
+  stopShortcutRecording()
+}
+
+function handleShortcutKeydown(e: KeyboardEvent) {
+  const captured = captureShortcutFromEvent(e)
+  if (captured.kind === 'ignore') {
+    if (!e.isComposing) {
+      pendingShortcutPreview.value = formatPendingModifiers(e)
+      e.preventDefault()
+      e.stopPropagation()
+    }
+    return
+  }
+
+  e.preventDefault()
+  e.stopPropagation()
+
+  if (captured.kind === 'cancel') {
+    shortcutHintError.value = ''
+    shortcutInputRef.value?.blur()
+    stopShortcutRecording()
+    return
+  }
+
+  if (captured.kind === 'clear') {
+    form.value.global_shortcut = ''
+    pendingShortcutPreview.value = ''
+    shortcutHintError.value = ''
+    return
+  }
+
+  if (captured.kind === 'invalid') {
+    pendingShortcutPreview.value = ''
+    shortcutHintError.value =
+      captured.reason === 'modifier_required'
+        ? t('settings.global_shortcut_modifier_required')
+        : t('settings.global_shortcut_unsupported_key')
+    return
+  }
+
+  form.value.global_shortcut = captured.value
+  shortcutHintError.value = ''
+  shortcutInputRef.value?.blur()
+  stopShortcutRecording()
+}
+
+function handleShortcutKeyup(e: KeyboardEvent) {
+  if (!recordingShortcut.value) return
+  pendingShortcutPreview.value = formatPendingModifiers(e)
+}
+
+function handleClearShortcut() {
+  form.value.global_shortcut = ''
+  shortcutHintError.value = ''
+}
+
+watch(
+  () => form.value.global_shortcut_enabled,
+  (enabled) => {
+    if (!enabled) {
+      shortcutHintError.value = ''
+      stopShortcutRecording()
+    }
+  },
+)
+
+onBeforeUnmount(() => {
+  stopShortcutRecording()
+})
 </script>
 
 <template>
@@ -30,6 +146,44 @@ const emit = defineEmits<{
       <input type="checkbox" v-model="form.minimize_to_tray" />
       <span class="setting-label" :data-dirty="dirtyFields.has('minimize_to_tray') || null">{{ t('settings.minimize_tray') }}</span>
     </label>
+    <label class="setting-row setting-row-checkbox" data-setting-key="global_shortcut_enabled">
+      <input type="checkbox" v-model="form.global_shortcut_enabled" />
+      <span class="setting-label" :data-dirty="dirtyFields.has('global_shortcut_enabled') || null">{{ t('settings.global_shortcut_enabled') }}</span>
+      <span class="setting-hint">{{ t('settings.global_shortcut_enabled_hint') }}</span>
+    </label>
+    <div v-if="form.global_shortcut_enabled" class="setting-row" data-setting-key="global_shortcut">
+      <span class="setting-label" :data-dirty="dirtyFields.has('global_shortcut') || null">{{ t('settings.global_shortcut') }}</span>
+      <div class="shortcut-input-row">
+        <input
+          ref="shortcutInputRef"
+          type="text"
+          readonly
+          data-esc-local
+          data-testid="global-shortcut-input"
+          class="setting-input shortcut-recorder-input"
+          :class="{ 'shortcut-recorder-active': recordingShortcut }"
+          :value="shortcutDisplayValue"
+          :placeholder="shortcutPlaceholder"
+          @focus="handleShortcutFocus"
+          @blur="handleShortcutBlur"
+          @keydown="handleShortcutKeydown"
+          @keyup="handleShortcutKeyup"
+        />
+        <button
+          v-if="form.global_shortcut"
+          type="button"
+          class="btn-secondary shortcut-clear-btn"
+          data-testid="global-shortcut-clear-btn"
+          @click="handleClearShortcut"
+        >
+          {{ t('settings.global_shortcut_clear') }}
+        </button>
+      </div>
+      <span v-if="shortcutHintError" class="setting-hint shortcut-error-hint" data-testid="global-shortcut-error">
+        {{ shortcutHintError }}
+      </span>
+      <span v-else class="setting-hint">{{ t('settings.global_shortcut_hint') }}</span>
+    </div>
 
     <hr class="setting-divider" />
     <div class="setting-sub-title">{{ t('settings.section_polling') }}</div>
@@ -214,5 +368,33 @@ const emit = defineEmits<{
   flex-wrap: wrap;
   gap: 8px;
   margin-top: 2px;
+}
+
+.shortcut-input-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.shortcut-recorder-input {
+  flex: 1;
+  min-width: 0;
+  max-width: 360px;
+  font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace);
+  cursor: pointer;
+}
+
+.shortcut-recorder-active {
+  border-color: var(--primary);
+  box-shadow: var(--focus-ring);
+}
+
+.shortcut-clear-btn {
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.shortcut-error-hint {
+  color: var(--danger);
 }
 </style>

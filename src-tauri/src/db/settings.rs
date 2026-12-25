@@ -7,6 +7,10 @@ pub const KEY_POLL_INTERVAL: &str = "poll_interval_minutes";
 pub const KEY_PROXY_URL: &str = "proxy_url";
 pub const KEY_PROXY_MODE: &str = "proxy_mode";
 pub const KEY_MINIMIZE_TO_TRAY: &str = "minimize_to_tray";
+/// 是否启用全局快捷键唤起/隐藏主窗口（默认关闭）。
+pub const KEY_GLOBAL_SHORTCUT_ENABLED: &str = "global_shortcut_enabled";
+/// 全局唤起快捷键（规范化加速器字符串，如 `Ctrl+Alt+R`，默认空串）。
+pub const KEY_GLOBAL_SHORTCUT: &str = "global_shortcut";
 pub const KEY_LOG_RETENTION: &str = "log_retention_days";
 pub const KEY_DEEPSEEK_ENABLED: &str = "deepseek_enabled";
 pub const KEY_DEEPSEEK_MODEL: &str = "deepseek_model";
@@ -103,6 +107,8 @@ pub const DEFAULT_POLL_INTERVAL: &str = "30";
 pub const DEFAULT_PROXY_URL: &str = "";
 pub const DEFAULT_AUTO_START: &str = "false";
 pub const DEFAULT_MINIMIZE_TO_TRAY: &str = "true";
+pub const DEFAULT_GLOBAL_SHORTCUT_ENABLED: &str = "false";
+pub const DEFAULT_GLOBAL_SHORTCUT: &str = "";
 pub const DEFAULT_LOG_RETENTION: &str = "0";
 pub const DEFAULT_DEEPSEEK_ENABLED: &str = "false";
 pub const DEFAULT_DEEPSEEK_MODEL: &str = "deepseek-v4-flash";
@@ -324,6 +330,8 @@ pub const SETTING_SPECS: &[SettingSpec] = &[
     SettingSpec { key: KEY_PROXY_URL, default: DEFAULT_PROXY_URL, label: "setting.proxy_url" },
     SettingSpec { key: KEY_AUTO_START, default: DEFAULT_AUTO_START, label: "setting.auto_start" },
     SettingSpec { key: KEY_MINIMIZE_TO_TRAY, default: DEFAULT_MINIMIZE_TO_TRAY, label: "setting.minimize_to_tray" },
+    SettingSpec { key: KEY_GLOBAL_SHORTCUT_ENABLED, default: DEFAULT_GLOBAL_SHORTCUT_ENABLED, label: "setting.global_shortcut_enabled" },
+    SettingSpec { key: KEY_GLOBAL_SHORTCUT, default: DEFAULT_GLOBAL_SHORTCUT, label: "setting.global_shortcut" },
     SettingSpec { key: KEY_LOG_RETENTION, default: DEFAULT_LOG_RETENTION, label: "setting.log_retention_days" },
     SettingSpec { key: KEY_DEEPSEEK_ENABLED, default: DEFAULT_DEEPSEEK_ENABLED, label: "setting.deepseek_enabled" },
     SettingSpec { key: KEY_DEEPSEEK_MODEL, default: DEFAULT_DEEPSEEK_MODEL, label: "setting.deepseek_model" },
