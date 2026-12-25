@@ -16,7 +16,7 @@ export const SETTINGS_TABS: readonly SettingsTabMeta[] = [
   { id: 'agent', labelKey: 'settings.agent', hasSaveAction: true },
   { id: 'automation', labelKey: 'settings.automation', hasSaveAction: true },
   { id: 'data', labelKey: 'settings.data', hasSaveAction: true },
-  { id: 'about', labelKey: 'settings.about', hasSaveAction: true },
+  { id: 'about', labelKey: 'settings.about', hasSaveAction: false },
 ] as const
 
 export interface SettingGateState {
@@ -184,6 +184,14 @@ export const SETTINGS_CATALOG: readonly SettingCatalogEntry[] = [
       'settings.auto_read_detail_navigate',
     ],
     keywords: ['read', 'unread', 'detail', 'modal', '已读', '未读', '翻页'],
+  },
+  {
+    key: 'auto_check_update',
+    tab: 'general',
+    sectionKey: 'update.section_title',
+    labelKey: 'update.auto_check',
+    descKey: 'update.auto_check_hint',
+    keywords: ['update', 'auto', 'silent', 'check', 'upgrade', '自动', '静默', '更新', '升级'],
   },
   {
     key: 'local_api_mode',
@@ -633,14 +641,6 @@ export const SETTINGS_CATALOG: readonly SettingCatalogEntry[] = [
   },
 
   // ── 关于 ──
-  {
-    key: 'auto_check_update',
-    tab: 'about',
-    sectionKey: 'update.section_title',
-    labelKey: 'update.auto_check',
-    descKey: 'update.auto_check_hint',
-    keywords: ['update', 'auto', 'silent', 'check', 'upgrade', '自动', '静默', '更新', '升级'],
-  },
   {
     key: 'app_update',
     tab: 'about',

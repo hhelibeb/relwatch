@@ -608,10 +608,8 @@ describe('SettingsTab — 保存原子性（P0 #2）', () => {
     wrapper.unmount()
   })
 
-  it('关于页可切换自动检查更新开关并保存', async () => {
+  it('常规页可切换自动检查更新开关并保存，关于页不展示保存按钮与该开关', async () => {
     const wrapper = mountSettings(createSettings({ auto_check_update: true }))
-    await flushPromises()
-    await clickSidebar(wrapper, 'settings.about')
     await flushPromises()
 
     const checkbox = wrapper.get('[data-testid="auto-check-update-checkbox"]')
@@ -628,6 +626,11 @@ describe('SettingsTab — 保存原子性（P0 #2）', () => {
         auto_check_update: false,
       }),
     )
+
+    await clickSidebar(wrapper, 'settings.about')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="auto-check-update-checkbox"]').exists()).toBe(false)
+    expect(wrapper.find('.setting-actions').exists()).toBe(false)
     wrapper.unmount()
   })
 })

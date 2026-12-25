@@ -884,8 +884,6 @@ async function handleImportBackup() {
         />
         <AboutPanel
           v-else-if="settingsTab === 'about'"
-          v-model:form="form"
-          :dirty-fields="dirtyFields"
           :render-modal="props.renderUpdateModal"
         />
 

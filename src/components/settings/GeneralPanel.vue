@@ -250,6 +250,14 @@ onBeforeUnmount(() => {
     </label>
 
     <hr class="setting-divider" />
+    <div class="setting-sub-title">{{ t('update.section_title') }}</div>
+    <label class="setting-row setting-row-checkbox" data-setting-key="auto_check_update">
+      <input type="checkbox" v-model="form.auto_check_update" data-testid="auto-check-update-checkbox" />
+      <span class="setting-label" :data-dirty="dirtyFields.has('auto_check_update') || null">{{ t('update.auto_check') }}</span>
+      <span class="setting-hint">{{ t('update.auto_check_hint') }}</span>
+    </label>
+
+    <hr class="setting-divider" />
     <div class="setting-sub-title">{{ t('settings.section_local_api') }}</div>
     <label class="setting-row" data-setting-key="local_api_mode">
       <span class="setting-label" :data-dirty="dirtyFields.has('local_api_mode') || null">{{ t('settings.local_api_mode') }}</span>

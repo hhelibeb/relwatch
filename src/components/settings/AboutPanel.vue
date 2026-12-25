@@ -2,15 +2,12 @@
 import { computed } from 'vue'
 import { storeToRefs } from 'pinia'
 import { version } from '../../../package.json'
-import type { AppSettings } from '../../api/settings'
 import { useAppUpdateStore } from '../../stores/appUpdate'
 import { t, tm } from '../../i18n'
 import UpdateNotesModal from '../UpdateNotesModal.vue'
 
-const form = defineModel<AppSettings>('form', { required: true })
 const props = withDefaults(
   defineProps<{
-    dirtyFields: Set<string>
     renderModal?: boolean
   }>(),
   { renderModal: true },
@@ -57,11 +54,6 @@ const showUpdateDownloadPage = computed(() => updateErrorKind.value !== 'unsuppo
     </div>
     <hr class="setting-divider" />
     <div class="setting-section-title">{{ t('update.section_title') }}</div>
-    <label class="setting-row setting-row-checkbox" data-setting-key="auto_check_update">
-      <input type="checkbox" v-model="form.auto_check_update" data-testid="auto-check-update-checkbox" />
-      <span class="setting-label" :data-dirty="props.dirtyFields.has('auto_check_update') || null">{{ t('update.auto_check') }}</span>
-      <span class="setting-hint">{{ t('update.auto_check_hint') }}</span>
-    </label>
     <div class="setting-row setting-row-checkbox" data-setting-key="app_update">
       <span class="setting-label">{{ t('update.current_version') }} <strong>v{{ updateCurrentVersion }}</strong></span>
       <button
