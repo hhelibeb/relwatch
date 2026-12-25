@@ -304,7 +304,7 @@ pub async fn mark_source_releases_read(
 
 pub async fn translate_release(
     pool: &DbPool,
-    semaphore: &Arc<tokio::sync::Semaphore>,
+    semaphore: &Arc<crate::agent_gate::ConcurrencyGate>,
     release_id: i64,
     on_chunk: Option<deepseek::ChunkSink>,
     emitter: &dyn Emitter,
@@ -525,7 +525,7 @@ mod tests {
     #[tokio::test]
     async fn translate_release_validates_eligibility_body_and_ai_config() {
         let pool = init_memory_pool().unwrap();
-        let sem = Arc::new(tokio::sync::Semaphore::new(2));
+        let sem = crate::agent_gate::ConcurrencyGate::new_ai(2);
         let emitter = NoopEmitter::new();
 
         let (yt_rid, empty_rid, gh_rid) = {
@@ -625,7 +625,7 @@ mod tests {
             .unwrap()
         };
 
-        let sem = Arc::new(tokio::sync::Semaphore::new(2));
+        let sem = crate::agent_gate::ConcurrencyGate::new_ai(2);
         let emitter = NoopEmitter::new();
         translate_release(&pool, &sem, rid, None, &emitter)
             .await

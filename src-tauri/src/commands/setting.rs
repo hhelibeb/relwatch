@@ -28,6 +28,8 @@ pub async fn update_settings(
     // 串行化“读旧值 → 落库 → 切换本地控制面 → 失败回滚”，避免并发保存时旧请求的回滚覆盖新保存的模式。
     let _update_guard = settings_update_lock().lock().await;
     let next_local_api_mode = relwatch_ipc::LocalApiMode::parse_lossy(&payload.local_api_mode);
+    let next_deepseek_max_concurrency =
+        crate::db::settings::clamp_deepseek_max_concurrency(payload.deepseek_max_concurrency);
     let state = app.state::<AppState>();
     let prev_local_api_mode = crate::db::run_blocking(&state.db, |conn| {
         Ok(crate::db::settings::get_setting_str(
@@ -42,6 +44,9 @@ pub async fn update_settings(
     setting_service::update_settings(&state.db, &state.next_poll_at, payload)
         .await
         .map_err(|e| e.to_ipc_string())?;
+    state
+        .deepseek_semaphore
+        .set_limit(next_deepseek_max_concurrency);
 
     if let Err(e) = state
         .local_api

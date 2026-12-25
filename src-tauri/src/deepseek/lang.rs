@@ -31,8 +31,8 @@ const OTHER_SCRIPT_PCT: usize = 2;
 /// 法语/德语/西语等，不能当作「已是英文」。
 const ACCENTED_PCT: usize = 2;
 
-/// 判语入口：`target_lang` 取自 `read_translate_config`（当前只有 `中文` / `English`，
-/// 其余值不做任何假设）。
+/// 判语入口：`target_lang` 取自 `read_translate_config`（本地快速判语仅覆盖 `中文` / `English`，
+/// 其余目标语言返回 `Unknown` 交由 LLM 检测）。
 pub(super) fn judge(text: &str, target_lang: &str) -> LocalVerdict {
     let target_is_zh = match target_lang {
         "中文" => true,
@@ -72,6 +72,58 @@ pub(super) fn judge(text: &str, target_lang: &str) -> LocalVerdict {
         return LocalVerdict::Different;
     }
     LocalVerdict::Unknown
+}
+
+/// 比对 LLM 语言检测返回结果与目标语言名称，兼容前后标点、大小写与常见中英文别称。
+pub(super) fn detected_matches_target(detected: &str, target_lang: &str) -> bool {
+    let cleaned = detected
+        .trim()
+        .trim_matches(|c: char| {
+            matches!(
+                c,
+                '"' | '\'' | '`' | '.' | '。' | '!' | '！' | ',' | '，' | ';' | '；' | ':' | '：'
+            )
+        })
+        .trim();
+    if cleaned.is_empty() {
+        return false;
+    }
+    if cleaned.eq_ignore_ascii_case(target_lang) {
+        return true;
+    }
+    let lower = cleaned.to_lowercase();
+    match target_lang {
+        "中文" => matches!(
+            lower.as_str(),
+            "中文" | "简体中文" | "汉语" | "chinese" | "simplified chinese" | "zh" | "zh-cn"
+        ),
+        "繁體中文" => matches!(
+            lower.as_str(),
+            "繁體中文" | "繁体中文" | "正體中文" | "traditional chinese" | "zh-tw" | "zh-hk"
+        ),
+        "English" => matches!(lower.as_str(), "english" | "英文" | "英语" | "en" | "en-us"),
+        "日本語" => matches!(
+            lower.as_str(),
+            "日本語" | "日语" | "日文" | "japanese" | "ja" | "ja-jp"
+        ),
+        "한국어" => matches!(
+            lower.as_str(),
+            "한국어" | "韩语" | "韩文" | "朝鲜语" | "korean" | "ko" | "ko-kr"
+        ),
+        "Français" => matches!(
+            lower.as_str(),
+            "français" | "francais" | "法语" | "法文" | "french" | "fr" | "fr-fr"
+        ),
+        "Deutsch" => matches!(
+            lower.as_str(),
+            "deutsch" | "德语" | "德文" | "german" | "de" | "de-de"
+        ),
+        "Español" => matches!(
+            lower.as_str(),
+            "español" | "espanol" | "西班牙语" | "西语" | "spanish" | "es" | "es-es"
+        ),
+        _ => false,
+    }
 }
 
 #[derive(Default)]

@@ -16,6 +16,8 @@ pub const KEY_DEEPSEEK_PROXY_BYPASS: &str = "deepseek_proxy_bypass";
 pub const KEY_DEEPSEEK_PROMPT: &str = "deepseek_prompt";
 pub const KEY_DEEPSEEK_MIN_IMPORTANCE: &str = "deepseek_min_importance";
 pub const KEY_DEEPSEEK_TRANSLATE_RELEASE: &str = "deepseek_translate_release";
+pub const KEY_DEEPSEEK_TRANSLATE_TARGET_LANG: &str = "deepseek_translate_target_lang";
+pub const KEY_DEEPSEEK_MAX_CONCURRENCY: &str = "deepseek_max_concurrency";
 
 pub const KEY_CHECK_PRERELEASES: &str = "check_prereleases";
 pub const KEY_FETCH_HISTORY: &str = "fetch_history";
@@ -107,6 +109,11 @@ pub const DEFAULT_DEEPSEEK_MODEL: &str = "deepseek-v4-flash";
 pub const DEFAULT_DEEPSEEK_BASE_URL: &str = "https://api.deepseek.com";
 pub const DEFAULT_DEEPSEEK_PROXY_BYPASS: &str = "false";
 pub const DEFAULT_DEEPSEEK_TRANSLATE_RELEASE: &str = "false";
+pub const DEFAULT_DEEPSEEK_TRANSLATE_TARGET_LANG: &str = "auto";
+pub const DEEPSEEK_MAX_CONCURRENCY_MIN: i64 = 1;
+pub const DEEPSEEK_MAX_CONCURRENCY_MAX: i64 = 50;
+pub const DEEPSEEK_MAX_CONCURRENCY_DEFAULT: i64 = 10;
+pub const DEFAULT_DEEPSEEK_MAX_CONCURRENCY: &str = "10";
 pub const DEFAULT_DEEPSEEK_PROMPT_EDITABLE: &str = concat!(
     "你是版本发布摘要助手。请用中文总结下面 GitHub Release 更新内容，并评估重要度。\n",
     "\n",
@@ -198,6 +205,32 @@ pub fn normalize_local_api_mode(value: &str) -> String {
     relwatch_ipc::LocalApiMode::parse_lossy(value)
         .as_str()
         .to_string()
+}
+
+/// 归一化 AI 翻译目标语言：`auto` 表示跟随界面语言，其余仅放行白名单语言码，脏值回落 `auto`。
+pub fn normalize_translate_target_lang(value: &str) -> String {
+    match value.trim() {
+        "auto" | "zh-CN" | "zh-TW" | "en-US" | "ja-JP" | "ko-KR" | "fr-FR" | "de-DE" | "es-ES" => {
+            value.trim().to_string()
+        }
+        _ => DEFAULT_DEEPSEEK_TRANSLATE_TARGET_LANG.to_string(),
+    }
+}
+
+/// 收敛 AI 请求最大并发数至合法区间 [DEEPSEEK_MAX_CONCURRENCY_MIN, DEEPSEEK_MAX_CONCURRENCY_MAX]。
+pub fn clamp_deepseek_max_concurrency(value: i64) -> i64 {
+    value.clamp(DEEPSEEK_MAX_CONCURRENCY_MIN, DEEPSEEK_MAX_CONCURRENCY_MAX)
+}
+
+/// 读取已保存的 AI 最大并发数（读取或解析失败时回落默认值并收敛到合法区间）。
+pub fn load_deepseek_max_concurrency(conn: &Connection) -> i64 {
+    let raw = get_setting_i64(
+        conn,
+        KEY_DEEPSEEK_MAX_CONCURRENCY,
+        DEEPSEEK_MAX_CONCURRENCY_DEFAULT,
+    )
+    .unwrap_or(DEEPSEEK_MAX_CONCURRENCY_DEFAULT);
+    clamp_deepseek_max_concurrency(raw)
 }
 
 // ── 语言检测 ────────────────────────────────────────
@@ -299,6 +332,8 @@ pub const SETTING_SPECS: &[SettingSpec] = &[
     SettingSpec { key: KEY_DEEPSEEK_PROMPT, default: DEFAULT_DEEPSEEK_PROMPT_EDITABLE, label: "setting.deepseek_prompt" },
     SettingSpec { key: KEY_DEEPSEEK_MIN_IMPORTANCE, default: DEFAULT_DEEPSEEK_MIN_IMPORTANCE, label: "setting.deepseek_min_importance" },
     SettingSpec { key: KEY_DEEPSEEK_TRANSLATE_RELEASE, default: DEFAULT_DEEPSEEK_TRANSLATE_RELEASE, label: "setting.deepseek_translate_release" },
+    SettingSpec { key: KEY_DEEPSEEK_TRANSLATE_TARGET_LANG, default: DEFAULT_DEEPSEEK_TRANSLATE_TARGET_LANG, label: "setting.deepseek_translate_target_lang" },
+    SettingSpec { key: KEY_DEEPSEEK_MAX_CONCURRENCY, default: DEFAULT_DEEPSEEK_MAX_CONCURRENCY, label: "setting.deepseek_max_concurrency" },
     SettingSpec { key: KEY_CHECK_PRERELEASES, default: DEFAULT_CHECK_PRERELEASES, label: "setting.check_prereleases" },
     SettingSpec { key: KEY_FETCH_HISTORY, default: "false", label: "setting.fetch_history" },
     SettingSpec { key: KEY_FETCH_HISTORY_COUNT, default: DEFAULT_FETCH_HISTORY_COUNT, label: "setting.fetch_history_count" },
@@ -596,5 +631,26 @@ mod tests {
                 mode: "system".to_string(),
             }
         );
+    }
+
+    #[test]
+    fn test_normalize_translate_target_lang_and_concurrency_clamp() {
+        assert_eq!(normalize_translate_target_lang("auto"), "auto");
+        assert_eq!(normalize_translate_target_lang(" zh-CN "), "zh-CN");
+        assert_eq!(normalize_translate_target_lang("ja-JP"), "ja-JP");
+        assert_eq!(normalize_translate_target_lang("unknown"), "auto");
+        assert_eq!(normalize_translate_target_lang(""), "auto");
+
+        assert_eq!(clamp_deepseek_max_concurrency(0), DEEPSEEK_MAX_CONCURRENCY_MIN);
+        assert_eq!(clamp_deepseek_max_concurrency(-3), DEEPSEEK_MAX_CONCURRENCY_MIN);
+        assert_eq!(clamp_deepseek_max_concurrency(999), DEEPSEEK_MAX_CONCURRENCY_MAX);
+        assert_eq!(clamp_deepseek_max_concurrency(8), 8);
+
+        let conn = init_memory_db().unwrap();
+        assert_eq!(load_deepseek_max_concurrency(&conn), DEEPSEEK_MAX_CONCURRENCY_DEFAULT);
+        set_setting(&conn, KEY_DEEPSEEK_MAX_CONCURRENCY, "3").unwrap();
+        assert_eq!(load_deepseek_max_concurrency(&conn), 3);
+        set_setting(&conn, KEY_DEEPSEEK_MAX_CONCURRENCY, "500").unwrap();
+        assert_eq!(load_deepseek_max_concurrency(&conn), DEEPSEEK_MAX_CONCURRENCY_MAX);
     }
 }

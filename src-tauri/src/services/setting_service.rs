@@ -7,19 +7,21 @@ use crate::adapters::bilibili::BILI_UA;
 use crate::autostart;
 use crate::crypto;
 use crate::db::settings::{
-    self, get_default_language, get_setting_bool, get_setting_i64, get_setting_str,
-    normalize_auto_read_detail, normalize_local_api_mode, strip_prompt_suffix,
+    self, clamp_deepseek_max_concurrency, get_default_language, get_setting_bool,
+    get_setting_i64, get_setting_str, load_deepseek_max_concurrency, normalize_auto_read_detail,
+    normalize_local_api_mode, normalize_translate_target_lang, strip_prompt_suffix,
     AUTO_BACKUP_INTERVAL_MAX, AUTO_BACKUP_INTERVAL_MIN, AUTO_BACKUP_KEEP_MAX,
     AUTO_BACKUP_KEEP_MIN, DEFAULT_AUTO_BACKUP_DIR, DEFAULT_AUTO_READ_DETAIL,
     DEFAULT_DEEPSEEK_BASE_URL, DEFAULT_DEEPSEEK_MIN_IMPORTANCE, DEFAULT_DEEPSEEK_MODEL,
-    DEFAULT_DEEPSEEK_PROMPT_EDITABLE, DEFAULT_LOCAL_API_MODE, DEFAULT_THEME, FONT_SCALE_MAX,
-    FONT_SCALE_MIN, KEY_AUTO_BACKUP_DIR, KEY_AUTO_BACKUP_ENABLED, KEY_AUTO_BACKUP_INTERVAL_DAYS,
-    KEY_AUTO_BACKUP_KEEP_COUNT, KEY_AUTO_CHECK_UPDATE, KEY_AUTO_READ_DETAIL, KEY_AUTO_START,
-    KEY_BILIBILI_COOKIE, KEY_CHECK_PRERELEASES, KEY_DEEPSEEK_API_KEY, KEY_DEEPSEEK_BASE_URL,
-    KEY_DEEPSEEK_ENABLED, KEY_DEEPSEEK_MIN_IMPORTANCE, KEY_DEEPSEEK_MODEL, KEY_DEEPSEEK_PROMPT,
-    KEY_DEEPSEEK_PROXY_BYPASS, KEY_DEEPSEEK_TRANSLATE_RELEASE, KEY_ENABLE_USAGE_STATS,
-    KEY_FETCH_HISTORY, KEY_FETCH_HISTORY_COUNT, KEY_FONT_SCALE, KEY_GITHUB_TOKEN, KEY_LANGUAGE,
-    KEY_LOCAL_API_MODE, KEY_LOG_RETENTION, KEY_MINIMIZE_TO_TRAY,
+    DEFAULT_DEEPSEEK_PROMPT_EDITABLE, DEFAULT_DEEPSEEK_TRANSLATE_TARGET_LANG,
+    DEFAULT_LOCAL_API_MODE, DEFAULT_THEME, FONT_SCALE_MAX, FONT_SCALE_MIN, KEY_AUTO_BACKUP_DIR,
+    KEY_AUTO_BACKUP_ENABLED, KEY_AUTO_BACKUP_INTERVAL_DAYS, KEY_AUTO_BACKUP_KEEP_COUNT,
+    KEY_AUTO_CHECK_UPDATE, KEY_AUTO_READ_DETAIL, KEY_AUTO_START, KEY_BILIBILI_COOKIE,
+    KEY_CHECK_PRERELEASES, KEY_DEEPSEEK_API_KEY, KEY_DEEPSEEK_BASE_URL, KEY_DEEPSEEK_ENABLED,
+    KEY_DEEPSEEK_MIN_IMPORTANCE, KEY_DEEPSEEK_MODEL, KEY_DEEPSEEK_PROMPT,
+    KEY_DEEPSEEK_PROXY_BYPASS, KEY_DEEPSEEK_TRANSLATE_RELEASE, KEY_DEEPSEEK_TRANSLATE_TARGET_LANG,
+    KEY_ENABLE_USAGE_STATS, KEY_FETCH_HISTORY, KEY_FETCH_HISTORY_COUNT, KEY_FONT_SCALE,
+    KEY_GITHUB_TOKEN, KEY_LANGUAGE, KEY_LOCAL_API_MODE, KEY_LOG_RETENTION, KEY_MINIMIZE_TO_TRAY,
     KEY_POLL_INTERVAL, KEY_SHOW_IMPORTANCE, KEY_SHOW_SOURCE_TYPE_ICONS, KEY_THEME,
     KEY_YOUTUBE_API_KEY, SETTING_SPECS,
 };
@@ -68,6 +70,10 @@ fn sanitize_settings(payload: AppSettings) -> AppSettings {
         fetch_history_count: payload.fetch_history_count.max(0),
         font_scale: payload.font_scale.clamp(FONT_SCALE_MIN, FONT_SCALE_MAX),
         deepseek_prompt: strip_prompt_suffix(&payload.deepseek_prompt),
+        deepseek_translate_target_lang: normalize_translate_target_lang(
+            &payload.deepseek_translate_target_lang,
+        ),
+        deepseek_max_concurrency: clamp_deepseek_max_concurrency(payload.deepseek_max_concurrency),
         auto_read_detail: normalize_auto_read_detail(&payload.auto_read_detail),
         local_api_mode: normalize_local_api_mode(&payload.local_api_mode),
         auto_backup_interval_days: payload
@@ -118,6 +124,12 @@ pub async fn get_settings(pool: &DbPool) -> AppResult<AppSettings> {
                 KEY_DEEPSEEK_TRANSLATE_RELEASE,
                 false,
             )?,
+            deepseek_translate_target_lang: normalize_translate_target_lang(&get_setting_str(
+                conn,
+                KEY_DEEPSEEK_TRANSLATE_TARGET_LANG,
+                DEFAULT_DEEPSEEK_TRANSLATE_TARGET_LANG,
+            )?),
+            deepseek_max_concurrency: load_deepseek_max_concurrency(conn),
             check_prereleases: get_setting_bool(conn, KEY_CHECK_PRERELEASES, false)?,
             fetch_history: get_setting_bool(conn, KEY_FETCH_HISTORY, false)?,
             fetch_history_count: get_setting_i64(conn, KEY_FETCH_HISTORY_COUNT, 1)?.max(0),
@@ -446,6 +458,8 @@ mod tests {
             "deepseek_prompt": "请用中文总结",
             "deepseek_min_importance": "小",
             "deepseek_translate_release": false,
+            "deepseek_translate_target_lang": "auto",
+            "deepseek_max_concurrency": 10,
             "check_prereleases": false,
             "fetch_history": false,
             "fetch_history_count": 1,
@@ -477,7 +491,7 @@ mod tests {
         for spec in SETTING_SPECS {
             assert!(obj.contains_key(spec.key), "missing key '{}'", spec.key);
         }
-        assert_eq!(SETTING_SPECS.len(), 29);
+        assert_eq!(SETTING_SPECS.len(), 31);
     }
 
     #[test]
@@ -499,6 +513,8 @@ mod tests {
         val["font_scale"] = json!(9999);
         val["log_retention_days"] = json!(-5);
         val["fetch_history_count"] = json!(-1);
+        val["deepseek_translate_target_lang"] = json!("klingon");
+        val["deepseek_max_concurrency"] = json!(999);
 
         let payload: AppSettings = serde_json::from_value(val).unwrap();
         let sanitized = sanitize_settings(payload);
@@ -508,6 +524,11 @@ mod tests {
         assert_eq!(sanitized.log_retention_days, 0);
         assert_eq!(sanitized.fetch_history_count, 0);
         assert_eq!(sanitized.deepseek_prompt, "请用中文总结");
+        assert_eq!(sanitized.deepseek_translate_target_lang, "auto");
+        assert_eq!(
+            sanitized.deepseek_max_concurrency,
+            crate::db::settings::DEEPSEEK_MAX_CONCURRENCY_MAX
+        );
     }
 
     #[tokio::test]

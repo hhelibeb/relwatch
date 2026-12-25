@@ -129,7 +129,7 @@ pub async fn trigger_poll_from_local_api(
 #[allow(clippy::too_many_arguments)]
 async fn do_poll_core(
     db_pool: &r2d2::Pool<crate::db::SqliteConnectionManager>,
-    deepseek_semaphore: &std::sync::Arc<tokio::sync::Semaphore>,
+    deepseek_semaphore: &std::sync::Arc<crate::agent_gate::ConcurrencyGate>,
     emitter: &std::sync::Arc<dyn crate::types::Emitter>,
     translate_locks: Option<std::sync::Arc<crate::local_api::guard::ReleaseTranslateLocks>>,
     sources: &[db::sources::Source],

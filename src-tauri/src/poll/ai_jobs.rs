@@ -74,7 +74,7 @@ impl Drop for BatchGuard<'_> {
 #[cfg(test)]
 pub(super) fn schedule_translations_background(
     db_pool: &r2d2::Pool<crate::db::SqliteConnectionManager>,
-    deepseek_semaphore: &std::sync::Arc<tokio::sync::Semaphore>,
+    deepseek_semaphore: &std::sync::Arc<crate::agent_gate::ConcurrencyGate>,
     emitter: &std::sync::Arc<dyn crate::types::Emitter>,
 ) {
     schedule_translations_background_with_locks(db_pool, deepseek_semaphore, emitter, None);
@@ -82,7 +82,7 @@ pub(super) fn schedule_translations_background(
 
 pub(super) fn schedule_translations_background_with_locks(
     db_pool: &r2d2::Pool<crate::db::SqliteConnectionManager>,
-    deepseek_semaphore: &std::sync::Arc<tokio::sync::Semaphore>,
+    deepseek_semaphore: &std::sync::Arc<crate::agent_gate::ConcurrencyGate>,
     emitter: &std::sync::Arc<dyn crate::types::Emitter>,
     translate_locks: Option<std::sync::Arc<crate::local_api::guard::ReleaseTranslateLocks>>,
 ) {
@@ -154,7 +154,7 @@ pub(super) fn translation_enabled(
 #[cfg(test)]
 pub(super) async fn run_single_translation_batch(
     db_pool: &r2d2::Pool<crate::db::SqliteConnectionManager>,
-    deepseek_semaphore: &std::sync::Arc<tokio::sync::Semaphore>,
+    deepseek_semaphore: &std::sync::Arc<crate::agent_gate::ConcurrencyGate>,
     emitter: &std::sync::Arc<dyn crate::types::Emitter>,
 ) {
     run_single_translation_batch_with_locks(db_pool, deepseek_semaphore, emitter, None).await;
@@ -162,7 +162,7 @@ pub(super) async fn run_single_translation_batch(
 
 pub(super) async fn run_single_translation_batch_with_locks(
     db_pool: &r2d2::Pool<crate::db::SqliteConnectionManager>,
-    deepseek_semaphore: &std::sync::Arc<tokio::sync::Semaphore>,
+    deepseek_semaphore: &std::sync::Arc<crate::agent_gate::ConcurrencyGate>,
     emitter: &std::sync::Arc<dyn crate::types::Emitter>,
     translate_locks: Option<std::sync::Arc<crate::local_api::guard::ReleaseTranslateLocks>>,
 ) {
@@ -229,7 +229,7 @@ pub(super) async fn run_single_translation_batch_with_locks(
 #[cfg(test)]
 pub(super) fn schedule_summaries_background(
     db_pool: &r2d2::Pool<crate::db::SqliteConnectionManager>,
-    deepseek_semaphore: &std::sync::Arc<tokio::sync::Semaphore>,
+    deepseek_semaphore: &std::sync::Arc<crate::agent_gate::ConcurrencyGate>,
     emitter: &std::sync::Arc<dyn crate::types::Emitter>,
 ) {
     schedule_summaries_background_with_suppression(
@@ -242,7 +242,7 @@ pub(super) fn schedule_summaries_background(
 
 pub(super) fn schedule_summaries_background_with_suppression(
     db_pool: &r2d2::Pool<crate::db::SqliteConnectionManager>,
-    deepseek_semaphore: &std::sync::Arc<tokio::sync::Semaphore>,
+    deepseek_semaphore: &std::sync::Arc<crate::agent_gate::ConcurrencyGate>,
     emitter: &std::sync::Arc<dyn crate::types::Emitter>,
     suppressed_release_ids: HashSet<i64>,
 ) {
@@ -298,7 +298,7 @@ pub(super) fn read_summary_pending(
 /// 单批摘要补全：读一次待办 → 摘要一轮。只跑一轮，失败留给下一轮轮询。
 pub(super) async fn run_single_summary_batch(
     db_pool: &r2d2::Pool<crate::db::SqliteConnectionManager>,
-    deepseek_semaphore: &std::sync::Arc<tokio::sync::Semaphore>,
+    deepseek_semaphore: &std::sync::Arc<crate::agent_gate::ConcurrencyGate>,
     emitter: &std::sync::Arc<dyn crate::types::Emitter>,
     suppressed_release_ids: HashSet<i64>,
 ) {

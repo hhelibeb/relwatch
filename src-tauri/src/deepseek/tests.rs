@@ -255,7 +255,7 @@ async fn test_semaphore_limits_concurrency() {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     // 模拟生产代码的 Semaphore 模式：acquire_owned 在 spawn 内部
-    let sem = Arc::new(tokio::sync::Semaphore::new(2));
+    let sem = crate::agent_gate::ConcurrencyGate::new_ai(2);
     let peak = Arc::new(AtomicUsize::new(0));
     let active = Arc::new(AtomicUsize::new(0));
 
@@ -289,7 +289,7 @@ async fn test_semaphore_limits_concurrency() {
 async fn test_semaphore_single_permit() {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    let sem = Arc::new(tokio::sync::Semaphore::new(1));
+    let sem = crate::agent_gate::ConcurrencyGate::new_ai(1);
     let peak = Arc::new(AtomicUsize::new(0));
     let active = Arc::new(AtomicUsize::new(0));
 
@@ -593,7 +593,7 @@ async fn test_translate_single_release_streams_chunks_and_persists() {
         enable_deepseek(&conn, &mock.uri());
         insert_release_with_body(&conn, "release body")
     };
-    let sem = Arc::new(tokio::sync::Semaphore::new(2));
+    let sem = crate::agent_gate::ConcurrencyGate::new_ai(2);
     let chunks: std::sync::Arc<std::sync::Mutex<Vec<(i64, String)>>> = Default::default();
     let sink_chunks = chunks.clone();
     let sink: ChunkSink = std::sync::Arc::new(move |rid: i64, delta: &str| {
@@ -641,7 +641,7 @@ async fn test_translate_single_release_truncated_stream_does_not_persist() {
         enable_deepseek(&conn, &mock.uri());
         insert_release_with_body(&conn, "release body")
     };
-    let sem = Arc::new(tokio::sync::Semaphore::new(2));
+    let sem = crate::agent_gate::ConcurrencyGate::new_ai(2);
     let chunks: std::sync::Arc<std::sync::Mutex<Vec<(i64, String)>>> = Default::default();
     let sink_chunks = chunks.clone();
     let sink: ChunkSink = std::sync::Arc::new(move |rid: i64, delta: &str| {
@@ -680,7 +680,7 @@ async fn test_translate_single_release_language_match_emits_no_chunk() {
         enable_deepseek(&conn, &mock.uri());
         insert_release_with_body(&conn, "原文内容")
     };
-    let sem = Arc::new(tokio::sync::Semaphore::new(2));
+    let sem = crate::agent_gate::ConcurrencyGate::new_ai(2);
     let chunks: std::sync::Arc<std::sync::Mutex<Vec<String>>> = Default::default();
     let sink_chunks = chunks.clone();
     let sink: ChunkSink = std::sync::Arc::new(move |_rid: i64, delta: &str| {
@@ -795,7 +795,7 @@ async fn test_generate_summaries_disabled_no_call() {
         let conn = pool.get().unwrap();
         insert_release_with_body(&conn, "body")
     };
-    let sem = Arc::new(tokio::sync::Semaphore::new(2));
+    let sem = crate::agent_gate::ConcurrencyGate::new_ai(2);
     generate_summaries_for_new(&pool, &sem, &[(id, Some("body".to_string()))]).await;
 
     let conn = pool.get().unwrap();
@@ -815,7 +815,7 @@ async fn test_generate_summaries_no_api_key_no_call() {
         // 故意不设置 api_key
         insert_release_with_body(&conn, "body")
     };
-    let sem = Arc::new(tokio::sync::Semaphore::new(2));
+    let sem = crate::agent_gate::ConcurrencyGate::new_ai(2);
     generate_summaries_for_new(&pool, &sem, &[(id, Some("body".to_string()))]).await;
 
     let conn = pool.get().unwrap();
@@ -837,7 +837,7 @@ async fn test_generate_summaries_success_writes_summary() {
         enable_deepseek(&conn, &mock.uri());
         insert_release_with_body(&conn, "release body content")
     };
-    let sem = Arc::new(tokio::sync::Semaphore::new(2));
+    let sem = crate::agent_gate::ConcurrencyGate::new_ai(2);
     generate_summaries_for_new(&pool, &sem, &[(id, Some("release body content".to_string()))]).await;
 
     let conn = pool.get().unwrap();
@@ -860,7 +860,7 @@ async fn test_generate_summaries_error_increments_retry() {
         enable_deepseek(&conn, &mock.uri());
         insert_release_with_body(&conn, "release body")
     };
-    let sem = Arc::new(tokio::sync::Semaphore::new(2));
+    let sem = crate::agent_gate::ConcurrencyGate::new_ai(2);
     generate_summaries_for_new(&pool, &sem, &[(id, Some("release body".to_string()))]).await;
 
     let conn = pool.get().unwrap();
@@ -879,7 +879,7 @@ async fn test_generate_summaries_skips_none_body() {
         enable_deepseek(&conn, &mock.uri());
         insert_release_with_body(&conn, "body")
     };
-    let sem = Arc::new(tokio::sync::Semaphore::new(2));
+    let sem = crate::agent_gate::ConcurrencyGate::new_ai(2);
     generate_summaries_for_new(&pool, &sem, &[(id, None)]).await;
 
     let conn = pool.get().unwrap();
@@ -899,7 +899,7 @@ async fn test_generate_translations_disabled_no_force_noop() {
         // KEY_DEEPSEEK_TRANSLATE_RELEASE 默认 false
         insert_release_with_body(&conn, "body")
     };
-    let sem = Arc::new(tokio::sync::Semaphore::new(2));
+    let sem = crate::agent_gate::ConcurrencyGate::new_ai(2);
     generate_translations_for_new(&pool, &sem, &[(id, Some("body".to_string()))], false).await;
 
     let conn = pool.get().unwrap();
@@ -923,7 +923,7 @@ async fn test_generate_translations_force_bypasses_switch() {
         // translate_release 未启用，靠 force=true 绕过
         insert_release_with_body(&conn, "release body")
     };
-    let sem = Arc::new(tokio::sync::Semaphore::new(2));
+    let sem = crate::agent_gate::ConcurrencyGate::new_ai(2);
     generate_translations_for_new(&pool, &sem, &[(id, Some("release body".to_string()))], true).await;
 
     let conn = pool.get().unwrap();
@@ -947,7 +947,7 @@ async fn test_generate_translations_language_match_writes_original() {
         db::settings::set_setting(&conn, KEY_DEEPSEEK_TRANSLATE_RELEASE, "true").unwrap();
         insert_release_with_body(&conn, "原文内容")
     };
-    let sem = Arc::new(tokio::sync::Semaphore::new(2));
+    let sem = crate::agent_gate::ConcurrencyGate::new_ai(2);
     generate_translations_for_new(&pool, &sem, &[(id, Some("原文内容".to_string()))], false).await;
 
     let conn = pool.get().unwrap();
@@ -969,7 +969,7 @@ async fn test_generate_translations_error_increments_retry() {
         db::settings::set_setting(&conn, KEY_DEEPSEEK_TRANSLATE_RELEASE, "true").unwrap();
         insert_release_with_body(&conn, "release body")
     };
-    let sem = Arc::new(tokio::sync::Semaphore::new(2));
+    let sem = crate::agent_gate::ConcurrencyGate::new_ai(2);
     generate_translations_for_new(&pool, &sem, &[(id, Some("release body".to_string()))], false).await;
 
     let conn = pool.get().unwrap();
@@ -1193,7 +1193,7 @@ async fn test_auto_batch_skips_when_translation_already_exists() {
         db::releases::set_body_translated(&conn, id, "已有的译文").unwrap();
         id
     };
-    let sem = Arc::new(tokio::sync::Semaphore::new(2));
+    let sem = crate::agent_gate::ConcurrencyGate::new_ai(2);
     generate_translations_for_new(
         &pool,
         &sem,
@@ -1243,7 +1243,7 @@ async fn test_force_translation_reruns_despite_existing_translation() {
         db::releases::set_body_translated(&conn, id, "旧译文").unwrap();
         id
     };
-    let sem = Arc::new(tokio::sync::Semaphore::new(2));
+    let sem = crate::agent_gate::ConcurrencyGate::new_ai(2);
     generate_translations_for_new(&pool, &sem, &[(id, Some("release body".to_string()))], true)
         .await;
 
@@ -1287,7 +1287,7 @@ async fn test_build_client_failure_writes_db_log() {
         db::settings::set_setting(&conn, KEY_DEEPSEEK_TRANSLATE_RELEASE, "true").unwrap();
         insert_release_with_body(&conn, "release body")
     };
-    let sem = Arc::new(tokio::sync::Semaphore::new(2));
+    let sem = crate::agent_gate::ConcurrencyGate::new_ai(2);
     generate_translations_for_new(
         &pool,
         &sem,
@@ -1407,7 +1407,7 @@ async fn test_translation_local_verdict_skips_all_requests() {
         db::settings::set_setting(&conn, KEY_DEEPSEEK_TRANSLATE_RELEASE, "true").unwrap();
         insert_release_with_body(&conn, &body)
     };
-    let sem = Arc::new(tokio::sync::Semaphore::new(2));
+    let sem = crate::agent_gate::ConcurrencyGate::new_ai(2);
     generate_translations_for_new(&pool, &sem, &[(id, Some(body.clone()))], false).await;
 
     assert_eq!(
@@ -1443,7 +1443,7 @@ async fn test_translation_local_verdict_skips_detect_only() {
         db::settings::set_setting(&conn, KEY_DEEPSEEK_TRANSLATE_RELEASE, "true").unwrap();
         insert_release_with_body(&conn, &body)
     };
-    let sem = Arc::new(tokio::sync::Semaphore::new(2));
+    let sem = crate::agent_gate::ConcurrencyGate::new_ai(2);
     generate_translations_for_new(&pool, &sem, &[(id, Some(body.clone()))], false).await;
 
     let reqs = mock.received_requests().await.unwrap();
@@ -1529,7 +1529,7 @@ async fn test_translation_unknown_verdict_falls_back_to_llm_detect() {
         db::settings::set_setting(&conn, KEY_DEEPSEEK_TRANSLATE_RELEASE, "true").unwrap();
         insert_release_with_body(&conn, &body)
     };
-    let sem = Arc::new(tokio::sync::Semaphore::new(2));
+    let sem = crate::agent_gate::ConcurrencyGate::new_ai(2);
     generate_translations_for_new(&pool, &sem, &[(id, Some(body))], false).await;
 
     let reqs = mock.received_requests().await.unwrap();
@@ -1568,7 +1568,7 @@ async fn test_force_translation_bypasses_local_same_verdict() {
         enable_deepseek(&conn, &mock.uri());
         insert_release_with_body(&conn, &body)
     };
-    let sem = Arc::new(tokio::sync::Semaphore::new(2));
+    let sem = crate::agent_gate::ConcurrencyGate::new_ai(2);
     generate_translations_for_new(&pool, &sem, &[(id, Some(body))], true).await;
 
     let reqs = mock.received_requests().await.unwrap();
@@ -1603,7 +1603,7 @@ async fn test_translation_local_verdict_with_english_target() {
         db::settings::set_setting(&conn, KEY_LANGUAGE, "en-US").unwrap();
         insert_release_with_body(&conn, &body)
     };
-    let sem = Arc::new(tokio::sync::Semaphore::new(2));
+    let sem = crate::agent_gate::ConcurrencyGate::new_ai(2);
     generate_translations_for_new(&pool, &sem, &[(id, Some(body))], false).await;
 
     let reqs = mock.received_requests().await.unwrap();
@@ -1630,7 +1630,7 @@ async fn test_generate_translations_skips_release_locked_by_another_entry() {
         db::settings::set_setting(&conn, KEY_DEEPSEEK_TRANSLATE_RELEASE, "true").unwrap();
         insert_release_with_body(&conn, &body)
     };
-    let sem = Arc::new(tokio::sync::Semaphore::new(2));
+    let sem = crate::agent_gate::ConcurrencyGate::new_ai(2);
     let locks = Arc::new(crate::local_api::guard::ReleaseTranslateLocks::default());
     let _held = locks.try_acquire(id).expect("预占翻译锁应成功");
 
@@ -1647,5 +1647,154 @@ async fn test_generate_translations_skips_release_locked_by_another_entry() {
     assert!(
         reqs.is_empty(),
         "其他入口持有翻译锁时，后台自动翻译批必须跳过而非重复请求模型"
+    );
+}
+
+// ── JSON 围栏容错与翻译目标语言解耦测试 ──────────────────────────
+
+#[test]
+fn test_parse_summary_json_tolerates_fences_and_surrounding_text() {
+    // 1. 纯 JSON
+    let v = parse_summary_json(r#"{"summary":"纯JSON","importance":"小"}"#).unwrap();
+    assert_eq!(v["summary"], "纯JSON");
+
+    // 2. ```json 围栏 + 前后废话
+    let fenced = "好的，以下是分析结果：\n```json\n{\"summary\":\"围栏摘要\",\"importance\":\"大\"}\n```\n希望对你有帮助！";
+    let v = parse_summary_json(fenced).unwrap();
+    assert_eq!(v["summary"], "围栏摘要");
+    assert_eq!(v["importance"], "大");
+
+    // 3. ~~~JSON 波浪围栏
+    let tilde = "~~~JSON\n{\"summary\":\"波浪摘要\",\"importance\":\"中\"}\n~~~";
+    let v = parse_summary_json(tilde).unwrap();
+    assert_eq!(v["summary"], "波浪摘要");
+
+    // 4. 单行围栏
+    let inline = "```json {\"summary\":\"单行围栏\",\"importance\":\"小\"} ```";
+    let v = parse_summary_json(inline).unwrap();
+    assert_eq!(v["summary"], "单行围栏");
+
+    // 5. 未闭合围栏
+    let unclosed = "```json\n{\"summary\":\"未闭合围栏\",\"importance\":\"中\"}";
+    let v = parse_summary_json(unclosed).unwrap();
+    assert_eq!(v["summary"], "未闭合围栏");
+
+    // 6. 无围栏且前后含普通花括号干扰
+    let noisy = "注意 {格式要求} 如下：{\"summary\":\"含干扰前缀\",\"importance\":\"大\"} 尾部说明 {done}";
+    let v = parse_summary_json(noisy).unwrap();
+    assert_eq!(v["summary"], "含干扰前缀");
+    assert_eq!(v["importance"], "大");
+
+    // 7. 彻底非法内容仍返回 Err
+    assert!(parse_summary_json("这不是 JSON 内容").is_err());
+}
+
+#[tokio::test]
+async fn test_call_summary_accepts_markdown_fenced_json_without_retry() {
+    let mock = MockServer::start().await;
+    let fenced_resp = serde_json::json!({
+        "choices": [{
+            "message": {
+                "content": "以下是结果：\n```json\n{\"summary\":\"围栏兼容测试\",\"importance\":\"大\"}\n```"
+            }
+        }]
+    });
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(fenced_resp))
+        .mount(&mock)
+        .await;
+
+    let client = crate::http::test_client();
+    let ((summary, importance), _) = call_summary(
+        &client,
+        "test-model",
+        &mock.uri(),
+        DEFAULT_DEEPSEEK_PROMPT_EDITABLE,
+        "Breaking change in v2.0",
+    )
+    .await
+    .unwrap();
+    assert_eq!(summary, "围栏兼容测试");
+    assert_eq!(importance, "大");
+    assert_eq!(mock.received_requests().await.unwrap().len(), 1);
+}
+
+#[test]
+fn test_resolve_and_read_translate_target_lang_decoupled_from_ui() {
+    use crate::db::init::init_memory_db;
+    use crate::db::settings::{self, KEY_DEEPSEEK_TRANSLATE_TARGET_LANG};
+
+    assert_eq!(resolve_translate_target_lang("auto", "zh-CN"), "中文");
+    assert_eq!(resolve_translate_target_lang("auto", "en-US"), "English");
+    assert_eq!(resolve_translate_target_lang("zh-CN", "en-US"), "中文");
+    assert_eq!(resolve_translate_target_lang("zh-TW", "en-US"), "繁體中文");
+    assert_eq!(resolve_translate_target_lang("en-US", "zh-CN"), "English");
+    assert_eq!(resolve_translate_target_lang("ja-JP", "zh-CN"), "日本語");
+    assert_eq!(resolve_translate_target_lang("ko-KR", "zh-CN"), "한국어");
+    assert_eq!(resolve_translate_target_lang("fr-FR", "zh-CN"), "Français");
+    assert_eq!(resolve_translate_target_lang("de-DE", "zh-CN"), "Deutsch");
+    assert_eq!(resolve_translate_target_lang("es-ES", "zh-CN"), "Español");
+    assert_eq!(resolve_translate_target_lang("invalid-lang", "en-US"), "English");
+
+    let conn = init_memory_db().unwrap();
+    settings::set_setting(&conn, KEY_LANGUAGE, "en-US").unwrap();
+    settings::set_setting(&conn, KEY_DEEPSEEK_TRANSLATE_TARGET_LANG, "zh-CN").unwrap();
+    let (_, lang) = read_translate_config(&conn);
+    assert_eq!(lang, "中文", "英文界面下显式选择 zh-CN 时应独立输出中文");
+}
+
+#[test]
+fn test_detected_matches_target_variants() {
+    assert!(detected_matches_target("中文", "中文"));
+    assert!(detected_matches_target("简体中文。", "中文"));
+    assert!(detected_matches_target("\"Chinese\"", "中文"));
+    assert!(
+        !detected_matches_target("繁體中文", "中文"),
+        "繁体中文不应误判为简体中文跳过翻译"
+    );
+    assert!(detected_matches_target("繁体中文", "繁體中文"));
+    assert!(detected_matches_target("english.", "English"));
+    assert!(detected_matches_target("英语", "English"));
+    assert!(detected_matches_target("日本語。", "日本語"));
+    assert!(detected_matches_target("Japanese", "日本語"));
+    assert!(detected_matches_target("Korean", "한국어"));
+    assert!(detected_matches_target("French", "Français"));
+    assert!(detected_matches_target("German", "Deutsch"));
+    assert!(detected_matches_target("Spanish", "Español"));
+    assert!(!detected_matches_target("", "中文"));
+}
+
+#[tokio::test]
+async fn test_generate_translations_respects_explicit_target_lang_over_ui_language() {
+    let mock = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(sample_translate_response()))
+        .mount(&mock)
+        .await;
+    let pool = crate::db::init::init_memory_pool().unwrap();
+    let body = "This release introduces major performance improvements across the entire compiler pipeline and fixes several long-standing memory leaks in background workers.".to_string();
+    let id = {
+        let conn = pool.get().unwrap();
+        enable_deepseek(&conn, &mock.uri());
+        db::settings::set_setting(&conn, KEY_DEEPSEEK_TRANSLATE_RELEASE, "true").unwrap();
+        db::settings::set_setting(&conn, KEY_LANGUAGE, "en-US").unwrap();
+        db::settings::set_setting(
+            &conn,
+            db::settings::KEY_DEEPSEEK_TRANSLATE_TARGET_LANG,
+            "zh-CN",
+        )
+        .unwrap();
+        insert_release_with_body(&conn, &body)
+    };
+    let sem = crate::agent_gate::ConcurrencyGate::new_ai(2);
+    generate_translations_for_new(&pool, &sem, &[(id, Some(body))], false).await;
+
+    let reqs = mock.received_requests().await.unwrap();
+    assert_eq!(reqs.len(), 1);
+    assert!(
+        String::from_utf8_lossy(&reqs[0].body).contains("完整翻译成中文"),
+        "即使界面语言为 en-US，显式指定 zh-CN 时也必须翻译成中文"
     );
 }

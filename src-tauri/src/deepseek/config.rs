@@ -3,10 +3,11 @@ use rusqlite::Connection;
 use crate::credential;
 use crate::db;
 use crate::db::settings::{
-    DEFAULT_DEEPSEEK_BASE_URL, DEFAULT_DEEPSEEK_MODEL, DEFAULT_DEEPSEEK_PROMPT_EDITABLE,
-    DEFAULT_DEEPSEEK_TRANSLATE_RELEASE, KEY_DEEPSEEK_API_KEY, KEY_DEEPSEEK_BASE_URL,
-    KEY_DEEPSEEK_ENABLED, KEY_DEEPSEEK_MODEL, KEY_DEEPSEEK_PROMPT,
-    KEY_DEEPSEEK_PROXY_BYPASS, KEY_DEEPSEEK_TRANSLATE_RELEASE, KEY_LANGUAGE,
+    normalize_translate_target_lang, DEFAULT_DEEPSEEK_BASE_URL, DEFAULT_DEEPSEEK_MODEL,
+    DEFAULT_DEEPSEEK_PROMPT_EDITABLE, DEFAULT_DEEPSEEK_TRANSLATE_RELEASE,
+    DEFAULT_DEEPSEEK_TRANSLATE_TARGET_LANG, KEY_DEEPSEEK_API_KEY, KEY_DEEPSEEK_BASE_URL,
+    KEY_DEEPSEEK_ENABLED, KEY_DEEPSEEK_MODEL, KEY_DEEPSEEK_PROMPT, KEY_DEEPSEEK_PROXY_BYPASS,
+    KEY_DEEPSEEK_TRANSLATE_RELEASE, KEY_DEEPSEEK_TRANSLATE_TARGET_LANG, KEY_LANGUAGE,
 };
 
 /// DeepSeek 配置聚合（避免按位置取值的元组）。
@@ -46,22 +47,43 @@ pub fn read_config(conn: &Connection) -> DeepSeekConfig {
     }
 }
 
+/// 将「翻译目标语言设置项」与「当前 UI 语言」解析为提示词使用的目标语言名称。
+/// 当目标语言为 `auto`（默认）时跟随 UI 语言；显式选择语言码时与 UI 语言完全解耦。
+pub fn resolve_translate_target_lang(target_setting: &str, ui_language: &str) -> String {
+    match normalize_translate_target_lang(target_setting).as_str() {
+        "zh-CN" => "中文".to_string(),
+        "zh-TW" => "繁體中文".to_string(),
+        "en-US" => "English".to_string(),
+        "ja-JP" => "日本語".to_string(),
+        "ko-KR" => "한국어".to_string(),
+        "fr-FR" => "Français".to_string(),
+        "de-DE" => "Deutsch".to_string(),
+        "es-ES" => "Español".to_string(),
+        _ => match ui_language {
+            "en-US" => "English".to_string(),
+            _ => "中文".to_string(),
+        },
+    }
+}
+
 /// 读取翻译开关与目标语言。返回 (translate_enabled, target_lang)。
-/// target_lang 由 UI 语言推断：zh-CN → 中文，en-US → English，其他 → 中文。
+/// `deepseek_translate_target_lang` 为 `auto` 时按 UI 语言推断（zh-CN → 中文，en-US → English，其他 → 中文）；
+/// 否则按显式配置语言码映射。
 pub fn read_translate_config(conn: &Connection) -> (bool, String) {
     let translate_enabled = db::settings::get_setting(conn, KEY_DEEPSEEK_TRANSLATE_RELEASE)
         .ok()
         .flatten()
         .map(|v| v == "true")
         .unwrap_or(DEFAULT_DEEPSEEK_TRANSLATE_RELEASE == "true");
+    let target_setting = db::settings::get_setting(conn, KEY_DEEPSEEK_TRANSLATE_TARGET_LANG)
+        .ok()
+        .flatten()
+        .unwrap_or_else(|| DEFAULT_DEEPSEEK_TRANSLATE_TARGET_LANG.to_string());
     let language = db::settings::get_setting(conn, KEY_LANGUAGE)
         .ok()
         .flatten()
         .unwrap_or_default();
-    let target_lang = match language.as_str() {
-        "en-US" => "English".to_string(),
-        _ => "中文".to_string(),
-    };
+    let target_lang = resolve_translate_target_lang(&target_setting, &language);
     (translate_enabled, target_lang)
 }
 

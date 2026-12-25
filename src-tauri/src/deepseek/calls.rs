@@ -53,6 +53,100 @@ pub(super) fn is_retryable(e: &(u16, String)) -> bool {
     false
 }
 
+/// 从模型响应文本中提取摘要 JSON 对象：
+/// 1. 直接解析纯 JSON；
+/// 2. 剥离 Markdown 代码围栏（```` ```json ... ``` ```` / `~~~json ... ~~~`）；
+/// 3. 扫描 `{` 起始位置按 JSON 语法流式抽取完整对象（容忍前后解释文本与额外括号）。
+///
+/// 存在多个对象时优先返回包含 `summary` 字段的对象。
+pub(super) fn parse_summary_json(raw: &str) -> Result<serde_json::Value, serde_json::Error> {
+    let trimmed = raw.trim();
+    let direct = serde_json::from_str::<serde_json::Value>(trimmed);
+    if matches!(&direct, Ok(v) if v.is_object()) {
+        return direct;
+    }
+
+    let mut fallback_obj: Option<serde_json::Value> = None;
+
+    for block in extract_fenced_blocks(trimmed) {
+        if let Ok(v) = serde_json::from_str::<serde_json::Value>(block.trim()) {
+            if v.is_object() {
+                if v.get("summary").is_some() {
+                    return Ok(v);
+                }
+                if fallback_obj.is_none() {
+                    fallback_obj = Some(v);
+                }
+            }
+        }
+    }
+
+    for (idx, _) in trimmed.match_indices('{') {
+        let mut stream = serde_json::Deserializer::from_str(&trimmed[idx..])
+            .into_iter::<serde_json::Value>();
+        if let Some(Ok(v)) = stream.next() {
+            if v.is_object() {
+                if v.get("summary").is_some() {
+                    return Ok(v);
+                }
+                if fallback_obj.is_none() {
+                    fallback_obj = Some(v);
+                }
+            }
+        }
+    }
+
+    if let Some(obj) = fallback_obj {
+        return Ok(obj);
+    }
+    direct
+}
+
+fn extract_fenced_blocks(text: &str) -> Vec<String> {
+    let mut blocks = Vec::new();
+    let mut active: Option<(char, usize, Vec<&str>)> = None;
+
+    for line in text.lines() {
+        let trimmed = line.trim();
+        match &mut active {
+            Some((ch, len, lines)) => {
+                let run = trimmed.chars().take_while(|&c| c == *ch).count();
+                if run >= *len && trimmed.chars().skip(run).all(char::is_whitespace) {
+                    blocks.push(lines.join("\n"));
+                    active = None;
+                } else {
+                    lines.push(line);
+                }
+            }
+            None => {
+                if let Some(first) = trimmed.chars().next() {
+                    if first == '`' || first == '~' {
+                        let run = trimmed.chars().take_while(|&c| c == first).count();
+                        if run >= 3 {
+                            // 同行闭合围栏（如 ```json {"summary":"..."} ```）也做兼容提取
+                            let rest = trimmed[first.len_utf8() * run..].trim();
+                            if let Some(close_pos) = rest.rfind(&first.to_string().repeat(run)) {
+                                let inner = rest[..close_pos].trim();
+                                if let Some(brace_pos) = inner.find('{') {
+                                    blocks.push(inner[brace_pos..].to_string());
+                                    continue;
+                                }
+                            }
+                            active = Some((first, run, Vec::new()));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if let Some((_, _, lines)) = active {
+        if !lines.is_empty() {
+            blocks.push(lines.join("\n"));
+        }
+    }
+    blocks
+}
+
 pub(super) async fn call_summary(
     client: &reqwest::Client,
     model: &str,
@@ -96,7 +190,7 @@ pub(super) async fn call_summary(
                 count_prompt_chars(&body_json),
                 outcome.duration_ms,
             ));
-            let parsed: serde_json::Value = serde_json::from_str(&outcome.content)
+            let parsed: serde_json::Value = parse_summary_json(&outcome.content)
                 .map_err(|e| (0, format!("解析摘要 JSON 失败: {} — 原始内容: {}", e, outcome.content)))?;
             let summary = parsed["summary"].as_str().unwrap_or("").to_string();
             let importance = parsed["importance"].as_str().unwrap_or("中").to_string();

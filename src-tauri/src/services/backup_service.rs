@@ -492,10 +492,12 @@ pub async fn import_backup_from_path(
     automation_gate: &Arc<ConcurrencyGate>,
     src_path: PathBuf,
 ) -> AppResult<()> {
+    let deepseek_gate = ConcurrencyGate::new_ai(crate::db::settings::DEEPSEEK_MAX_CONCURRENCY_DEFAULT);
     import_backup_from_path_tracked(
         pool,
         agent_gate,
         automation_gate,
+        &deepseek_gate,
         src_path,
         Arc::new(AtomicBool::new(false)),
     )
@@ -506,6 +508,7 @@ pub async fn import_backup_from_path_tracked(
     pool: &DbPool,
     agent_gate: &Arc<ConcurrencyGate>,
     automation_gate: &Arc<ConcurrencyGate>,
+    deepseek_gate: &Arc<ConcurrencyGate>,
     src_path: PathBuf,
     restore_attempted: Arc<AtomicBool>,
 ) -> AppResult<()> {
@@ -513,6 +516,7 @@ pub async fn import_backup_from_path_tracked(
     let pool = pool.clone();
     let agent_gate = agent_gate.clone();
     let automation_gate = automation_gate.clone();
+    let deepseek_gate = deepseek_gate.clone();
 
     let res = tokio::task::spawn_blocking(move || -> AppResult<()> {
         let _op_guard = backup_op_lock()
@@ -605,6 +609,7 @@ pub async fn import_backup_from_path_tracked(
         automation_gate.set_limit(crate::automation::automation_gate_limit(
             agent_gate.limit(),
         ));
+        deepseek_gate.sync_ai_from_db(&dst_conn);
         crate::db::logs::write_log_key(
             &dst_conn,
             "INFO",
@@ -971,11 +976,13 @@ mod tests {
         let dst_pool = init_memory_pool().unwrap();
         let gate = ConcurrencyGate::new(1);
         let auto_gate = ConcurrencyGate::new(1);
+        let deepseek_gate = ConcurrencyGate::new_ai(10);
         let restore_attempted = Arc::new(AtomicBool::new(false));
         let err = import_backup_from_path_tracked(
             &dst_pool,
             &gate,
             &auto_gate,
+            &deepseek_gate,
             backup_file,
             Arc::clone(&restore_attempted),
         )

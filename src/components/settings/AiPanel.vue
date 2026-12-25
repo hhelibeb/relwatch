@@ -1,7 +1,10 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import {
+  DEEPSEEK_MAX_CONCURRENCY_MAX,
+  DEEPSEEK_MAX_CONCURRENCY_MIN,
   DEEPSEEK_PROMPT_FIXED_SUFFIX,
+  TRANSLATE_TARGET_LANG_OPTIONS,
   type AppSettings,
   type CredentialKind,
 } from '../../api/settings'
@@ -92,6 +95,18 @@ const resolvedEndpointPreview = computed(() => {
         <input type="checkbox" v-model="form.deepseek_proxy_bypass" />
         <span class="setting-label" :data-dirty="dirtyFields.has('deepseek_proxy_bypass') || null">{{ t('settings.deepseek_proxy_bypass') }}</span>
       </label>
+      <label class="setting-row" data-setting-key="deepseek_max_concurrency">
+        <span class="setting-label" :data-dirty="dirtyFields.has('deepseek_max_concurrency') || null">{{ t('settings.deepseek_max_concurrency') }}</span>
+        <input
+          type="number"
+          v-model.number="form.deepseek_max_concurrency"
+          :min="DEEPSEEK_MAX_CONCURRENCY_MIN"
+          :max="DEEPSEEK_MAX_CONCURRENCY_MAX"
+          class="setting-input setting-input-narrow ai-num-input"
+          data-testid="deepseek-max-concurrency-input"
+        />
+        <span class="setting-note">{{ t('settings.deepseek_max_concurrency_hint') }}</span>
+      </label>
       <div class="setting-row" data-setting-key="deepseek_test_connection">
         <button type="button" class="btn-secondary ai-inline-btn" :disabled="testingDeepseek" @click="emit('testConnection')">
           {{ testingDeepseek ? t('settings.testing') : t('settings.test_connection') }}
@@ -105,6 +120,21 @@ const resolvedEndpointPreview = computed(() => {
         <input type="checkbox" v-model="form.deepseek_translate_release" />
         <span class="setting-label" :data-dirty="dirtyFields.has('deepseek_translate_release') || null">{{ t('settings.translate_release') }}</span>
         <span class="setting-hint">{{ t('settings.translate_release_desc') }}</span>
+      </label>
+      <label class="setting-row" data-setting-key="deepseek_translate_target_lang">
+        <span class="setting-label" :data-dirty="dirtyFields.has('deepseek_translate_target_lang') || null">{{ t('settings.translate_target_lang') }}</span>
+        <select
+          v-model="form.deepseek_translate_target_lang"
+          class="select-input setting-select"
+          data-testid="deepseek-translate-target-lang-select"
+        >
+          <option
+            v-for="opt in TRANSLATE_TARGET_LANG_OPTIONS"
+            :key="opt.value"
+            :value="opt.value"
+          >{{ t(opt.labelKey) }}</option>
+        </select>
+        <span class="setting-note">{{ t('settings.translate_target_lang_hint') }}</span>
       </label>
       <label class="setting-row setting-row-textarea" data-setting-key="deepseek_prompt">
         <span class="setting-label" :data-dirty="dirtyFields.has('deepseek_prompt') || null">{{ t('settings.deepseek_prompt') }}</span>
@@ -145,6 +175,10 @@ const resolvedEndpointPreview = computed(() => {
 <style scoped>
 .ai-inline-btn {
   align-self: flex-start;
+}
+
+.ai-num-input {
+  width: 96px;
 }
 
 .setting-textarea {

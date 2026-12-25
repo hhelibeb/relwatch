@@ -3,6 +3,9 @@ import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { storeToRefs } from 'pinia'
 import { version } from '../../package.json'
 import {
+  DEEPSEEK_MAX_CONCURRENCY_DEFAULT,
+  DEEPSEEK_MAX_CONCURRENCY_MAX,
+  DEEPSEEK_MAX_CONCURRENCY_MIN,
   type AppSettings,
   type AutoBackupInfo,
   type CredentialKind,
@@ -511,6 +514,12 @@ async function handleSave() {
       proxy_url: form.value.proxy_url.trim(),
       deepseek_model: form.value.deepseek_model.trim() || 'deepseek-v4-flash',
       deepseek_base_url: form.value.deepseek_base_url.trim() || 'https://api.deepseek.com',
+      deepseek_max_concurrency: clampInt(
+        Number(form.value.deepseek_max_concurrency),
+        DEEPSEEK_MAX_CONCURRENCY_MIN,
+        DEEPSEEK_MAX_CONCURRENCY_MAX,
+        DEEPSEEK_MAX_CONCURRENCY_DEFAULT,
+      ),
       fetch_history_count: clampInt(Number(form.value.fetch_history_count), 0, 100, 1),
       auto_backup_interval_days: clampInt(Number(form.value.auto_backup_interval_days), 1, 365, 7),
       auto_backup_keep_count: clampInt(Number(form.value.auto_backup_keep_count), 1, 50, 5),

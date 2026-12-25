@@ -80,6 +80,8 @@ function createSettings(overrides: Partial<AppSettings> = {}): AppSettings {
     deepseek_prompt: 'Summarize {}',
     deepseek_min_importance: '小',
   deepseek_translate_release: false,
+  deepseek_translate_target_lang: 'auto',
+  deepseek_max_concurrency: 10,
     check_prereleases: false,
     fetch_history: false,
     fetch_history_count: 1,
@@ -367,7 +369,7 @@ describe('SettingsTab — AI 地址端点实时预览', () => {
   it('地址为空时不渲染预览', async () => {
     const wrapper = mountSettings(createSettings({ deepseek_enabled: true, deepseek_base_url: '' }))
     await clickSidebar(wrapper, 'settings.ai')
-    const note = wrapper.find('.setting-row .setting-note')
+    const note = wrapper.find('[data-setting-key="deepseek_base_url"] .setting-note')
     expect(note.exists()).toBe(false)
   })
 })
@@ -942,5 +944,31 @@ describe('SettingsTab — 下拉快速 toggle 监听器泄漏（P1 #11）', () =
 
     addSpy.mockRestore()
     removeSpy.mockRestore()
+  })
+})
+
+describe('SettingsTab — AI 并发上限与翻译目标语言', () => {
+  it('修改 AI 最大并发数（越界收敛）与翻译目标语言并保存，正确透传给 updateSettings', async () => {
+    const wrapper = mountSettings(createSettings({
+      deepseek_enabled: true,
+      deepseek_max_concurrency: 10,
+      deepseek_translate_target_lang: 'auto',
+    }))
+    await clickSidebar(wrapper, 'settings.ai')
+
+    const concurrencyInput = wrapper.get('[data-testid="deepseek-max-concurrency-input"]')
+    await concurrencyInput.setValue('999')
+
+    const targetLangSelect = wrapper.get('[data-testid="deepseek-translate-target-lang-select"]')
+    await targetLangSelect.setValue('ja-JP')
+
+    await wrapper.get('.setting-actions .btn-primary').trigger('click')
+    await flushPromises()
+
+    expect(updateSettingsMock).toHaveBeenCalledTimes(1)
+    expect(updateSettingsMock).toHaveBeenCalledWith(expect.objectContaining({
+      deepseek_max_concurrency: 50,
+      deepseek_translate_target_lang: 'ja-JP',
+    }))
   })
 })

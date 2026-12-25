@@ -493,6 +493,10 @@ export type AppSettings = {
 	deepseek_prompt: string,
 	deepseek_min_importance: string,
 	deepseek_translate_release: boolean,
+	/**  AI 翻译目标语言：`auto`（默认，跟随界面语言）或显式语言码（`zh-CN`/`zh-TW`/`en-US`/`ja-JP`/`ko-KR`/`fr-FR`/`de-DE`/`es-ES`）。 */
+	deepseek_translate_target_lang: string,
+	/**  AI 请求最大并发数（1–50，默认 10），保存后立即生效。 */
+	deepseek_max_concurrency: number,
 	check_prereleases: boolean,
 	fetch_history: boolean,
 	fetch_history_count: number,

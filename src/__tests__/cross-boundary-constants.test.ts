@@ -6,7 +6,12 @@ import {
   AGENT_TIMEOUT_MAX,
   AGENT_TIMEOUT_MIN,
 } from '../api/agent'
-import { DEEPSEEK_PROMPT_FIXED_SUFFIX } from '../api/settings'
+import {
+  DEEPSEEK_MAX_CONCURRENCY_DEFAULT,
+  DEEPSEEK_MAX_CONCURRENCY_MAX,
+  DEEPSEEK_MAX_CONCURRENCY_MIN,
+  DEEPSEEK_PROMPT_FIXED_SUFFIX,
+} from '../api/settings'
 import {
   AGENT_PANEL_LAYOUT_EVENT,
   MAIN_MIN_HEIGHT,
@@ -58,6 +63,20 @@ describe('跨端手工同步常量静态对拍', () => {
     )
     expect(AGENT_TIMEOUT_MAX).toBe(
       extractNumber(be, /const MAX_AGENT_TIMEOUT_SECONDS:\s*i64\s*=\s*(\d+)/, 'MAX_AGENT_TIMEOUT_SECONDS'),
+    )
+  })
+
+  it('AI 并发边界：src/api/settings.ts ↔ src-tauri/src/db/settings.rs', () => {
+    const be = readProjectFile('src-tauri/src/db/settings.rs')
+
+    expect(DEEPSEEK_MAX_CONCURRENCY_MIN).toBe(
+      extractNumber(be, /const DEEPSEEK_MAX_CONCURRENCY_MIN:\s*i64\s*=\s*(\d+)/, 'DEEPSEEK_MAX_CONCURRENCY_MIN'),
+    )
+    expect(DEEPSEEK_MAX_CONCURRENCY_MAX).toBe(
+      extractNumber(be, /const DEEPSEEK_MAX_CONCURRENCY_MAX:\s*i64\s*=\s*(\d+)/, 'DEEPSEEK_MAX_CONCURRENCY_MAX'),
+    )
+    expect(DEEPSEEK_MAX_CONCURRENCY_DEFAULT).toBe(
+      extractNumber(be, /const DEEPSEEK_MAX_CONCURRENCY_DEFAULT:\s*i64\s*=\s*(\d+)/, 'DEEPSEEK_MAX_CONCURRENCY_DEFAULT'),
     )
   })
 

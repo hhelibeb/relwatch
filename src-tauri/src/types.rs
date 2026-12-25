@@ -2,7 +2,6 @@ use serde::{Deserialize, Serialize};
 use specta::Type;
 use std::sync::atomic::AtomicI64;
 use tauri_specta::Event;
-use tokio::sync::Semaphore;
 
 use crate::db::logs::LogEntry;
 use crate::db::releases::ReleaseInfo;
@@ -187,7 +186,8 @@ impl Emitter for NoopEmitter {
 pub struct AppState {
     pub db: r2d2::Pool<crate::db::SqliteConnectionManager>,
     pub next_poll_at: std::sync::Arc<AtomicI64>,
-    pub deepseek_semaphore: std::sync::Arc<Semaphore>,
+    /// AI 摘要/翻译请求并发闸门（值来自设置页 `deepseek_max_concurrency`，保存配置/导入备份后就地调整）。
+    pub deepseek_semaphore: std::sync::Arc<crate::agent_gate::ConcurrencyGate>,
     /// Agent 提交的并发闸门（值来自设置页 `agent_max_concurrency`；保存配置 /
     /// 导入备份后就地调整，无需重启应用。实现见 `agent_gate.rs`）。
     pub agent_gate: std::sync::Arc<crate::agent_gate::ConcurrencyGate>,
@@ -238,6 +238,10 @@ pub struct AppSettings {
     pub deepseek_prompt: String,
     pub deepseek_min_importance: String,
     pub deepseek_translate_release: bool,
+    /// AI 翻译目标语言：`auto`（默认，跟随界面语言）或显式语言码（`zh-CN`/`zh-TW`/`en-US`/`ja-JP`/`ko-KR`/`fr-FR`/`de-DE`/`es-ES`）。
+    pub deepseek_translate_target_lang: String,
+    /// AI 请求最大并发数（1–50，默认 10），保存后立即生效。
+    pub deepseek_max_concurrency: i64,
 
     pub check_prereleases: bool,
     pub fetch_history: bool,
@@ -294,6 +298,8 @@ mod tests {
             deepseek_prompt: "请用中文总结".into(),
             deepseek_min_importance: "中".into(),
             deepseek_translate_release: true,
+            deepseek_translate_target_lang: "auto".into(),
+            deepseek_max_concurrency: 10,
             check_prereleases: true,
             fetch_history: false,
             fetch_history_count: 100,

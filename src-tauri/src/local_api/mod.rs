@@ -102,7 +102,7 @@ impl LocalApiManager {
         app: tauri::AppHandle,
         db: DbPool,
         next_poll_at: Arc<AtomicI64>,
-        deepseek_semaphore: Arc<tokio::sync::Semaphore>,
+        deepseek_semaphore: Arc<crate::agent_gate::ConcurrencyGate>,
         agent_runtime: Arc<AgentRuntimeTracker>,
     ) -> (Arc<HandlerContext>, PathBuf, PathBuf) {
         let data_dir = crate::db::init::app_data_dir();
@@ -129,7 +129,7 @@ impl LocalApiManager {
         app: tauri::AppHandle,
         db: DbPool,
         next_poll_at: Arc<AtomicI64>,
-        deepseek_semaphore: Arc<tokio::sync::Semaphore>,
+        deepseek_semaphore: Arc<crate::agent_gate::ConcurrencyGate>,
         agent_runtime: Arc<AgentRuntimeTracker>,
         policy: LocalApiPolicy,
     ) {
@@ -164,7 +164,7 @@ impl LocalApiManager {
         app: tauri::AppHandle,
         db: DbPool,
         next_poll_at: Arc<AtomicI64>,
-        deepseek_semaphore: Arc<tokio::sync::Semaphore>,
+        deepseek_semaphore: Arc<crate::agent_gate::ConcurrencyGate>,
         agent_runtime: Arc<AgentRuntimeTracker>,
         policy: LocalApiPolicy,
     ) -> std::io::Result<()> {
@@ -187,7 +187,7 @@ impl LocalApiManager {
         app: tauri::AppHandle,
         db: DbPool,
         next_poll_at: Arc<AtomicI64>,
-        deepseek_semaphore: Arc<tokio::sync::Semaphore>,
+        deepseek_semaphore: Arc<crate::agent_gate::ConcurrencyGate>,
         agent_runtime: Arc<AgentRuntimeTracker>,
         mode: LocalApiMode,
     ) -> std::io::Result<()> {
@@ -210,7 +210,7 @@ impl LocalApiManager {
         app: tauri::AppHandle,
         db: DbPool,
         next_poll_at: Arc<AtomicI64>,
-        deepseek_semaphore: Arc<tokio::sync::Semaphore>,
+        deepseek_semaphore: Arc<crate::agent_gate::ConcurrencyGate>,
         agent_runtime: Arc<AgentRuntimeTracker>,
         mode: LocalApiMode,
     ) -> std::io::Result<()> {
@@ -838,7 +838,7 @@ mod tests {
         let ctx = Arc::new(HandlerContext {
             db: pool.clone(),
             next_poll_at: next_poll,
-            deepseek_semaphore: Arc::new(tokio::sync::Semaphore::new(2)),
+            deepseek_semaphore: crate::agent_gate::ConcurrencyGate::new_ai(2),
             emitter: emitter.clone(),
             poll_runner: poll_runner.clone(),
             source_locks: Arc::clone(&manager.source_locks),
@@ -1099,7 +1099,7 @@ mod tests {
         let ctx = Arc::new(HandlerContext {
             db: pool,
             next_poll_at: Arc::new(AtomicI64::new(0)),
-            deepseek_semaphore: Arc::new(tokio::sync::Semaphore::new(2)),
+            deepseek_semaphore: crate::agent_gate::ConcurrencyGate::new_ai(2),
             emitter: Arc::new(NoopEmitter::new()),
             poll_runner: Arc::new(MockPollRunner::new(false, false)),
             source_locks: Arc::clone(&manager.source_locks),
@@ -1144,7 +1144,7 @@ mod tests {
         let ctx = Arc::new(HandlerContext {
             db: pool,
             next_poll_at: Arc::new(AtomicI64::new(0)),
-            deepseek_semaphore: Arc::new(tokio::sync::Semaphore::new(2)),
+            deepseek_semaphore: crate::agent_gate::ConcurrencyGate::new_ai(2),
             emitter: Arc::new(NoopEmitter::new()),
             poll_runner: Arc::new(MockPollRunner::new(false, false)),
             source_locks: Arc::clone(&manager.source_locks),
@@ -1302,7 +1302,7 @@ mod tests {
         let ctx = Arc::new(HandlerContext {
             db: pool.clone(),
             next_poll_at: Arc::new(AtomicI64::new(chrono::Utc::now().timestamp() + 60)),
-            deepseek_semaphore: Arc::new(tokio::sync::Semaphore::new(2)),
+            deepseek_semaphore: crate::agent_gate::ConcurrencyGate::new_ai(2),
             emitter: emitter.clone(),
             poll_runner,
             source_locks: Arc::clone(&manager.source_locks),
@@ -1515,7 +1515,7 @@ mod tests {
         Arc::new(HandlerContext {
             db: pool.clone(),
             next_poll_at: Arc::new(AtomicI64::new(chrono::Utc::now().timestamp() + 120)),
-            deepseek_semaphore: Arc::new(tokio::sync::Semaphore::new(2)),
+            deepseek_semaphore: crate::agent_gate::ConcurrencyGate::new_ai(2),
             emitter: Arc::new(NoopEmitter::new()),
             poll_runner: Arc::new(MockPollRunner::new(false, false)),
             source_locks: Arc::clone(&manager.source_locks),
@@ -1628,7 +1628,7 @@ mod tests {
         let ctx = Arc::new(HandlerContext {
             db: pool.clone(),
             next_poll_at: Arc::new(AtomicI64::new(chrono::Utc::now().timestamp() + 60)),
-            deepseek_semaphore: Arc::new(tokio::sync::Semaphore::new(2)),
+            deepseek_semaphore: crate::agent_gate::ConcurrencyGate::new_ai(2),
             emitter: Arc::new(NoopEmitter::new()),
             poll_runner: poll_runner.clone(),
             source_locks: Arc::clone(&manager.source_locks),
@@ -1842,7 +1842,7 @@ mod tests {
         let ctx = Arc::new(HandlerContext {
             db: pool,
             next_poll_at: Arc::new(AtomicI64::new(0)),
-            deepseek_semaphore: Arc::new(tokio::sync::Semaphore::new(2)),
+            deepseek_semaphore: crate::agent_gate::ConcurrencyGate::new_ai(2),
             emitter: Arc::new(NoopEmitter::new()),
             poll_runner: Arc::new(MockPollRunner::new(false, false)),
             source_locks: Arc::clone(&manager.source_locks),
@@ -1919,7 +1919,7 @@ mod tests {
         let ctx = Arc::new(HandlerContext {
             db: pool,
             next_poll_at: Arc::new(AtomicI64::new(0)),
-            deepseek_semaphore: Arc::new(tokio::sync::Semaphore::new(2)),
+            deepseek_semaphore: crate::agent_gate::ConcurrencyGate::new_ai(2),
             emitter: Arc::new(NoopEmitter::new()),
             poll_runner: Arc::new(MockPollRunner::new(false, false)),
             source_locks: Arc::clone(&manager.source_locks),

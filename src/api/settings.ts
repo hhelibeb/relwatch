@@ -28,6 +28,23 @@ export type CredentialKind = 'deepseek_api_key' | 'github_token' | 'youtube_api_
 export const DEEPSEEK_PROMPT_FIXED_SUFFIX =
   '请严格按以下 JSON 格式返回（不要包含其他内容）：\n{"summary":"简短中文摘要","importance":"大|中|小"}'
 
+/** AI 请求并发数边界（须与 Rust `db::settings::DEEPSEEK_MAX_CONCURRENCY_*` 同步，见 cross-boundary-constants.test.ts）。 */
+export const DEEPSEEK_MAX_CONCURRENCY_MIN = 1
+export const DEEPSEEK_MAX_CONCURRENCY_MAX = 50
+export const DEEPSEEK_MAX_CONCURRENCY_DEFAULT = 10
+
+export const TRANSLATE_TARGET_LANG_OPTIONS = [
+  { value: 'auto', labelKey: 'settings.translate_target_lang_auto' },
+  { value: 'zh-CN', labelKey: 'settings.translate_target_lang_zh_cn' },
+  { value: 'zh-TW', labelKey: 'settings.translate_target_lang_zh_tw' },
+  { value: 'en-US', labelKey: 'settings.translate_target_lang_en_us' },
+  { value: 'ja-JP', labelKey: 'settings.translate_target_lang_ja_jp' },
+  { value: 'ko-KR', labelKey: 'settings.translate_target_lang_ko_kr' },
+  { value: 'fr-FR', labelKey: 'settings.translate_target_lang_fr_fr' },
+  { value: 'de-DE', labelKey: 'settings.translate_target_lang_de_de' },
+  { value: 'es-ES', labelKey: 'settings.translate_target_lang_es_es' },
+] as const
+
 export async function getSettings(): Promise<AppSettings> {
   return invokeI18nFn(commands.getSettings)
 }
@@ -59,6 +76,8 @@ export const DEFAULT_SETTINGS: AppSettings = {
   deepseek_prompt: '',
   deepseek_min_importance: '小',
   deepseek_translate_release: false,
+  deepseek_translate_target_lang: 'auto',
+  deepseek_max_concurrency: DEEPSEEK_MAX_CONCURRENCY_DEFAULT,
   check_prereleases: false,
   fetch_history: false,
   fetch_history_count: 1,

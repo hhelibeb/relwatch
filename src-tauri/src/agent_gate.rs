@@ -36,24 +36,38 @@ use crate::db::agent::MAX_AGENT_CONCURRENCY;
 /// 借位任务每拿到一个许可都复查一次目标保留数：若期间上限被抬回去，它就不再占用
 /// （把许可还回信号量）。因此反复升降不会累积漂移。
 pub struct ConcurrencyGate {
-    /// 执行位与保留位都取自这里；容量恒为 `MAX_AGENT_CONCURRENCY`。
+    /// 执行位与保留位都取自这里；容量恒为 `max_capacity`。
     semaphore: Arc<Semaphore>,
-    /// 保留许可（= `MAX_AGENT_CONCURRENCY` − 当前上限）。stdlib Mutex：只在同步
+    /// 保留许可（= `max_capacity` − 当前上限）。stdlib Mutex：只在同步
     /// 代码里短暂持有，不跨 await。
     reserved: Mutex<Vec<OwnedSemaphorePermit>>,
-    /// 当前上限（1..=MAX_AGENT_CONCURRENCY）。
+    /// 信号量固定容量上限（>= 1）。
+    max_capacity: i64,
+    /// 当前上限（1..=max_capacity）。
     limit: AtomicI64,
 }
 
 impl ConcurrencyGate {
-    /// 建闸门（`limit` 越界时收敛到 [1, MAX_AGENT_CONCURRENCY]）。
+    /// 建 Agent 闸门（`limit` 越界时收敛到 [1, MAX_AGENT_CONCURRENCY]）。
     pub fn new(limit: i64) -> Arc<Self> {
+        Self::with_max(limit, MAX_AGENT_CONCURRENCY)
+    }
+
+    /// 建 AI 管线闸门（`limit` 越界时收敛到 [1, DEEPSEEK_MAX_CONCURRENCY_MAX]）。
+    pub fn new_ai(limit: i64) -> Arc<Self> {
+        Self::with_max(limit, crate::db::settings::DEEPSEEK_MAX_CONCURRENCY_MAX)
+    }
+
+    /// 建指定固定容量的通用闸门（`limit` 越界时收敛到 [1, max_capacity]）。
+    pub fn with_max(limit: i64, max_capacity: i64) -> Arc<Self> {
+        let max_capacity = max_capacity.max(1);
         let gate = Arc::new(ConcurrencyGate {
-            semaphore: Arc::new(Semaphore::new(MAX_AGENT_CONCURRENCY as usize)),
+            semaphore: Arc::new(Semaphore::new(max_capacity as usize)),
             reserved: Mutex::new(Vec::new()),
-            limit: AtomicI64::new(limit.clamp(1, MAX_AGENT_CONCURRENCY)),
+            max_capacity,
+            limit: AtomicI64::new(limit.clamp(1, max_capacity)),
         });
-        // 建闸门时不可能有 run：同步取满保留位，无需借位任务
+        // 建闸门时不可能有任务：同步取满保留位，无需借位任务
         gate.reserve_available();
         gate
     }
@@ -63,9 +77,14 @@ impl ConcurrencyGate {
         self.semaphore.acquire().await
     }
 
+    /// 取一个可跨 `tokio::spawn` 持有的执行位（FIFO；闸门被关闭时 Err）。
+    pub async fn acquire_owned(&self) -> Result<OwnedSemaphorePermit, AcquireError> {
+        self.semaphore.clone().acquire_owned().await
+    }
+
     /// 调整上限（就地生效，不重启应用）；返回实际生效的上限。
     pub fn set_limit(self: &Arc<Self>, limit: i64) -> i64 {
-        let limit = limit.clamp(1, MAX_AGENT_CONCURRENCY);
+        let limit = limit.clamp(1, self.max_capacity);
         self.limit.store(limit, Ordering::SeqCst);
 
         // 抬升上限 → 目标保留数变小：多余的就地归还（立即生效）
@@ -110,9 +129,15 @@ impl ConcurrencyGate {
         self.set_limit(limit)
     }
 
-    /// 目标保留许可数 = MAX − 上限。
+    /// 从 DB 重新对齐 AI 管线并发上限（备份导入后调用）。
+    pub fn sync_ai_from_db(self: &Arc<Self>, conn: &rusqlite::Connection) -> i64 {
+        let limit = crate::db::settings::load_deepseek_max_concurrency(conn);
+        self.set_limit(limit)
+    }
+
+    /// 目标保留许可数 = max_capacity − 上限。
     fn target_reserved(&self) -> usize {
-        (MAX_AGENT_CONCURRENCY - self.limit.load(Ordering::SeqCst)) as usize
+        (self.max_capacity - self.limit.load(Ordering::SeqCst)) as usize
     }
 
     /// 同步补齐保留位（能拿多少拿多少）：建闸门与「空闲时降低上限」都能一次拿满，
@@ -352,5 +377,40 @@ mod tests {
         assert!(!tracker.has_any_active_run());
         assert_eq!(tracker.active_agent_runs(), 0);
         assert_eq!(tracker.active_automation_runs(), 0);
+    }
+
+    #[tokio::test]
+    async fn ai_gate_supports_dynamic_limit_and_owned_permits() {
+        let gate = ConcurrencyGate::new_ai(3);
+        assert_eq!(gate.limit(), 3);
+        assert_eq!(gate.available(), 3);
+
+        let p1 = gate.acquire_owned().await.unwrap();
+        let p2 = gate.acquire_owned().await.unwrap();
+        assert_eq!(gate.available(), 1);
+
+        assert_eq!(gate.set_limit(50), 50);
+        assert_eq!(gate.available(), 48);
+        assert_eq!(gate.set_limit(999), 50);
+
+        assert_eq!(gate.set_limit(1), 1);
+        drop(p1);
+        drop(p2);
+        let mut left = 1000;
+        while gate.available() != 1 && left > 0 {
+            tokio::task::yield_now().await;
+            left -= 1;
+        }
+        assert_eq!(gate.available(), 1);
+
+        let conn = crate::db::init::init_memory_db().unwrap();
+        crate::db::settings::set_setting(
+            &conn,
+            crate::db::settings::KEY_DEEPSEEK_MAX_CONCURRENCY,
+            "6",
+        )
+        .unwrap();
+        assert_eq!(gate.sync_ai_from_db(&conn), 6);
+        assert_eq!(gate.available(), 6);
     }
 }

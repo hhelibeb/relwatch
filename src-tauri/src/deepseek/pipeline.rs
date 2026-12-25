@@ -110,7 +110,7 @@ pub type DeltaSink = std::sync::Arc<dyn Fn(&str) + Send + Sync>;
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn run_ai_job<T, F, Fut>(
     db_pool: &r2d2::Pool<crate::db::SqliteConnectionManager>,
-    deepseek_semaphore: &std::sync::Arc<tokio::sync::Semaphore>,
+    deepseek_semaphore: &std::sync::Arc<crate::agent_gate::ConcurrencyGate>,
     saved: &[(i64, Option<String>)],
     job: &'static str,
     truncate_chars: usize,
@@ -300,7 +300,7 @@ pub(super) async fn run_ai_job<T, F, Fut>(
 
 pub async fn generate_summaries_for_new(
     db_pool: &r2d2::Pool<crate::db::SqliteConnectionManager>,
-    deepseek_semaphore: &std::sync::Arc<tokio::sync::Semaphore>,
+    deepseek_semaphore: &std::sync::Arc<crate::agent_gate::ConcurrencyGate>,
     saved: &[(i64, Option<String>)],
 ) {
     run_ai_job(
@@ -351,7 +351,7 @@ pub async fn generate_summaries_for_new(
 #[cfg(test)]
 pub async fn generate_translations_for_new(
     db_pool: &r2d2::Pool<crate::db::SqliteConnectionManager>,
-    deepseek_semaphore: &std::sync::Arc<tokio::sync::Semaphore>,
+    deepseek_semaphore: &std::sync::Arc<crate::agent_gate::ConcurrencyGate>,
     saved: &[(i64, Option<String>)],
     force: bool,
 ) {
@@ -362,7 +362,7 @@ pub async fn generate_translations_for_new(
 /// 使后台自动翻译批与 UI 手动翻译 / 外部 Agent `releases.translate` 互斥。
 pub async fn generate_translations_for_new_with_locks(
     db_pool: &r2d2::Pool<crate::db::SqliteConnectionManager>,
-    deepseek_semaphore: &std::sync::Arc<tokio::sync::Semaphore>,
+    deepseek_semaphore: &std::sync::Arc<crate::agent_gate::ConcurrencyGate>,
     saved: &[(i64, Option<String>)],
     force: bool,
     translate_locks: Option<std::sync::Arc<crate::local_api::guard::ReleaseTranslateLocks>>,
@@ -385,7 +385,7 @@ pub async fn generate_translations_for_new_with_locks(
 /// 参数：调用点写得出「这是手动单条 + 要流式」的意图，不用去猜裸参含义。
 pub async fn translate_single_release(
     db_pool: &r2d2::Pool<crate::db::SqliteConnectionManager>,
-    deepseek_semaphore: &std::sync::Arc<tokio::sync::Semaphore>,
+    deepseek_semaphore: &std::sync::Arc<crate::agent_gate::ConcurrencyGate>,
     release_id: i64,
     body: String,
     on_chunk: Option<ChunkSink>,
@@ -403,7 +403,7 @@ pub async fn translate_single_release(
 
 pub(super) async fn run_translate_job(
     db_pool: &r2d2::Pool<crate::db::SqliteConnectionManager>,
-    deepseek_semaphore: &std::sync::Arc<tokio::sync::Semaphore>,
+    deepseek_semaphore: &std::sync::Arc<crate::agent_gate::ConcurrencyGate>,
     saved: &[(i64, Option<String>)],
     force: bool,
     on_chunk: Option<ChunkSink>,
@@ -474,7 +474,7 @@ pub(super) async fn run_translate_job(
                         match call_detect_language(&client, &model, &base_url, &sample).await {
                             Ok((detected, mut detect_usages)) => {
                                 usages.append(&mut detect_usages);
-                                if detected.trim() == target_lang {
+                                if lang::detected_matches_target(&detected, &target_lang) {
                                     // 短路没有流式可言（原文即译文）：保持既有行为，
                                     // 一次性写库后由 ReleaseStateChanged 驱动前端切视图
                                     return Ok((TranslateOutcome::Skipped(text), usages));

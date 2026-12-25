@@ -118,6 +118,7 @@ pub async fn import_backup(app: tauri::AppHandle) -> Result<(), String> {
         &state.db,
         &state.agent_gate,
         &state.automation_gate,
+        &state.deepseek_semaphore,
         src_path,
         std::sync::Arc::clone(&restore_attempted),
     )

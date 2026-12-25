@@ -296,7 +296,11 @@ pub fn run() {
             .unwrap_or(now);
     }
     let next_poll = Arc::new(AtomicI64::new(next_poll_val));
-    let deepseek_semaphore = Arc::new(tokio::sync::Semaphore::new(50));
+    let deepseek_max_concurrency = {
+        let conn = pool.get().expect("Failed to get db connection");
+        db::settings::load_deepseek_max_concurrency(&conn)
+    };
+    let deepseek_semaphore = crate::agent_gate::ConcurrencyGate::new_ai(deepseek_max_concurrency);
     // Agent 提交的并发上限（= 同时执行的会话数），取自设置页 agent_max_concurrency。
     // 保存配置 / 导入备份后由 ConcurrencyGate 就地调整，无需重启应用。
     //

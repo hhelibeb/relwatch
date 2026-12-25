@@ -99,7 +99,7 @@ impl PollRunner for TauriPollRunner {
 pub struct HandlerContext {
     pub db: DbPool,
     pub next_poll_at: Arc<AtomicI64>,
-    pub deepseek_semaphore: Arc<tokio::sync::Semaphore>,
+    pub deepseek_semaphore: Arc<crate::agent_gate::ConcurrencyGate>,
     pub emitter: Arc<dyn Emitter>,
     pub poll_runner: Arc<dyn PollRunner>,
     pub source_locks: Arc<SourceCheckLocks>,

@@ -5,7 +5,6 @@ use super::settings::*;
 use crate::db::settings::{KEY_FETCH_HISTORY, KEY_FETCH_HISTORY_COUNT};
 use crate::adapters::github;
 use crate::source;
-use std::sync::Arc;
 
 /// 已到点（包括系统休眠唤醒后挂钟已远超 target 的情形）应返回 `None`，
 /// 让轮询立即执行而不是继续等。
@@ -1437,7 +1436,7 @@ async fn test_schedule_translations_background_translates_and_emits() {
         let conn = pool.get().unwrap();
         db::releases::get_releases_without_translation(&conn, &[]).unwrap()[0].0
     };
-    let sem = Arc::new(tokio::sync::Semaphore::new(2));
+    let sem = crate::agent_gate::ConcurrencyGate::new_ai(2);
     // noop 与 emitter 指向同一 NoopEmitter：emitter 传给调度（后台持 Arc<dyn>），
     // noop 保留具体类型用于断言 emit 记录。
     let noop = std::sync::Arc::new(crate::types::NoopEmitter::new());
@@ -1487,7 +1486,7 @@ async fn test_schedule_translations_background_noop_when_translate_off() {
         )
         .unwrap()
     };
-    let sem = Arc::new(tokio::sync::Semaphore::new(2));
+    let sem = crate::agent_gate::ConcurrencyGate::new_ai(2);
     let noop = std::sync::Arc::new(crate::types::NoopEmitter::new());
     let emitter: std::sync::Arc<dyn crate::types::Emitter> = noop.clone();
     RUNTIME.translation_batch_running.store(false, Ordering::Release);
@@ -1531,7 +1530,7 @@ async fn test_translation_batch_notifies_log_refresh_even_on_failure() {
         .await;
 
     let pool = setup_translate_pool(&mock.uri());
-    let sem = Arc::new(tokio::sync::Semaphore::new(2));
+    let sem = crate::agent_gate::ConcurrencyGate::new_ai(2);
     let noop = std::sync::Arc::new(crate::types::NoopEmitter::new());
     let emitter: std::sync::Arc<dyn crate::types::Emitter> = noop.clone();
     RUNTIME.translation_batch_running.store(false, Ordering::Release);
@@ -1617,7 +1616,7 @@ async fn test_schedule_summaries_background_backfills() {
         let conn = pool.get().unwrap();
         db::releases::get_releases_without_summary(&conn, &[]).unwrap()[0].0
     };
-    let sem = Arc::new(tokio::sync::Semaphore::new(2));
+    let sem = crate::agent_gate::ConcurrencyGate::new_ai(2);
     let noop = std::sync::Arc::new(crate::types::NoopEmitter::new());
     let emitter: std::sync::Arc<dyn crate::types::Emitter> = noop.clone();
     RUNTIME.summary_batch_running.store(false, Ordering::Release);
@@ -1690,7 +1689,7 @@ async fn test_schedule_translations_background_skips_when_batch_running() {
         let conn = pool.get().unwrap();
         db::releases::get_releases_without_translation(&conn, &[]).unwrap()[0].0
     };
-    let sem = Arc::new(tokio::sync::Semaphore::new(2));
+    let sem = crate::agent_gate::ConcurrencyGate::new_ai(2);
     let noop = std::sync::Arc::new(crate::types::NoopEmitter::new());
     let emitter: std::sync::Arc<dyn crate::types::Emitter> = noop.clone();
 

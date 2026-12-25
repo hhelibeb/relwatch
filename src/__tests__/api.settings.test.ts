@@ -64,6 +64,8 @@ describe('updateSettings', () => {
     deepseek_prompt: '',
     deepseek_min_importance: '小',
     deepseek_translate_release: false,
+    deepseek_translate_target_lang: 'auto',
+    deepseek_max_concurrency: 10,
     check_prereleases: false,
     fetch_history: false,
     fetch_history_count: 1,
