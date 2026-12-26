@@ -129,6 +129,25 @@ describe('BaseTooltip', () => {
     expect(tip.style.zIndex).toBe('var(--z-popover-modal)')
     expect(parseFloat(tip.style.top)).toBeLessThan(window.innerHeight - 30)
   })
+
+  it('光标靠近右/底边界时自动翻转到另一侧，并用 calc(100vw - 24px) 约束最大宽度', async () => {
+    const x = window.innerWidth - 30
+    const y = window.innerHeight - 20
+    const wrapper = mount(BaseTooltip, {
+      props: { visible: true, text: 'Near viewport corner', x, y, maxWidth: 360 },
+    })
+    await nextTick()
+
+    const tip = document.body.querySelector('.base-tooltip') as HTMLElement
+    expect(tip).not.toBeNull()
+    expect(tip.style.maxWidth).toContain('360px')
+    expect(tip.style.maxWidth).toContain('100vw')
+    expect(parseFloat(tip.style.left)).toBeLessThan(x)
+    expect(parseFloat(tip.style.left)).toBeGreaterThanOrEqual(12)
+    expect(parseFloat(tip.style.top)).toBeLessThan(y)
+    expect(parseFloat(tip.style.top)).toBeGreaterThanOrEqual(12)
+    wrapper.unmount()
+  })
 })
 
 describe('BaseSelect', () => {

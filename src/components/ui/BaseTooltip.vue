@@ -1,6 +1,10 @@
 <script setup lang="ts">
-import { computed, nextTick, ref, watch } from 'vue'
+import { computed, nextTick, onUpdated, ref, watch } from 'vue'
 import { isTransientUiInvalidated } from '../../composables/contextMenuBus'
+
+const VIEWPORT_MARGIN = 12
+const CURSOR_OFFSET = 12
+const ANCHOR_OFFSET = 6
 
 const props = withDefaults(
   defineProps<{
@@ -30,41 +34,42 @@ const pos = ref({ left: 0, top: 0 })
 const shouldShow = computed(() => props.visible && !isTransientUiInvalidated())
 
 function computePosition() {
-  const margin = 12
   const vw = window.innerWidth
   const vh = window.innerHeight
   const el = tipEl.value
-  const width = el?.offsetWidth || Math.min(props.maxWidth, vw - margin * 2)
+  const width = el?.offsetWidth || Math.min(props.maxWidth, Math.max(0, vw - VIEWPORT_MARGIN * 2))
   const height = el?.offsetHeight || 40
 
-  let left = margin
-  let top = margin
+  let left = VIEWPORT_MARGIN
+  let top = VIEWPORT_MARGIN
 
   if (props.anchorEl) {
     const rect = props.anchorEl.getBoundingClientRect()
     left = rect.left
-    top = rect.bottom + 6
-    if (top + height > vh - margin && rect.top - height - 6 >= margin) {
-      top = rect.top - height - 6
+    top = rect.bottom + ANCHOR_OFFSET
+    if (top + height > vh - VIEWPORT_MARGIN && rect.top - height - ANCHOR_OFFSET >= VIEWPORT_MARGIN) {
+      top = rect.top - height - ANCHOR_OFFSET
     }
   } else if (props.x !== undefined && props.y !== undefined) {
-    left = props.x + 12
-    if (left + width > vw - margin && props.x - width - 12 >= margin) {
-      left = props.x - width - 12
+    left = props.x + CURSOR_OFFSET
+    if (left + width > vw - VIEWPORT_MARGIN && props.x - width - CURSOR_OFFSET >= VIEWPORT_MARGIN) {
+      left = props.x - width - CURSOR_OFFSET
     }
-    top = props.y + 12
-    if (top + height > vh - margin && props.y - height - 12 >= margin) {
-      top = props.y - height - 12
+    top = props.y + CURSOR_OFFSET
+    if (top + height > vh - VIEWPORT_MARGIN && props.y - height - CURSOR_OFFSET >= VIEWPORT_MARGIN) {
+      top = props.y - height - CURSOR_OFFSET
     }
   }
 
-  left = Math.max(margin, Math.min(left, vw - width - margin))
-  top = Math.max(margin, Math.min(top, vh - height - margin))
-  pos.value = { left, top }
+  left = Math.max(VIEWPORT_MARGIN, Math.min(left, vw - width - VIEWPORT_MARGIN))
+  top = Math.max(VIEWPORT_MARGIN, Math.min(top, vh - height - VIEWPORT_MARGIN))
+  if (pos.value.left !== left || pos.value.top !== top) {
+    pos.value = { left, top }
+  }
 }
 
 watch(
-  () => [shouldShow.value, props.x, props.y, props.anchorEl, props.text],
+  () => [shouldShow.value, props.x, props.y, props.anchorEl, props.text, props.maxWidth],
   () => {
     if (!shouldShow.value) return
     computePosition()
@@ -73,10 +78,14 @@ watch(
   { immediate: true },
 )
 
+onUpdated(() => {
+  if (shouldShow.value) computePosition()
+})
+
 const tooltipStyle = computed(() => ({
   left: `${pos.value.left}px`,
   top: `${pos.value.top}px`,
-  maxWidth: `${props.maxWidth}px`,
+  maxWidth: `min(${props.maxWidth}px, calc(100vw - ${VIEWPORT_MARGIN * 2}px))`,
   zIndex: props.elevated ? 'var(--z-popover-modal)' : 'var(--z-popover)',
 }))
 </script>
@@ -99,6 +108,9 @@ const tooltipStyle = computed(() => ({
 <style>
 :where(.base-tooltip) {
   position: fixed;
+  /* 按自然宽度排版，避免 left 贴近右边缘时被视口挤窄后才触发翻转测量 */
+  width: max-content;
+  box-sizing: border-box;
   padding: 6px 10px;
   background: var(--surface);
   color: var(--text);

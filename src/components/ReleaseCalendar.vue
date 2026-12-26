@@ -6,6 +6,7 @@ import { toDateKey, CALENDAR_MIN_YEAR, calendarMonthAhead } from '../utils/dateK
 import { releaseSourceName, releaseTagOrTitle } from '../utils/releaseDisplay'
 import { useDropdown } from '../composables/useDropdown'
 import { track } from '../composables/useUsageTracking'
+import BaseTooltip from './ui/BaseTooltip.vue'
 
 const props = defineProps<{
   releases: ReleaseInfo[]
@@ -131,12 +132,19 @@ function handleCellHover(e: MouseEvent, cell: CalendarCell) {
     tooltip.value = null
     return
   }
-  tooltip.value = { x: e.clientX + 12, y: e.clientY + 12, releases: cell.releases }
+  tooltip.value = { x: e.clientX, y: e.clientY, releases: cell.releases }
 }
 
 function handleCellLeave() {
   tooltip.value = null
 }
+
+watch(
+  () => [props.year, props.month],
+  () => {
+    tooltip.value = null
+  },
+)
 
 function handleCellClick(cell: CalendarCell) {
   if (!cell.isCurrentMonth || cell.count === 0) return
@@ -292,16 +300,18 @@ function pickMonth(month: number) {
     <span class="calendar-legend-item"><i class="legend-swatch legend-swatch-4"></i>4+</span>
   </div>
 
-  <div
-    v-if="tooltip"
-    class="calendar-tooltip"
-    :style="{ left: tooltip.x + 'px', top: tooltip.y + 'px' }"
+  <BaseTooltip
+    :visible="tooltip !== null"
+    :x="tooltip?.x"
+    :y="tooltip?.y"
+    :max-width="420"
+    tooltip-class="calendar-tooltip"
   >
-    <div v-for="r in tooltip.releases" :key="r.id" class="tooltip-item">
+    <div v-for="r in tooltip?.releases" :key="r.id" class="tooltip-item">
       <span class="tooltip-repo">{{ releaseSourceName(r) }}</span>
       <span class="tooltip-tag">{{ releaseTagOrTitle(r) }}</span>
     </div>
-  </div>
+  </BaseTooltip>
 </template>
 
 <style scoped>
@@ -573,32 +583,23 @@ function pickMonth(month: number) {
   filter: brightness(1.2);
 }
 
-.calendar-tooltip {
-  position: fixed;
-  z-index: var(--z-popover);
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
+:global(.calendar-tooltip) {
   padding: 8px 12px;
   box-shadow: var(--shadow-lg);
-  font-size: var(--fs-meta);
-  max-width: 260px;
-  pointer-events: none;
 }
 
-.calendar-tooltip .tooltip-item {
+.tooltip-item {
   padding: 2px 0;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  white-space: normal;
+  word-break: break-word;
 }
 
-.calendar-tooltip .tooltip-repo {
+.tooltip-repo {
   color: var(--text-muted);
   margin-right: 6px;
 }
 
-.calendar-tooltip .tooltip-tag {
+.tooltip-tag {
   font-weight: 600;
   color: var(--primary);
 }

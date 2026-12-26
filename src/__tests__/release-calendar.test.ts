@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { nextTick } from 'vue'
 import { mount } from '@vue/test-utils'
 import ReleaseCalendar from '../components/ReleaseCalendar.vue'
 import { toDateKey } from '../utils/dateKey'
@@ -385,8 +386,46 @@ describe('ReleaseCalendar.vue — 年/月快速跳转', () => {
       .findAll('.calendar-cell.current-month')
       .find(c => c.find('.cell-date').text() === '15')!
     await targetCell.trigger('mouseenter')
+    await nextTick()
 
-    expect(wrapper.get('.tooltip-repo').text()).toBe('Example Tech Blog')
-    expect(wrapper.get('.tooltip-tag').text()).toBe('RSS Calendar Article')
+    const tip = document.body.querySelector('.calendar-tooltip') as HTMLElement
+    expect(tip).not.toBeNull()
+    expect(tip.querySelector('.tooltip-repo')?.textContent).toBe('Example Tech Blog')
+    expect(tip.querySelector('.tooltip-tag')?.textContent).toBe('RSS Calendar Article')
+    wrapper.unmount()
+  })
+
+  it('悬停靠右/靠底边界的日期格时，tooltip 自动翻转进视口内不被截断，切月时自动清空', async () => {
+    const release = createRelease({
+      id: 100,
+      owner: 'example-org',
+      repo: 'very-long-repository-name',
+      tag_name: 'v1.12.0-preview.1',
+      published_at: '2025-06-28T12:00:00Z',
+    })
+    const wrapper = mountCalendar([release], 2025, 6)
+    const targetCell = wrapper
+      .findAll('.calendar-cell.current-month')
+      .find(c => c.find('.cell-date').text() === '28')!
+
+    const nearRight = window.innerWidth - 20
+    const nearBottom = window.innerHeight - 10
+    await targetCell.trigger('mouseenter', { clientX: nearRight, clientY: nearBottom })
+    await nextTick()
+
+    const tip = document.body.querySelector('.calendar-tooltip') as HTMLElement
+    expect(tip).not.toBeNull()
+    const left = parseFloat(tip.style.left)
+    const top = parseFloat(tip.style.top)
+    expect(left).toBeGreaterThanOrEqual(12)
+    expect(left).toBeLessThan(nearRight)
+    expect(top).toBeGreaterThanOrEqual(12)
+    expect(top).toBeLessThan(nearBottom)
+
+    // 切换月份后关闭 tooltip，避免残留
+    await wrapper.setProps({ year: 2025, month: 5 } as Parameters<typeof wrapper.setProps>[0])
+    await nextTick()
+    expect(document.body.querySelector('.calendar-tooltip')).toBeNull()
+    wrapper.unmount()
   })
 })
