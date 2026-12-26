@@ -12,15 +12,21 @@ const { mockUnlisten, mockListen, mockEmit, mockWindow, mockCurrentMonitor } = v
   const mockUnlisten = vi.fn()
   const mockListen = vi.fn((_event: string, _handler: (...args: unknown[]) => void) => Promise.resolve(mockUnlisten))
   const mockEmit = vi.fn(() => Promise.resolve())
+  const mockWindowUnlisten = vi.fn()
   const mockWindow = {
     innerSize: vi.fn(),
     scaleFactor: vi.fn(),
     setSize: vi.fn(),
     setMinSize: vi.fn().mockResolvedValue(undefined),
     isMaximized: vi.fn().mockResolvedValue(false),
+    isFocused: vi.fn().mockResolvedValue(true),
+    minimize: vi.fn().mockResolvedValue(undefined),
+    toggleMaximize: vi.fn().mockResolvedValue(undefined),
+    close: vi.fn().mockResolvedValue(undefined),
     outerPosition: vi.fn().mockResolvedValue({ x: 0, y: 0 }),
     outerSize: vi.fn().mockResolvedValue({ width: 0, height: 0 }),
-    onResized: vi.fn().mockResolvedValue(mockUnlisten),
+    onResized: vi.fn().mockResolvedValue(mockWindowUnlisten),
+    onFocusChanged: vi.fn().mockResolvedValue(mockWindowUnlisten),
   }
   // null = 拿不到显示器信息：面板展开时不做屏幕空间截断
   const mockCurrentMonitor = vi.fn().mockResolvedValue(null)
@@ -1906,6 +1912,18 @@ describe('App.vue — 全局快捷键', () => {
     press('2', { ctrl: true })
     await wrapper.vm.$nextTick()
     expect(wrapper.findComponent(ReleaseTabStub).props('active')).toBe(true)
+    wrapper.unmount()
+  })
+
+  it('顶层渲染通栏自定义标题栏并接入窗口控制按钮', async () => {
+    const wrapper = await mountRealApp()
+
+    expect(wrapper.find('.app-frame > .window-titlebar').exists()).toBe(true)
+    expect(wrapper.find('.app-frame > .app-shell').exists()).toBe(true)
+    expect(wrapper.find('.window-titlebar-title').text()).toBe('RelWatch')
+
+    await wrapper.find('[data-testid="window-minimize-btn"]').trigger('click')
+    expect(mockWindow.minimize).toHaveBeenCalledTimes(1)
     wrapper.unmount()
   })
 })

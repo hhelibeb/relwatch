@@ -1,5 +1,9 @@
 export default {
   'app.title': '版本监控',
+  'window.minimize': '最小化',
+  'window.maximize': '最大化',
+  'window.restore': '向下还原',
+  'window.close': '关闭',
   'tab.sources': '监控源',
   'tab.releases': '版本列表',
   'tab.logs': '操作日志',

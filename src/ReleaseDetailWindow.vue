@@ -14,6 +14,7 @@ import { extractErrorMessage } from './services/feedback'
 import { setLocale, t } from './i18n'
 import ReleaseDetailModal from './components/ReleaseDetailModal.vue'
 import AppContextMenu from './components/common/AppContextMenu.vue'
+import WindowTitlebar from './components/common/WindowTitlebar.vue'
 import EmptyState from './components/common/EmptyState.vue'
 import ErrorBlock from './components/common/ErrorBlock.vue'
 import SkeletonList from './components/common/SkeletonList.vue'
@@ -24,6 +25,7 @@ const { toastMessage, toastVisible, toastStyle } = storeToRefs(ui)
 
 const releaseId = Number(new URLSearchParams(window.location.search).get('releaseId') ?? '')
 const release = ref<ReleaseInfo | null>(null)
+const windowTitle = ref('RelWatch')
 const loading = ref(true)
 const loadError = ref('')
 const unlisteners: UnlistenFn[] = []
@@ -72,6 +74,14 @@ function onGlobalKeydown(e: KeyboardEvent) {
 
 onMounted(async () => {
   window.addEventListener('keydown', onGlobalKeydown)
+  try {
+    const title = await getCurrentWindow().title()
+    if (!disposed && title.trim()) {
+      windowTitle.value = title
+    }
+  } catch {
+    // 非 Tauri 环境回退默认标题
+  }
   await settingsStore.loadSettings()
   if (disposed) return
   applyTheme(settingsStore.settings.theme)
@@ -113,6 +123,7 @@ onUnmounted(() => {
 
 <template>
   <div class="standalone-detail-shell">
+    <WindowTitlebar :title="windowTitle" />
     <div v-if="loading" class="standalone-detail-state">
       <SkeletonList variant="card" :rows="3" :label="t('common.loading')" />
     </div>
@@ -158,7 +169,16 @@ onUnmounted(() => {
   overflow: hidden;
 }
 
+/* Vue scoped CSS 会丢弃 :global(...) 之后的选择器后缀，须将整条后代选择器写在 :global() 内，
+   并用 html[...] 提高特异性以稳定覆盖 .standalone-detail-shell[data-v-*]。 */
+:global(html[data-backdrop="mica"] .standalone-detail-shell) {
+  background: transparent;
+}
+
 .standalone-detail-state {
+  flex: 1;
+  min-height: 0;
   padding: 24px;
+  background: var(--surface);
 }
 </style>

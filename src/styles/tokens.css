@@ -94,6 +94,8 @@
 
   /* 主滚动区纵向内边距；sticky 贴顶时按此值抵消（见 .app-main 与 .log-search-*） */
   --app-padding-y: 16px;
+  /* 自定义窗口标题栏高度：横跨主区与右侧 Agent 面板的精简顶栏 */
+  --titlebar-height: 32px;
   /* 顶部栏统一高度：主区单行顶栏与右侧 Agent 顶栏严格等高对齐 */
   --header-height: 48px;
 

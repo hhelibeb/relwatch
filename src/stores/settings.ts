@@ -9,7 +9,7 @@ import {
   setCredential,
 } from '../api/settings'
 import { setLocale, t } from '../i18n'
-import { applyTheme } from '../composables/useTheme'
+import { applyTheme, getActiveTheme } from '../composables/useTheme'
 import { applyFontScale } from '../composables/useFontScale'
 import { setUsageTrackingEnabled } from '../composables/useUsageTracking'
 import { normalizeAutoReadDetail } from '../utils'
@@ -97,8 +97,11 @@ export const useSettingsStore = defineStore('settings', () => {
     stopWatchSystemTheme()
     systemThemeMedia = window.matchMedia('(prefers-color-scheme: dark)')
     systemThemeMedia.onchange = () => {
-      if (settings.value.theme === 'system') {
-        applyTheme('system')
+      // 以当前活跃主题为准（包含设置页悬停预览与未保存草稿）：
+      // Windows 下 win.setTheme('dark') 会驱动 WebView2 触发 matchMedia.onchange，
+      // 若仍按已保存的 settings.theme === 'system' 判断，会把未保存的夜间模式反噬重置回浅色。
+      if ((getActiveTheme() ?? settings.value.theme) === 'system') {
+        applyTheme('system', { syncNative: false })
       }
     }
   }

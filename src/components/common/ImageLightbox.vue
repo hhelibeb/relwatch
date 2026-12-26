@@ -232,7 +232,10 @@ onUnmounted(() => {
 <style scoped>
 .lightbox-stage {
   position: fixed;
-  inset: 0;
+  top: var(--titlebar-height);
+  right: 0;
+  bottom: 0;
+  left: 0;
   z-index: var(--z-popover-modal);
   display: flex;
   align-items: center;
@@ -249,7 +252,7 @@ onUnmounted(() => {
 
 .lightbox-img {
   max-width: 92vw;
-  max-height: 88vh;
+  max-height: calc(100% - 64px);
   border-radius: var(--radius-sm);
   box-shadow: var(--shadow-lg);
   user-select: none;

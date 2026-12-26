@@ -8,6 +8,7 @@ import { mountEventBridge } from './api/event-bridge'
 import { t, tm } from './i18n'
 import { anchorPositionFromEvent, closeActiveContextMenu, popupContextMenu, type AppMenuItem } from './composables/useAppContextMenu'
 import AppContextMenu from './components/common/AppContextMenu.vue'
+import WindowTitlebar from './components/common/WindowTitlebar.vue'
 import { useTransientUiGuard } from './composables/useTransientUiGuard'
 import { useEscapeToTray } from './composables/useEscapeToTray'
 import { useExternalLinkGuard } from './composables/useExternalLinkGuard'
@@ -344,7 +345,9 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <div class="app-shell">
+  <div class="app-frame">
+    <WindowTitlebar title="RelWatch" />
+    <div class="app-shell">
     <div
       class="app-main-col"
       :style="agentPanelVisible ? { flex: '0 1 auto', width: mainWidth + 'px' } : undefined"
@@ -496,14 +499,23 @@ onUnmounted(() => {
       @mousedown="onDividerMouseDown"
     ></div>
     <AgentWorkspace v-if="agentPanelVisible" :seed="agentPanelSeed" :width="agentPanelWidth" @close="closeAgentPanel" />
+    </div>
   </div>
 </template>
 
 <style scoped>
-.app-shell {
+.app-frame {
   height: 100vh;
   display: flex;
+  flex-direction: column;
   overflow: hidden;
+}
+.app-shell {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  overflow: hidden;
+  background: var(--bg);
 }
 .app-main-col {
   flex: 1 1 auto;

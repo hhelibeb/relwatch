@@ -75,7 +75,7 @@ function handleOpenInBrowser(): void {
 <style scoped>
 :global(.update-notes-modal) {
   width: min(620px, 100%);
-  max-height: calc(100vh - 48px);
+  max-height: calc(100vh - var(--titlebar-height) - 48px);
 }
 
 .update-notes-header {

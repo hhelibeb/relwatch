@@ -5,6 +5,7 @@ import { useCatalogStore } from '../stores/catalog'
 import { useSettingsStore } from '../stores/settings'
 import { useReleaseFilterStore } from '../stores/releaseFilter'
 import { useUiStore } from '../stores/ui'
+import { applyTheme } from '../composables/useTheme'
 import { useAgentStore } from '../stores/agent'
 import { useAutomationStore } from '../stores/automation'
 import {
@@ -229,6 +230,41 @@ describe('useSettingsStore', () => {
 
     store.stopWatchSystemTheme()
     expect(media.onchange).toBeNull()
+  })
+
+  it('已保存 theme=system 但当前预览/未保存切换为 dark 时，WebView2 触发的 matchMedia.onchange 不会把页面弹回浅色', () => {
+    const media = { matches: false, onchange: null as (() => void) | null }
+    Object.defineProperty(window, 'matchMedia', {
+      writable: true,
+      value: vi.fn().mockReturnValue(media),
+    })
+
+    const store = useSettingsStore()
+    store.setSettings({ ...defaultSettings, theme: 'system' })
+    store.watchSystemTheme()
+    expect(document.documentElement.dataset.theme).toBe('light')
+
+    // 模拟用户在设置页选中夜间模式但尚未点保存：settings.theme 仍为 system
+    store.draft.theme = 'dark'
+    applyTheme('dark')
+    expect(document.documentElement.dataset.theme).toBe('dark')
+
+    // Windows 下 win.setTheme('dark') 驱动 WebView2 发出 prefers-color-scheme 变化事件
+    media.matches = true
+    media.onchange?.()
+    expect(document.documentElement.dataset.theme).toBe('dark')
+
+    media.matches = false
+    media.onchange?.()
+    expect(document.documentElement.dataset.theme).toBe('dark')
+
+    // 放弃修改恢复 system 后，重新响应系统深浅色变更
+    applyTheme('system')
+    media.matches = true
+    media.onchange?.()
+    expect(document.documentElement.dataset.theme).toBe('dark')
+
+    store.stopWatchSystemTheme()
   })
 })
 

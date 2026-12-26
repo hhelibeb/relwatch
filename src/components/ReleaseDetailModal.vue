@@ -651,7 +651,8 @@ function toggleFind() {
 }
 
 .release-detail-view.is-standalone {
-  height: 100vh;
+  flex: 1;
+  min-height: 0;
   border: none;
   border-radius: 0;
   overflow: hidden;

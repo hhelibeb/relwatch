@@ -19,6 +19,10 @@ body {
   transition: background-color var(--dur-overlay) var(--ease-out), color var(--dur-overlay) var(--ease-out);
 }
 
+[data-backdrop="mica"] body {
+  background: transparent;
+}
+
 ::selection {
   background: var(--primary-soft-border);
 }
@@ -64,7 +68,7 @@ html {
 }
 
 .app {
-  height: 100vh;
+  height: 100%;
   display: flex;
   flex-direction: column;
 }

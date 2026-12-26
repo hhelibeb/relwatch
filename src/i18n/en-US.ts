@@ -1,5 +1,9 @@
 export default {
   'app.title': 'Release Monitor',
+  'window.minimize': 'Minimize',
+  'window.maximize': 'Maximize',
+  'window.restore': 'Restore',
+  'window.close': 'Close',
   'tab.sources': 'Sources',
   'tab.releases': 'Releases',
   'tab.logs': 'Logs',

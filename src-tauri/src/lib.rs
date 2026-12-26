@@ -416,24 +416,29 @@ pub fn run() {
             let app_handle = app.handle().clone();
             // dev server 端口仅在 debug 构建下放行，生产构建强制为 None
             let dev_port = commands::window::app_dev_port(&app_handle);
+            let initial_theme = commands::window::resolve_initial_window_theme(&app_handle);
             // 先以 visible(false) 建窗，待恢复上次位置与尺寸后再按需显示，避免默认居中闪屏，
             // 同时与 --autostart 静默驻留托盘无缝衔接。
-            let main_window = tauri::WebviewWindowBuilder::new(
-                app,
-                "main",
-                tauri::WebviewUrl::App("index.html".into()),
-            )
-            .title("RelWatch")
-            .inner_size(750.0, 750.0)
-            .min_inner_size(710.0, 450.0)
-            .resizable(true)
-            .center()
-            .visible(false)
-            .disable_drag_drop_handler()
-            .on_navigation(move |url| {
-                commands::window::handle_app_window_navigation(&app_handle, url, dev_port)
-            })
-            .build()?;
+            let (main_builder, mica_guard) = commands::window::configure_borderless_window_builder(
+                tauri::WebviewWindowBuilder::new(
+                    app,
+                    "main",
+                    tauri::WebviewUrl::App("index.html".into()),
+                )
+                .title("RelWatch")
+                .inner_size(750.0, 750.0)
+                .min_inner_size(710.0, 450.0)
+                .resizable(true)
+                .center()
+                .visible(false)
+                .disable_drag_drop_handler()
+                .on_navigation(move |url| {
+                    commands::window::handle_app_window_navigation(&app_handle, url, dev_port)
+                }),
+                initial_theme,
+            );
+            let main_window = main_builder.build()?;
+            commands::window::apply_borderless_window_effects(&main_window, &mica_guard);
 
             {
                 let state = app.state::<AppState>();

@@ -20,6 +20,8 @@ use crate::types::AppState;
 
 pub const MIN_MAIN_WIDTH: f64 = 710.0;
 pub const MIN_MAIN_HEIGHT: f64 = 450.0;
+/// 与前端 `--titlebar-height: 32px` 保持一致的标题栏高度，用于多屏恢复可见性校验。
+const TITLEBAR_HEIGHT: f64 = 32.0;
 
 /// 前端 `useAgentPanelLayout` 同步面板展开态与主区逻辑宽度的事件名。
 pub const EVENT_AGENT_PANEL_LAYOUT: &str = "relwatch://agent-panel-layout";
@@ -270,7 +272,7 @@ pub fn plan_restore(
         .copied()
         .filter_map(|m| {
             let (cw, _) = clamp_size_for_monitor(saved, Some(m));
-            let titlebar_h = logical_to_physical(40.0, m.scale_factor);
+            let titlebar_h = logical_to_physical(TITLEBAR_HEIGHT, m.scale_factor);
             let titlebar = Rect {
                 x: saved.x,
                 y: saved.y,
