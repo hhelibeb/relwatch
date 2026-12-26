@@ -59,15 +59,10 @@ pub async fn set_notification_state(
     pool: &DbPool,
     release_id: i64,
     status: String,
-    snooze_minutes: Option<i64>,
     emitter: &dyn Emitter,
 ) -> AppResult<()> {
-    let snooze_until = snooze_minutes.map(|minutes| {
-        let until = chrono::Utc::now() + chrono::Duration::minutes(minutes);
-        until.to_rfc3339()
-    });
     db::run_blocking(pool, move |conn| {
-        db::releases::set_notification_state(conn, release_id, &status, snooze_until.as_deref())?;
+        db::releases::set_notification_state(conn, release_id, &status)?;
         let rel = db::releases::get_release(conn, release_id).ok().flatten();
         let mut extra = serde_json::Map::new();
         extra.insert("action".to_string(), json!(&status));
@@ -139,18 +134,12 @@ fn batch_update_release_status_conn(
     conn: &mut rusqlite::Connection,
     release_ids: &[i64],
     status: &str,
-    snooze_minutes: Option<i64>,
 ) -> AppResult<u32> {
     if release_ids.is_empty() {
         return Ok(0);
     }
-    let snooze_until = snooze_minutes.map(|minutes| {
-        let until = chrono::Utc::now() + chrono::Duration::minutes(minutes);
-        until.to_rfc3339()
-    });
     let tx = conn.transaction()?;
-    let updated =
-        db::releases::batch_set_notification_state(&tx, release_ids, status, snooze_until.as_deref())?;
+    let updated = db::releases::batch_set_notification_state(&tx, release_ids, status)?;
     if updated > 0 {
         db::logs::write_log_key(
             &tx,
@@ -167,11 +156,10 @@ pub async fn batch_update_release_status(
     pool: &DbPool,
     release_ids: Vec<i64>,
     status: String,
-    snooze_minutes: Option<i64>,
     emitter: &dyn Emitter,
 ) -> AppResult<u32> {
     let updated = db::run_blocking_mut(pool, move |conn| {
-        batch_update_release_status_conn(conn, &release_ids, &status, snooze_minutes)
+        batch_update_release_status_conn(conn, &release_ids, &status)
     })
     .await?;
     if updated > 0 {
@@ -392,15 +380,14 @@ mod tests {
         };
         let emitter = NoopEmitter::new();
 
-        set_notification_state(&pool, rid, "snoozed".into(), Some(60), &emitter)
+        set_notification_state(&pool, rid, "clicked".into(), &emitter)
             .await
             .unwrap();
         set_release_flag(&pool, rid, 3, &emitter).await.unwrap();
         assert_eq!(emitter.state_changed_ids(), vec![rid, rid]);
 
         let detail = get_release_detail(&pool, rid).await.unwrap();
-        assert_eq!(detail.notification_status, "snoozed");
-        assert!(detail.snooze_until.is_some());
+        assert_eq!(detail.notification_status, "clicked");
         assert_eq!(detail.flag, 3);
 
         // 非法 flag 保留结构化 DbError::Validation，不发事件
@@ -459,14 +446,14 @@ mod tests {
         let emitter = NoopEmitter::new();
 
         assert_eq!(
-            batch_update_release_status(&pool, vec![r1, r2], "ignored".into(), None, &emitter)
+            batch_update_release_status(&pool, vec![r1, r2], "ignored".into(), &emitter)
                 .await
                 .unwrap(),
             2
         );
         assert_eq!(emitter.state_changed_ids(), vec![0]);
 
-        let err = batch_update_release_status(&pool, vec![r1], "bad".into(), None, &emitter)
+        let err = batch_update_release_status(&pool, vec![r1], "bad".into(), &emitter)
             .await
             .unwrap_err();
         assert!(matches!(err, AppError::Db(DbError::Validation { .. })));
@@ -483,7 +470,7 @@ mod tests {
 
         {
             let conn = pool.get().unwrap();
-            db::releases::set_notification_state(&conn, r1, "pending", None).unwrap();
+            db::releases::set_notification_state(&conn, r1, "pending").unwrap();
         }
         assert_eq!(
             mark_source_releases_read(&pool, sid, &emitter)

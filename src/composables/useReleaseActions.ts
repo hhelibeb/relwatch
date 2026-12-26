@@ -34,15 +34,14 @@ export function useReleaseActions(options: UseReleaseActionsOptions) {
     }
   }
 
-  async function updateStatus(status: NotificationStatus, minutes?: number) {
+  async function updateStatus(status: NotificationStatus) {
     if (isUpdating.value) return
     options.onBeforeAction?.()
     isUpdating.value = true
-    track(status === 'snoozed' ? 'release.snooze' : status === 'ignored' ? 'release.ignore' : 'release.mark_read')
+    track(status === 'ignored' ? 'release.ignore' : 'release.mark_read')
     try {
-      await setNotificationState(options.release().id, status, minutes)
-      if (status === 'snoozed') options.showToast?.(t('release.snooze_scheduled'))
-      else if (status === 'ignored') options.showToast?.(t('release.notification_cancelled'))
+      await setNotificationState(options.release().id, status)
+      if (status === 'ignored') options.showToast?.(t('release.notification_cancelled'))
       else options.showToast?.(t('release.marked_read'))
       options.onUpdated()
     } catch (e: unknown) {

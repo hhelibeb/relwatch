@@ -3,7 +3,6 @@ import { defineStore } from 'pinia'
 import type {
   ViewMode,
   ReleaseStatusFilter,
-  ReleaseImportanceFilter,
   ReleaseSourceFilter,
   ReleaseFlagFilter,
   ReleaseVersionFilter,
@@ -23,7 +22,6 @@ export const useReleaseFilterStore = defineStore('releaseFilter', () => {
   const search = ref('')
   const viewMode = ref<ViewMode>(initial.viewMode)
   const statusFilter = ref<ReleaseStatusFilter>(initial.statusFilter)
-  const importanceFilter = ref<ReleaseImportanceFilter>(initial.importanceFilter)
   const sourceFilter = ref<ReleaseSourceFilter>(initial.sourceFilter)
   const flagFilter = ref<ReleaseFlagFilter>(initial.flagFilter)
   const versionFilter = ref<ReleaseVersionFilter>(initial.versionFilter)
@@ -50,7 +48,6 @@ export const useReleaseFilterStore = defineStore('releaseFilter', () => {
     runWithoutPersist(() => {
       viewMode.value = saved.viewMode
       statusFilter.value = saved.statusFilter
-      importanceFilter.value = saved.importanceFilter
       sourceFilter.value = saved.sourceFilter
       flagFilter.value = saved.flagFilter
       versionFilter.value = saved.versionFilter
@@ -63,7 +60,6 @@ export const useReleaseFilterStore = defineStore('releaseFilter', () => {
     saveReleaseViewState({
       viewMode: viewMode.value,
       statusFilter: statusFilter.value,
-      importanceFilter: importanceFilter.value,
       sourceFilter: sourceFilter.value,
       flagFilter: flagFilter.value,
       versionFilter: versionFilter.value,
@@ -71,7 +67,7 @@ export const useReleaseFilterStore = defineStore('releaseFilter', () => {
   }
 
   watch(
-    [viewMode, statusFilter, importanceFilter, sourceFilter, flagFilter, versionFilter],
+    [viewMode, statusFilter, sourceFilter, flagFilter, versionFilter],
     () => persistViewState(),
     { flush: 'sync' },
   )
@@ -131,7 +127,6 @@ export const useReleaseFilterStore = defineStore('releaseFilter', () => {
     search,
     viewMode,
     statusFilter,
-    importanceFilter,
     sourceFilter,
     flagFilter,
     versionFilter,

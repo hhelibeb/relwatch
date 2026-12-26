@@ -660,9 +660,9 @@ describe('App.vue — Poll 轮询', () => {
 describe('App.vue — 版本统计 computed', () => {
   it('unreadReleaseCounts 按 repo 统计未读（owner/repo 统一小写）', async () => {
     vi.mocked(getReleaseCatalog).mockResolvedValue([
-      { id: 1, source_type: 'github', owner: 'Tauri-Apps', repo: 'Tauri', notification_status: 'pending', snooze_until: null } as never,
-      { id: 2, source_type: 'github', owner: 'Tauri-Apps', repo: 'Tauri', notification_status: 'pending', snooze_until: null } as never,
-      { id: 3, source_type: 'github', owner: 'vuejs', repo: 'core', notification_status: 'clicked', snooze_until: null } as never,
+      { id: 1, source_type: 'github', owner: 'Tauri-Apps', repo: 'Tauri', notification_status: 'pending' } as never,
+      { id: 2, source_type: 'github', owner: 'Tauri-Apps', repo: 'Tauri', notification_status: 'pending' } as never,
+      { id: 3, source_type: 'github', owner: 'vuejs', repo: 'core', notification_status: 'clicked' } as never,
     ])
 
     const wrapper = await mountRealApp()
@@ -679,7 +679,7 @@ describe('App.vue — 版本统计 computed', () => {
       { id: 42, source_type: 'github', owner: 'Tauri-Apps', repo: 'Tauri', muted: true } as never,
     ])
     vi.mocked(getReleaseCatalog).mockResolvedValue([
-      { id: 1, source_type: 'github', owner: 'Tauri-Apps', repo: 'Tauri', notification_status: 'pending', snooze_until: null } as never,
+      { id: 1, source_type: 'github', owner: 'Tauri-Apps', repo: 'Tauri', notification_status: 'pending' } as never,
     ])
 
     const wrapper = await mountRealApp()
@@ -713,7 +713,6 @@ describe('App.vue — 版本统计 computed', () => {
         owner: 'tauri-apps',
         repo: 'tauri',
         notification_status: 'pending',
-        snooze_until: null,
       })) as never,
     )
 

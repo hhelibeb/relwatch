@@ -74,7 +74,6 @@ const sourceSearch = ref('')
 const videoKinds = ref<string[]>([...(props.rule?.conditions.video_kinds ?? [])])
 const excludePrerelease = ref(props.rule?.conditions.exclude_prerelease ?? false)
 const versionBumps = ref<string[]>([...(props.rule?.conditions.version_bumps ?? [])])
-const minImportance = ref<string>(props.rule?.conditions.min_importance ?? '')
 const titleKeywordsText = ref((props.rule?.conditions.title_keywords ?? []).join(', '))
 const excludeKeywordsText = ref((props.rule?.conditions.exclude_keywords ?? []).join(', '))
 const preservedHfPipelineTags = [...(props.rule?.conditions.hf_pipeline_tags ?? [])]
@@ -117,7 +116,6 @@ function hasInitialFilters(): boolean {
     (c.video_kinds?.length ?? 0) > 0 ||
     Boolean(c.exclude_prerelease) ||
     (c.version_bumps?.length ?? 0) > 0 ||
-    Boolean(c.min_importance) ||
     (c.title_keywords?.length ?? 0) > 0 ||
     (c.exclude_keywords?.length ?? 0) > 0
   )
@@ -144,12 +142,6 @@ const showVideoFilter = computed(
   () => effectiveSourceTypes.value.has('youtube') || effectiveSourceTypes.value.has('bilibili'),
 )
 const showGithubFilter = computed(() => effectiveSourceTypes.value.has('github'))
-const showImportanceFilter = computed(
-  () =>
-    effectiveSourceTypes.value.has('github') ||
-    effectiveSourceTypes.value.has('huggingface') ||
-    effectiveSourceTypes.value.has('rss'),
-)
 
 const sourceById = computed(() => new Map(props.sources.map((s) => [s.id, s])))
 
@@ -285,9 +277,6 @@ const filtersSummary = computed(() => {
   if (showGithubFilter.value && versionBumps.value.length > 0) {
     parts.push(versionBumps.value.join('/'))
   }
-  if (showImportanceFilter.value && minImportance.value) {
-    parts.push(minImportance.value === '大' ? t('automation.importance_high') : t('automation.importance_mid'))
-  }
   const titleKw = splitKeywords(titleKeywordsText.value)
   if (titleKw.length > 0) {
     parts.push(t('automation.filters_keywords_count', String(titleKw.length)))
@@ -396,7 +385,6 @@ function buildPayload(): AutomationRuleInput {
       exclude_prerelease: showGithubFilter.value ? excludePrerelease.value : false,
       version_bumps: showGithubFilter.value ? [...versionBumps.value] : [],
       video_kinds: showVideoFilter.value ? [...videoKinds.value] : [],
-      min_importance: showImportanceFilter.value && minImportance.value ? minImportance.value : null,
       hf_pipeline_tags: effectiveSourceTypes.value.has('huggingface')
         ? [...preservedHfPipelineTags]
         : [],
@@ -629,18 +617,6 @@ onMounted(async () => {
                 </label>
               </div>
             </template>
-
-            <div v-if="showImportanceFilter" class="auto-field-row">
-              <div class="auto-field-head">
-                <label class="auto-label">{{ t('automation.field_min_importance') }}</label>
-                <span class="auto-hint">{{ t('automation.importance_hint') }}</span>
-              </div>
-              <select v-model="minImportance" class="select-input auto-select">
-                <option value="">{{ t('automation.importance_any') }}</option>
-                <option value="中">{{ t('automation.importance_mid') }}</option>
-                <option value="大">{{ t('automation.importance_high') }}</option>
-              </select>
-            </div>
 
             <div class="auto-field-grid">
               <div class="auto-field-row">

@@ -8,9 +8,9 @@ import ReleaseStandardCardBody from './release/ReleaseStandardCardBody.vue'
 import { type NotificationStatus, type ReleaseInfo, setNotificationState, deleteRelease } from '../api/releases'
 import { openReleaseUrl, copyTextToClipboard } from '../api/client'
 import { t, getLocale } from '../i18n'
-import { formatDate, formatDateNoSeconds, formatDateShort, isReadStatus, isUnreadStatus, statusClass, statusLabel, tokenizeQuery, SNOOZE_MINUTES, type BodyIndex } from '../utils'
+import { formatDate, formatDateNoSeconds, formatDateShort, isReadStatus, isUnreadStatus, statusClass, statusLabel, tokenizeQuery, type BodyIndex } from '../utils'
 import { collectQueryRanges, registerHighlightRanges, unregisterHighlightOwner, searchHighlightSupported, extractBodySnippet } from '../utils/searchHighlight'
-import { releaseDisplayTitle, releaseImportanceText, releaseImportanceClass, releaseSourceName, releaseTagOrTitle, canTranslateRelease, releaseTitleRedundant } from '../utils/releaseDisplay'
+import { releaseDisplayTitle, releaseSourceName, releaseTagOrTitle, canTranslateRelease, releaseTitleRedundant } from '../utils/releaseDisplay'
 import { formatCompactCount, formatVideoDuration, formatViewCount, parseVideoMeta, type VideoMeta } from '../utils/releaseMeta'
 import { mediaUrlOrEmpty } from '../utils/imageProxy'
 import { registerCloser, unregisterCloser, isTransientUiInvalidated } from '../composables/contextMenuBus'
@@ -54,7 +54,7 @@ const settingsStore = useSettingsStore()
 const catalog = useCatalogStore()
 const agentStore = useAgentStore()
 
-const { aiEnabled, showImportance, autoReadDetail, showSourceTypeIcons } = storeToRefs(settingsStore)
+const { aiEnabled, autoReadDetail, showSourceTypeIcons } = storeToRefs(settingsStore)
 const { agentEnabled } = storeToRefs(catalog)
 const { panelOpen: agentPanelOpen } = storeToRefs(agentStore)
 
@@ -214,7 +214,7 @@ function buildReleaseMenuItems(onCover = false): AppMenuItem[] {
     { type: 'separator' },
   )
 
-  if (isUnreadStatus(props.release.notification_status, props.release.snooze_until)) {
+  if (isUnreadStatus(props.release.notification_status)) {
     items.push({
       id: 'markRead',
       text: t('release.mark_read'),
@@ -222,23 +222,12 @@ function buildReleaseMenuItems(onCover = false): AppMenuItem[] {
       enabled: !isUpdating.value,
       action: () => updateReleaseStatus(props.release, 'clicked'),
     })
-  }
-  if (isUnreadStatus(props.release.notification_status)) {
     items.push({
       id: 'ignore',
       text: t('release.ignore'),
       iconHref: '/icons.svg#ignore-icon',
       enabled: !isUpdating.value,
       action: () => updateReleaseStatus(props.release, 'ignored'),
-    })
-  }
-  if (isReadStatus(props.release.notification_status)) {
-    items.push({
-      id: 'snooze',
-      text: t('release.snooze'),
-      iconHref: '/icons.svg#bell-icon',
-      enabled: !isUpdating.value,
-      action: () => updateReleaseStatus(props.release, 'snoozed', SNOOZE_MINUTES),
     })
   }
 
@@ -361,8 +350,8 @@ function handleOpenCoverImage() {
   coverLightbox.value = { src, originalUrl }
 }
 
-async function updateReleaseStatus(_release: ReleaseInfo, status: NotificationStatus, minutes?: number) {
-  await updateStatus(status, minutes)
+async function updateReleaseStatus(_release: ReleaseInfo, status: NotificationStatus) {
+  await updateStatus(status)
 }
 
 async function handleGoRelease(release: ReleaseInfo) {
@@ -412,8 +401,7 @@ function hideHfTooltip() {
 }
 
 // ── 源布局与视频元数据 ──
-// isUnread 传入 snooze_until 用于视觉状态（到期即视为未读）；右侧忽略按钮不传 snooze_until，以便未到期时仍可取消提醒
-const isUnread = computed(() => isUnreadStatus(props.release.notification_status, props.release.snooze_until))
+const isUnread = computed(() => isUnreadStatus(props.release.notification_status))
 const isRead = computed(() => isReadStatus(props.release.notification_status))
 const sourceTypeDef = computed(() => getSourceTypeDef(props.release.source_type))
 const sourceTypeIcon = computed(() => sourceTypeDef.value?.icon ?? '/icons.svg#github-mark')
@@ -460,7 +448,7 @@ const youtubeViewTitle = computed(() =>
 // ── 搜索命中高亮 ──
 const cardEl = ref<HTMLElement | null>(null)
 const highlightOwner = {}
-const HIGHLIGHT_SKIP = 'button, time, .status-inline, .release-source-badge, .release-importance-chip, .release-flag-chip, .release-header-right, .release-hit-snippet, .md-code-lang'
+const HIGHLIGHT_SKIP = 'button, time, .status-inline, .release-source-badge, .release-flag-chip, .release-header-right, .release-hit-snippet, .md-code-lang'
 
 function applySearchHighlight() {
   const tokens = tokenizeQuery(props.searchQuery ?? '')
@@ -523,17 +511,14 @@ onUnmounted(() => {
   <div
     ref="cardEl"
     class="release-item"
-    :class="[
-      {
-        'is-prerelease': release.prerelease,
-        'is-unread': isUnread,
-        'is-read': isRead,
-        'release-highlight': props.highlighted,
-        'release-selected': props.selected,
-        'release-checked': props.selectable && props.checked,
-      },
-      showImportance ? releaseImportanceClass(release) : '',
-    ]"
+    :class="{
+      'is-prerelease': release.prerelease,
+      'is-unread': isUnread,
+      'is-read': isRead,
+      'release-highlight': props.highlighted,
+      'release-selected': props.selected,
+      'release-checked': props.selectable && props.checked,
+    }"
     :draggable="agentEnabled && agentPanelOpen && !props.selectable"
     @dragstart="handleDragStart"
     @contextmenu="handleCardContextMenu($event)"
@@ -571,23 +556,11 @@ onUnmounted(() => {
         <span v-if="flagColor" class="release-flag-chip" :style="{ color: flagColor }" :title="flagTitle">
           <svg><use href="/icons.svg#flag-tag-icon" /></svg>
         </span>
-        <span v-if="showImportance && releaseImportanceText(release)" class="release-importance-chip" :class="releaseImportanceClass(release)">
-          {{ releaseImportanceText(release) }}
-        </span>
-        <span v-if="!isRead" class="status-inline" :class="statusClass(release.notification_status, release.snooze_until)">
-          {{ statusLabel(release.notification_status, release.snooze_until) }}
+        <span v-if="!isRead" class="status-inline" :class="statusClass(release.notification_status)">
+          {{ statusLabel(release.notification_status) }}
         </span>
       </div>
       <div class="release-header-right">
-        <span v-if="release.notification_status === 'snoozed' && release.snooze_until && !isUnread" class="release-status-meta">
-          {{ t('release.snooze_until', formatDate(release.snooze_until)) }}
-        </span>
-        <button
-          v-if="isReadStatus(release.notification_status)"
-          class="btn-sm release-snooze-btn"
-          :disabled="isUpdating"
-          @click="updateReleaseStatus(release, 'snoozed', SNOOZE_MINUTES)"
-        >{{ t('release.snooze') }}</button>
         <button
           v-if="isUnreadStatus(release.notification_status)"
           class="btn-sm btn-danger-soft"
@@ -909,23 +882,19 @@ onUnmounted(() => {
 }
 
 @media (hover: hover) {
-  .release-item .release-snooze-btn,
   .release-item :deep(.release-expand-btn) {
     opacity: 0;
     pointer-events: none;
     transition: opacity var(--dur-hover) var(--ease-out) var(--delay-hover-out);
   }
 
-  .release-item:hover .release-snooze-btn,
   .release-item:hover :deep(.release-expand-btn),
-  .release-item:has(:focus-visible) .release-snooze-btn,
   .release-item:has(:focus-visible) :deep(.release-expand-btn) {
     opacity: 1;
     pointer-events: auto;
     transition: opacity var(--dur-hover) var(--ease-out);
   }
 
-  body:has(.release-item:hover) .release-item:not(:hover) .release-snooze-btn,
   body:has(.release-item:hover) .release-item:not(:hover) :deep(.release-expand-btn) {
     transition: opacity calc(var(--dur-hover) / 2) var(--ease-out);
   }

@@ -48,30 +48,6 @@ pub fn bump_between(prev: (u64, u64, u64), cur: (u64, u64, u64)) -> Option<&'sta
     }
 }
 
-pub fn importance_ge(a: &str, b: &str) -> bool {
-    let rank = |s: &str| match s {
-        "大" => 3,
-        "中" => 2,
-        _ => 1,
-    };
-    rank(a) >= rank(b)
-}
-
-pub fn is_release_due(status: &str, snooze_until: Option<&str>) -> bool {
-    if status == "snoozed" {
-        if let Some(until) = snooze_until {
-            if !until.is_empty() {
-                if let Ok(until_time) = chrono::DateTime::parse_from_rfc3339(until) {
-                    if until_time >= chrono::Utc::now() {
-                        return false;
-                    }
-                }
-            }
-        }
-    }
-    true
-}
-
 pub fn failure_log_level(status: u16) -> &'static str {
     if matches!(status, 0 | 401 | 403 | 429) || status >= 500 {
         "WARN"
@@ -103,10 +79,7 @@ mod tests {
     }
 
     #[test]
-    fn importance_and_log_level_rules() {
-        assert!(importance_ge("大", "中"));
-        assert!(importance_ge("中", "中"));
-        assert!(!importance_ge("小", "中"));
+    fn failure_log_level_rules() {
         assert_eq!(failure_log_level(0), "WARN");
         assert_eq!(failure_log_level(429), "WARN");
         assert_eq!(failure_log_level(502), "WARN");

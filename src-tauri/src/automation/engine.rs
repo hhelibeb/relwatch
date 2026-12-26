@@ -105,7 +105,6 @@ pub struct AutomationPreviewItem {
     pub release_name: String,
     pub tag_name: String,
     pub published_at: String,
-    pub ai_importance: Option<String>,
     pub matched: bool,
     pub would_skip_reason: Option<String>,
 }
@@ -171,26 +170,7 @@ pub async fn handle_event(ctx: AutomationRuntimeCtx, event: DomainEvent) {
             }
             // 以 poll 发起时刻快照并随 DomainEvent 传播的 suppress_automation 为唯一判据，
             // 避免在异步事件到达时刻二次读取全局运行态导致双向 TOCTOU 误杀/漏判。
-            handle_release_detected(ctx, poll_kind.as_str(), items, false, suppress_automation)
-                .await;
-        }
-        DomainEvent::ReleaseAiAnalyzed {
-            release_ids,
-            suppress_automation,
-        } => {
-            if release_ids.is_empty() {
-                return;
-            }
-            let items: Vec<DetectedReleaseItem> = release_ids
-                .into_iter()
-                .map(|release_id| DetectedReleaseItem {
-                    release_id,
-                    source_id: 0,
-                    is_first_query: false,
-                    is_latest_in_batch: true,
-                })
-                .collect();
-            handle_release_detected(ctx, "ai_analyzed", items, true, suppress_automation).await;
+            handle_release_detected(ctx, poll_kind.as_str(), items, suppress_automation).await;
         }
     }
 }
@@ -199,7 +179,6 @@ async fn handle_release_detected(
     ctx: AutomationRuntimeCtx,
     trigger_source: &str,
     items: Vec<DetectedReleaseItem>,
-    importance_rules_only: bool,
     recursion_blocked: bool,
 ) {
     let trigger_source_owned = trigger_source.to_string();
@@ -227,10 +206,7 @@ async fn handle_release_detected(
             return Ok((Vec::new(), Vec::new(), false));
         }
 
-        let mut rules = db_auto::list_enabled_rules_for_trigger(conn, TRIGGER_RELEASE_DETECTED)?;
-        if importance_rules_only {
-            rules.retain(|r| r.conditions.min_importance.is_some());
-        }
+        let rules = db_auto::list_enabled_rules_for_trigger(conn, TRIGGER_RELEASE_DETECTED)?;
         if rules.is_empty() {
             return Ok((Vec::new(), Vec::new(), false));
         }
@@ -258,23 +234,6 @@ async fn handle_release_detected(
             for rule in &rules {
                 if !matches_release_conditions(&rule.conditions, &rel) {
                     continue;
-                }
-
-                // 后台摘要补全兜底对已触发条目直接静默跳过，避免产生多余 duplicate 记录。
-                if importance_rules_only {
-                    match db_auto::has_non_skipped_run(conn, rule.id, &dedupe_key) {
-                        Ok(true) => continue,
-                        Ok(false) => {}
-                        Err(e) => {
-                            log::error!(
-                                "automation dedupe check failed (rule={}, release={}): {}",
-                                rule.id,
-                                rel.id,
-                                e
-                            );
-                            continue;
-                        }
-                    }
                 }
 
                 if recursion_blocked {
@@ -708,7 +667,6 @@ pub async fn preview_rule(
                 release_name: rel.release_name.clone(),
                 tag_name: rel.tag_name.clone(),
                 published_at: rel.published_at.clone(),
-                ai_importance: rel.ai_importance.clone(),
                 matched,
                 would_skip_reason,
             });
@@ -1010,61 +968,6 @@ mod tests {
             Some("recursion_blocked")
         );
         assert_eq!(page.items[0].trigger_source, "local_api_poll");
-    }
-
-    #[tokio::test]
-    async fn handle_event_blocks_suppressed_ai_analyzed_event() {
-        let pool = init_memory_pool().unwrap();
-        let (_src_id, rel_id) = seed_youtube_release(&pool);
-        {
-            let conn = pool.get().unwrap();
-            db::releases::set_ai_summary(&conn, rel_id, "summary", "大").unwrap();
-        }
-        let conn = pool.get().unwrap();
-        let rule = create_rule(
-            &conn,
-            &AutomationRuleInput {
-                name: "High Imp".to_string(),
-                enabled: true,
-                trigger_type: TRIGGER_RELEASE_DETECTED.to_string(),
-                conditions: AutomationConditions {
-                    min_importance: Some("大".to_string()),
-                    ..Default::default()
-                },
-                action_type: ACTION_RUN_AGENT.to_string(),
-                action_config: RunAgentActionConfig {
-                    skill_path: None,
-                    instruction: "Analyze".to_string(),
-                    model: None,
-                    session_strategy: SESSION_STRATEGY_PER_TRIGGER.to_string(),
-                    notify_on_finish: false,
-                    notify_only_on_failure: false,
-                },
-                guards: AutomationGuards::default(),
-            },
-        )
-        .unwrap();
-        drop(conn);
-
-        let ctx = make_ctx(pool.clone());
-        handle_event(
-            ctx,
-            DomainEvent::ReleaseAiAnalyzed {
-                release_ids: vec![rel_id],
-                suppress_automation: true,
-            },
-        )
-        .await;
-
-        let conn = pool.get().unwrap();
-        let page = list_automation_runs(&conn, &AutomationRunFilter::default()).unwrap();
-        assert_eq!(page.total, 1);
-        assert_eq!(page.items[0].rule_id, rule.id);
-        assert_eq!(page.items[0].status, "skipped");
-        assert_eq!(
-            page.items[0].skip_reason.as_deref(),
-            Some("recursion_blocked")
-        );
     }
 
     #[tokio::test]

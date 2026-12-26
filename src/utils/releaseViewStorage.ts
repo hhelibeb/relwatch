@@ -1,7 +1,6 @@
 import type {
   ViewMode,
   ReleaseStatusFilter,
-  ReleaseImportanceFilter,
   ReleaseSourceFilter,
   ReleaseFlagFilter,
   ReleaseVersionFilter,
@@ -11,7 +10,6 @@ import { sourceTypeDefs } from '../api/source-registry'
 export interface ReleaseViewState {
   viewMode: ViewMode
   statusFilter: ReleaseStatusFilter
-  importanceFilter: ReleaseImportanceFilter
   sourceFilter: ReleaseSourceFilter
   flagFilter: ReleaseFlagFilter
   versionFilter: ReleaseVersionFilter
@@ -25,7 +23,6 @@ const SOURCE_FILTERS: readonly ReleaseSourceFilter[] = ['all', ...sourceTypeDefs
 export const defaultReleaseViewState: ReleaseViewState = {
   viewMode: 'simple',
   statusFilter: 'all',
-  importanceFilter: 'all',
   sourceFilter: 'all',
   flagFilter: 'all',
   versionFilter: 'all',
@@ -49,7 +46,6 @@ export function loadReleaseViewState(): ReleaseViewState {
   return {
     viewMode: pick(v.viewMode, ['simple', 'aggregated', 'calendar'] as const, 'simple'),
     statusFilter: pick(v.statusFilter, ['all', 'unread', 'read'] as const, 'all'),
-    importanceFilter: pick(v.importanceFilter, ['all', '大', '中', '小'] as const, 'all'),
     sourceFilter: pick(v.sourceFilter, SOURCE_FILTERS, 'all'),
     flagFilter: pick(v.flagFilter, ['all', 'flagged', 'unflagged', 1, 2, 3, 4, 5, 6] as const, 'all'),
     versionFilter: pick(v.versionFilter, ['all', 'major', 'minor', 'patch', 'prerelease'] as const, 'all'),

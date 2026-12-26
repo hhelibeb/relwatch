@@ -72,10 +72,9 @@ const emit = defineEmits<{
 const ui = useUiStore()
 const settingsStore = useSettingsStore()
 const filterStore = useReleaseFilterStore()
-const { showImportance, autoReadDetail } = storeToRefs(settingsStore)
+const { autoReadDetail } = storeToRefs(settingsStore)
 const {
   viewMode,
-  importanceFilter,
   sourceFilter,
   flagFilter,
   versionFilter,
@@ -143,7 +142,6 @@ async function doFocusTarget(targetId: number) {
   filterStore.runWithoutPersist(() => {
     releaseSearch.value = ''
     statusFilter.value = 'all'
-    importanceFilter.value = 'all'
     sourceFilter.value = 'all'
     flagFilter.value = 'all'
     versionFilter.value = 'all'
@@ -177,7 +175,6 @@ watch(() => props.releases, consumeFocusIfPending, { flush: 'post' })
 const hasActiveFilter = computed(() =>
   releaseSearch.value.trim() !== ''
   || statusFilter.value !== 'all'
-  || (showImportance.value && importanceFilter.value !== 'all')
   || sourceFilter.value !== 'all'
   || flagFilter.value !== 'all'
   || versionFilter.value !== 'all',
@@ -191,7 +188,6 @@ function clearSearch() {
 
 function clearFilters() {
   statusFilter.value = 'all'
-  importanceFilter.value = 'all'
   sourceFilter.value = 'all'
   flagFilter.value = 'all'
   versionFilter.value = 'all'
@@ -217,12 +213,9 @@ const filteredReleases = computed(() => {
     list = picked.map((i) => list[i])
   }
   if (statusFilter.value === 'unread') {
-    list = list.filter((release) => isUnreadStatus(release.notification_status, release.snooze_until))
+    list = list.filter((release) => isUnreadStatus(release.notification_status))
   } else if (statusFilter.value === 'read') {
     list = list.filter((release) => isReadStatus(release.notification_status))
-  }
-  if (showImportance.value && importanceFilter.value !== 'all') {
-    list = list.filter((release) => release.ai_importance === importanceFilter.value)
   }
   if (sourceFilter.value !== 'all') {
     list = list.filter((release) => release.source_type === sourceFilter.value)
@@ -349,7 +342,7 @@ const visibleSelectionReleases = computed<ReleaseInfo[]>(() => {
 
 const unreadInViewIds = computed(() =>
   filteredReleases.value
-    .filter((r) => isUnreadStatus(r.notification_status, r.snooze_until))
+    .filter((r) => isUnreadStatus(r.notification_status))
     .map((r) => r.id),
 )
 
@@ -537,7 +530,6 @@ onUnmounted(() => document.removeEventListener('click', closeFlagPopover))
       ref="searchBar"
       v-model="releaseSearch"
       v-model:status-filter="statusFilter"
-      v-model:importance-filter="importanceFilter"
       v-model:source-filter="sourceFilter"
       v-model:view-mode="viewMode"
       v-model:flag-filter="flagFilter"

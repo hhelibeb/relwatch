@@ -209,36 +209,25 @@ export function logLevelClass(level: string): string {
   }
 }
 
-export function statusLabel(status: string, snoozeUntil?: string | null): string {
-  if (isUnreadStatus(status, snoozeUntil)) return t('status.pending')
-  if (status === 'snoozed') return t('status.snoozed')
+export function statusLabel(status: string): string {
+  if (isUnreadStatus(status)) return t('status.pending')
   if (isReadStatus(status)) return t('status.viewed')
   return status
 }
 
-export function statusClass(status: string, snoozeUntil?: string | null): string {
-  if (isUnreadStatus(status, snoozeUntil)) return 'status-unread'
-  if (status === 'snoozed') return 'status-snoozed'
+export function statusClass(status: string): string {
+  if (isUnreadStatus(status)) return 'status-unread'
   if (isReadStatus(status)) return 'status-read'
   return 'status-unknown'
 }
 
-export function isUnreadStatus(status: string, snoozeUntil?: string | null): boolean {
-  if (status === 'snoozed' && snoozeUntil) {
-    const until = new Date(snoozeUntil).getTime()
-    if (!isNaN(until) && until > Date.now()) {
-      return false
-    }
-  }
-  return status === 'pending' || status === 'snoozed'
+export function isUnreadStatus(status: string): boolean {
+  return status === 'pending'
 }
 
 export function isReadStatus(status: string): boolean {
   return status === 'clicked' || status === 'ignored'
 }
-
-/** 「稍后提醒」时长：卡片与详情弹窗共用，免两处各写一份 24 * 60。 */
-export const SNOOZE_MINUTES = 24 * 60
 
 /** 打开版本详情时自动标为已读的模式（设置页「常规」）：
  *  off = 不自动标记；open = 仅从列表点击打开时；navigate = 打开与 ←/→ 翻页都标记。 */

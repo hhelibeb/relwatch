@@ -127,7 +127,7 @@ describe('StatsDevPanel', () => {
     const labels = new Set([...labelBlock.matchAll(/'([^']+)'\s*:/g)].map(m => m[1]))
 
     const usageSrc = readFileSync(resolve(root, 'src/composables/useUsageTracking.ts'), 'utf-8')
-    const legacyBlock = usageSrc.match(/export type LegacyUsageEventKey\s*=([^\r\n]+)/)?.[1] ?? ''
+    const legacyBlock = usageSrc.match(/export type LegacyUsageEventKey\s*=([\s\S]*?)(?:\r?\n\r?\n|\r?\nexport\b)/)?.[1] ?? ''
     const legacyKeys = new Set([...legacyBlock.matchAll(/'([^']+)'/g)].map(m => m[1]))
 
     const discovered = new Set<string>()

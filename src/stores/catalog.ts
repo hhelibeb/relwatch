@@ -34,7 +34,7 @@ export const useCatalogStore = defineStore('catalog', () => {
   const unreadReleaseCounts = computed<Record<string, number>>(() => {
     const counts: Record<string, number> = {}
     for (const release of releases.value) {
-      if (!isUnreadStatus(release.notification_status, release.snooze_until)) continue
+      if (!isUnreadStatus(release.notification_status)) continue
       const key = sourceRepoKey(release.source_type, release.owner, release.repo)
       counts[key] = (counts[key] || 0) + 1
     }

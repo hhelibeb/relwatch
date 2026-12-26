@@ -136,7 +136,7 @@ describe('getReleaseSearchBodiesByIds', () => {
 })
 
 describe('setNotificationState', () => {
-  it('标记为 clicked 仅传 releaseId 和 status', async () => {
+  it('标记为 clicked 传 releaseId 和 status', async () => {
     vi.mocked(invokeI18nFn).mockResolvedValue(undefined)
 
     await setNotificationState(1, 'clicked')
@@ -144,26 +144,10 @@ describe('setNotificationState', () => {
     expect(invokeI18nFn).toHaveBeenCalledTimes(1)
   })
 
-  it('标记为 snoozed 时附带 snoozeMinutes', async () => {
-    vi.mocked(invokeI18nFn).mockResolvedValue(undefined)
-
-    await setNotificationState(2, 'snoozed', 1440)
-
-    expect(invokeI18nFn).toHaveBeenCalledTimes(1)
-  })
-
-  it('标记为 ignored 不传 snoozeMinutes', async () => {
+  it('标记为 ignored 传 releaseId 和 status', async () => {
     vi.mocked(invokeI18nFn).mockResolvedValue(undefined)
 
     await setNotificationState(3, 'ignored')
-
-    expect(invokeI18nFn).toHaveBeenCalledTimes(1)
-  })
-
-  it('snoozeMinutes 为 0 时仍传递', async () => {
-    vi.mocked(invokeI18nFn).mockResolvedValue(undefined)
-
-    await setNotificationState(4, 'snoozed', 0)
 
     expect(invokeI18nFn).toHaveBeenCalledTimes(1)
   })
@@ -194,7 +178,7 @@ describe('batch release APIs', () => {
     vi.mocked(commands.markSourceReleasesRead).mockResolvedValue(3)
 
     expect(await batchUpdateReleaseStatus([1, 2], 'clicked')).toBe(2)
-    expect(commands.batchUpdateReleaseStatus).toHaveBeenCalledWith([1, 2], 'clicked', null)
+    expect(commands.batchUpdateReleaseStatus).toHaveBeenCalledWith([1, 2], 'clicked')
 
     expect(await batchSetReleaseFlag([1, 2], 4)).toBe(2)
     expect(commands.batchSetReleaseFlag).toHaveBeenCalledWith([1, 2], 4)

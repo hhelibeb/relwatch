@@ -167,29 +167,12 @@ pub(crate) fn notification_title(owner: &str, repo: &str) -> String {
 }
 
 /// 通知正文：`tag - name`；tag 为空（视频源 videoId/bvid 对用户无意义，标题即正文）时
-/// 仅显示 name。带重要度时按当前界面语言追加本地化 label。
-pub(crate) fn notification_body(
-    tag: &str,
-    name: &str,
-    importance: Option<&str>,
-    locale: &str,
-) -> String {
-    let base = if tag.is_empty() {
+/// 仅显示 name。
+pub(crate) fn notification_body(tag: &str, name: &str) -> String {
+    if tag.is_empty() {
         name.to_string()
     } else {
         format!("{} - {}", tag, name)
-    };
-    match importance {
-        Some(imp) => {
-            let key = match imp {
-                "大" | "high" => "notify.importance_high",
-                "中" | "medium" => "notify.importance_medium",
-                _ => "notify.importance_low",
-            };
-            let label = crate::i18n::translate(key, locale);
-            format!("{}  |  {}", base, label)
-        }
-        None => base,
     }
 }
 
@@ -201,7 +184,6 @@ pub(crate) fn notification_body(
 pub(crate) enum NotificationAction {
     Go,
     Ignore,
-    Snooze,
 }
 
 #[cfg_attr(
@@ -221,35 +203,21 @@ pub(crate) fn handle_notification_action(
         let rel = crate::db::releases::get_release(&conn, release_id)
             .ok()
             .flatten();
-        let (status, snooze_until, key, unknown_key, usage_key) = match action {
+        let (status, key, unknown_key, usage_key) = match action {
             NotificationAction::Go => (
                 "clicked",
-                None,
                 "release.go",
                 "release.go_unknown",
                 "notify.go",
             ),
             NotificationAction::Ignore => (
                 "ignored",
-                None,
                 "release.ignored",
                 "release.ignored_unknown",
                 "notify.ignore",
             ),
-            NotificationAction::Snooze => (
-                "snoozed",
-                Some((chrono::Utc::now() + chrono::Duration::hours(24)).to_rfc3339()),
-                "release.snoozed",
-                "release.snoozed_unknown",
-                "notify.snooze",
-            ),
         };
-        let _ = crate::db::releases::set_notification_state(
-            &conn,
-            release_id,
-            status,
-            snooze_until.as_deref(),
-        );
+        let _ = crate::db::releases::set_notification_state(&conn, release_id, status);
         crate::db::usage::record_event_buffered(&state.db, usage_key);
         crate::source::write_release_log(
             &conn,
@@ -283,10 +251,8 @@ pub(crate) fn handle_notification_action(
 pub(crate) fn parse_win_action(action: &str) -> Option<(NotificationAction, i64)> {
     let (kind, rest) = if let Some(rest) = action.strip_prefix("go:") {
         (NotificationAction::Go, rest)
-    } else if let Some(rest) = action.strip_prefix("ignore:") {
-        (NotificationAction::Ignore, rest)
     } else {
-        (NotificationAction::Snooze, action.strip_prefix("snooze:")?)
+        (NotificationAction::Ignore, action.strip_prefix("ignore:")?)
     };
     Some((kind, rest.parse().unwrap_or(0)))
 }
@@ -352,7 +318,6 @@ mod inner {
         repo: String,
         tag: String,
         name: String,
-        importance: Option<String>,
     ) {
         ensure_com();
         let app_handle = app.clone();
@@ -362,16 +327,14 @@ mod inner {
         let result = (|| -> Result<(), Box<dyn std::error::Error>> {
             let locale = crate::notify::current_app_locale(app);
             let title = crate::notify::notification_title(&owner, &repo);
-            let body = crate::notify::notification_body(&tag, &name, importance.as_deref(), &locale);
+            let body = crate::notify::notification_body(&tag, &name);
             let go_label = crate::i18n::translate("notify.action_go", &locale);
             let ignore_label = crate::i18n::translate("notify.action_ignore", &locale);
-            let snooze_label = crate::i18n::translate("notify.action_snooze", &locale);
             let toast = Toast::new(crate::notify::WINDOWS_AUMID)
                 .title(&title)
                 .text1(&body)
                 .add_button(&go_label, &format!("go:{}", rid))
                 .add_button(&ignore_label, &format!("ignore:{}", rid))
-                .add_button(&snooze_label, &format!("snooze:{}", rid))
                 .on_activated(move |action| {
                     log::info!("通知回调: {:?}", action);
                     match action.as_deref() {
@@ -448,15 +411,13 @@ mod inner {
         repo: String,
         tag: String,
         name: String,
-        importance: Option<String>,
     ) {
         let locale = crate::notify::current_app_locale(app);
         let title = crate::notify::notification_title(&owner, &repo);
-        let body = crate::notify::notification_body(&tag, &name, importance.as_deref(), &locale);
+        let body = crate::notify::notification_body(&tag, &name);
         let open_label = crate::i18n::translate("notify.action_open", &locale);
         let go_label = crate::i18n::translate("notify.action_go", &locale);
         let ignore_label = crate::i18n::translate("notify.action_ignore", &locale);
-        let snooze_label = crate::i18n::translate("notify.action_snooze", &locale);
 
         let handle = match notify_rust::Notification::new()
             .summary(&title)
@@ -468,7 +429,6 @@ mod inner {
             .action("default", &open_label)
             .action("go", &go_label)
             .action("ignore", &ignore_label)
-            .action("snooze", &snooze_label)
             .show()
         {
             Ok(h) => h,
@@ -502,12 +462,6 @@ mod inner {
                     "ignore" => crate::notify::handle_notification_action(
                         &app,
                         crate::notify::NotificationAction::Ignore,
-                        rid,
-                        &go_url,
-                    ),
-                    "snooze" => crate::notify::handle_notification_action(
-                        &app,
-                        crate::notify::NotificationAction::Snooze,
                         rid,
                         &go_url,
                     ),
@@ -566,7 +520,7 @@ mod inner {
     /// 使用 osascript display notification 发送 macOS 通知。
     ///
     /// 注意: osascript 不支持动作按钮，因此与 Windows/Linux 不同，
-    /// 本实现不包含「前往」「忽略」「稍后提醒」按钮。
+    /// 本实现不包含「前往」「忽略」按钮。
     /// TODO: 未来可改用 UNUserNotificationCenter 或 notify-rust 以获得按钮支持。
     #[allow(clippy::too_many_arguments)]
     pub fn send_release_notification(
@@ -577,7 +531,6 @@ mod inner {
         repo: String,
         tag: String,
         name: String,
-        importance: Option<String>,
     ) {
         use std::process::Command;
 
@@ -588,9 +541,8 @@ mod inner {
                 .replace('\r', " ")
         }
 
-        let locale = crate::notify::current_app_locale(app);
         let title = crate::notify::notification_title(&owner, &repo);
-        let body = crate::notify::notification_body(&tag, &name, importance.as_deref(), &locale);
+        let body = crate::notify::notification_body(&tag, &name);
 
         let script = format!(
             r#"display notification "{}" with title "{}" subtitle "RelWatch""#,
@@ -661,7 +613,6 @@ mod inner {
         _repo: String,
         _tag: String,
         _name: String,
-        _importance: Option<String>,
     ) {
         log::info!("通知: 当前平台不支持桌面通知");
     }
@@ -714,12 +665,11 @@ pub fn send_test_notification(app: &tauri::AppHandle) {
     let repo = r.repo.clone();
     let tag = r.tag_name.clone();
     let name = r.release_name.clone();
-    let importance = r.ai_importance.clone();
     let rid = r.id;
     drop(conn);
 
     log::info!("发送测试通知: id={} {}/{} {}", rid, owner, repo, tag);
-    send_release_notification(app, rid, html_url, owner, repo, tag, name, importance);
+    send_release_notification(app, rid, html_url, owner, repo, tag, name);
 }
 
 #[cfg(test)]
@@ -739,63 +689,14 @@ mod tests {
     }
 
     #[test]
-    fn notification_body_without_importance() {
-        assert_eq!(notification_body("v1.0.0", "Release v1", None, "zh-CN"), "v1.0.0 - Release v1");
+    fn notification_body_with_tag() {
+        assert_eq!(notification_body("v1.0.0", "Release v1"), "v1.0.0 - Release v1");
     }
 
     #[test]
     fn notification_body_empty_tag_name_only() {
         // 视频源 tag（videoId/bvid）无意义 → 正文仅显示视频标题
-        assert_eq!(notification_body("", "视频标题", None, "zh-CN"), "视频标题");
-    }
-
-    #[test]
-    fn notification_body_empty_tag_with_importance() {
-        assert_eq!(
-            notification_body("", "视频标题", Some("大"), "zh-CN"),
-            "视频标题  |  重要度: 🔴 大"
-        );
-    }
-
-    #[test]
-    fn notification_body_importance_high() {
-        assert_eq!(
-            notification_body("v1.0.0", "Release v1", Some("大"), "zh-CN"),
-            "v1.0.0 - Release v1  |  重要度: 🔴 大"
-        );
-        assert_eq!(
-            notification_body("v1.0.0", "Release v1", Some("大"), "en-US"),
-            "v1.0.0 - Release v1  |  Importance: 🔴 High"
-        );
-    }
-
-    #[test]
-    fn notification_body_importance_medium() {
-        assert_eq!(
-            notification_body("v1.0.0", "Release v1", Some("中"), "zh-CN"),
-            "v1.0.0 - Release v1  |  重要度: 🟡 中"
-        );
-        assert_eq!(
-            notification_body("v1.0.0", "Release v1", Some("中"), "en-US"),
-            "v1.0.0 - Release v1  |  Importance: 🟡 Medium"
-        );
-    }
-
-    #[test]
-    fn notification_body_importance_low_and_unknown_fallback() {
-        assert_eq!(
-            notification_body("v1.0.0", "Release v1", Some("小"), "zh-CN"),
-            "v1.0.0 - Release v1  |  重要度: 🟢 小"
-        );
-        assert_eq!(
-            notification_body("v1.0.0", "Release v1", Some("小"), "en-US"),
-            "v1.0.0 - Release v1  |  Importance: 🟢 Low"
-        );
-        // 未知重要度值兜底为“小”
-        assert_eq!(
-            notification_body("v1.0.0", "Release v1", Some("未知"), "zh-CN"),
-            "v1.0.0 - Release v1  |  重要度: 🟢 小"
-        );
+        assert_eq!(notification_body("", "视频标题"), "视频标题");
     }
 
     #[test]
@@ -821,13 +722,13 @@ mod tests {
     #[test]
     fn notification_body_escapes_nothing_but_keeps_empty_fields() {
         // tag/name 为空时保留占位格式（不 panic、不吞字段）；tag 空则仅显示 name
-        assert_eq!(notification_body("", "", None, "zh-CN"), "");
-        assert_eq!(notification_body("", "Release v1", None, "zh-CN"), "Release v1");
-        assert_eq!(notification_body("v1.0.0", "", None, "zh-CN"), "v1.0.0 - ");
+        assert_eq!(notification_body("", ""), "");
+        assert_eq!(notification_body("", "Release v1"), "Release v1");
+        assert_eq!(notification_body("v1.0.0", ""), "v1.0.0 - ");
     }
 
     #[test]
-    fn parse_win_action_go_ignore_snooze() {
+    fn parse_win_action_go_and_ignore() {
         assert_eq!(
             parse_win_action("go:42"),
             Some((NotificationAction::Go, 42))
@@ -836,10 +737,7 @@ mod tests {
             parse_win_action("ignore:7"),
             Some((NotificationAction::Ignore, 7))
         );
-        assert_eq!(
-            parse_win_action("snooze:99"),
-            Some((NotificationAction::Snooze, 99))
-        );
+        assert_eq!(parse_win_action("snooze:99"), None);
     }
 
     #[test]

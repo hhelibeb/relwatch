@@ -88,7 +88,6 @@ function sampleRule(overrides: Partial<AutomationRule> = {}): AutomationRule {
       exclude_prerelease: false,
       version_bumps: [],
       video_kinds: ['video'],
-      min_importance: null,
       hf_pipeline_tags: [],
     },
     action_type: 'run_agent',
@@ -211,7 +210,6 @@ describe('automation feature', () => {
         exclude_prerelease: false,
         version_bumps: [],
         video_kinds: [],
-        min_importance: null,
         hf_pipeline_tags: ['text-generation'],
       },
     })
@@ -281,7 +279,6 @@ describe('automation feature', () => {
             exclude_prerelease: true,
             version_bumps: ['major'],
             video_kinds: [],
-            min_importance: null,
             hf_pipeline_tags: [],
           },
         }),

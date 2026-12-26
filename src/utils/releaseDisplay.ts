@@ -1,4 +1,3 @@
-import { t } from '../i18n'
 import type { ReleaseInfo } from '../api/releases'
 import { getSourceTypeDef } from '../api/source-registry'
 
@@ -61,25 +60,6 @@ function normalizeTitleKey(title: string): string {
     .replace(/\s*(?:"[^"]*"|'[^']*'|\u201c[^\u201d]*\u201d|\u300c[^\u300d]*\u300d)\s*$/, '')
     .replace(/^v(?=\d)/, '')
     .trim()
-}
-
-/** ai_importance 存的是中文枚举（大/中/小），展示时映射到 i18n 文案，兼容英文界面。 */
-export function releaseImportanceText(release: ReleaseInfo): string {
-  switch (release.ai_importance) {
-    case '大': return t('release.importance_high')
-    case '中': return t('release.importance_medium')
-    case '小': return t('release.importance_low')
-    default: return ''
-  }
-}
-
-export function releaseImportanceClass(release: ReleaseInfo): string {
-  switch (release.ai_importance) {
-    case '大': return 'release-importance-high'
-    case '中': return 'release-importance-medium'
-    case '小': return 'release-importance-low'
-    default: return ''
-  }
 }
 
 /** 「翻译」可用基础条件（卡片与弹窗共用）：有原文、无译文、源类型支持 AI、AI 已启用。

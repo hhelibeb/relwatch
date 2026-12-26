@@ -17,10 +17,10 @@ export const commands = {
 	getReleaseDetail: (releaseId: number) => __TAURI_INVOKE<ReleaseInfo>("get_release_detail", { releaseId }),
 	getReleaseSearchBodies: (beforeId: number, maxChars: number) => __TAURI_INVOKE<ReleaseSearchBody[]>("get_release_search_bodies", { beforeId, maxChars }),
 	getReleaseSearchBodiesByIds: (ids: number[]) => __TAURI_INVOKE<ReleaseSearchBody[]>("get_release_search_bodies_by_ids", { ids }),
-	setNotificationState: (releaseId: number, status: string, snoozeMinutes: number | null) => __TAURI_INVOKE<null>("set_notification_state", { releaseId, status, snoozeMinutes }),
+	setNotificationState: (releaseId: number, status: string) => __TAURI_INVOKE<null>("set_notification_state", { releaseId, status }),
 	setReleaseFlag: (releaseId: number, flag: number) => __TAURI_INVOKE<null>("set_release_flag", { releaseId, flag }),
 	deleteRelease: (releaseId: number) => __TAURI_INVOKE<null>("delete_release", { releaseId }),
-	batchUpdateReleaseStatus: (releaseIds: number[], status: string, snoozeMinutes: number | null) => __TAURI_INVOKE<number>("batch_update_release_status", { releaseIds, status, snoozeMinutes }),
+	batchUpdateReleaseStatus: (releaseIds: number[], status: string) => __TAURI_INVOKE<number>("batch_update_release_status", { releaseIds, status }),
 	batchSetReleaseFlag: (releaseIds: number[], flag: number) => __TAURI_INVOKE<number>("batch_set_release_flag", { releaseIds, flag }),
 	batchDeleteReleases: (releaseIds: number[]) => __TAURI_INVOKE<number>("batch_delete_releases", { releaseIds }),
 	markSourceReleasesRead: (sourceId: number) => __TAURI_INVOKE<number>("mark_source_releases_read", { sourceId }),
@@ -496,7 +496,6 @@ export type AppSettings = {
 	deepseek_api_key_set: boolean,
 	deepseek_proxy_bypass: boolean,
 	deepseek_prompt: string,
-	deepseek_min_importance: string,
 	deepseek_translate_release: boolean,
 	/**  AI 翻译目标语言：`auto`（默认，跟随界面语言）或显式语言码（`zh-CN`/`zh-TW`/`en-US`/`ja-JP`/`ko-KR`/`fr-FR`/`de-DE`/`es-ES`）。 */
 	deepseek_translate_target_lang: string,
@@ -510,17 +509,11 @@ export type AppSettings = {
 	/**  界面缩放百分比（80–150，100 = 默认），应用为 WebView 页面缩放（set_zoom）。 */
 	font_scale: number,
 	show_source_type_icons: boolean,
-	/**
-	 *  是否显示 AI 重要度（大/中/小）徽标与筛选（默认关闭）：仅控制 UI 展示，
-	 *  不影响 ai_importance 的生成与「按重要度通知」阈值逻辑。
-	 */
-	show_importance: boolean,
 	enable_usage_stats: boolean,
 	/**
 	 *  自动标为已读的档位：`open`（默认：从列表打开详情弹窗时）/ `navigate`（打开与 ←/→ 翻页
 	 *  都标记）/ `off`（不自动标记，打开发布页也不标）。未知值按 `off` 处理
-	 *  （见 `db::settings::normalize_auto_read_detail`）。仅改写未读条目，已读/已忽略/
-	 *  未到期的稍后提醒不动。
+	 *  （见 `db::settings::normalize_auto_read_detail`）。仅改写未读条目，已读/已忽略不动。
 	 */
 	auto_read_detail: string,
 	/**  本地外部 Agent 控制面模式：`off`（默认关闭）/ `read_only` / `read_write`。 */
@@ -553,7 +546,6 @@ export type AutomationConditions = {
 	exclude_prerelease?: boolean,
 	version_bumps?: string[],
 	video_kinds?: string[],
-	min_importance?: string | null,
 	hf_pipeline_tags?: string[],
 };
 
@@ -573,7 +565,6 @@ export type AutomationPreviewItem = {
 	release_name: string,
 	tag_name: string,
 	published_at: string,
-	ai_importance: string | null,
 	matched: boolean,
 	would_skip_reason: string | null,
 };
@@ -769,9 +760,7 @@ export type ReleaseInfo = {
 	body: string | null,
 	detected_at: string,
 	notification_status: string,
-	snooze_until: string | null,
 	ai_summary: string | null,
-	ai_importance: string | null,
 	body_translated: string | null,
 	extra_metadata: string | null,
 	/**  所属源的描述（YouTube 源存频道名），前端用于展示可读名称。 */

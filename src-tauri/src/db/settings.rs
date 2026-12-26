@@ -18,7 +18,6 @@ pub const KEY_DEEPSEEK_BASE_URL: &str = "deepseek_base_url";
 pub const KEY_DEEPSEEK_API_KEY: &str = "deepseek_api_key";
 pub const KEY_DEEPSEEK_PROXY_BYPASS: &str = "deepseek_proxy_bypass";
 pub const KEY_DEEPSEEK_PROMPT: &str = "deepseek_prompt";
-pub const KEY_DEEPSEEK_MIN_IMPORTANCE: &str = "deepseek_min_importance";
 pub const KEY_DEEPSEEK_TRANSLATE_RELEASE: &str = "deepseek_translate_release";
 pub const KEY_DEEPSEEK_TRANSLATE_TARGET_LANG: &str = "deepseek_translate_target_lang";
 pub const KEY_DEEPSEEK_MAX_CONCURRENCY: &str = "deepseek_max_concurrency";
@@ -31,8 +30,6 @@ pub const KEY_THEME: &str = "theme";
 /// 界面缩放百分比（80–150，100 = 默认），前端应用为 WebView 页面缩放。
 pub const KEY_FONT_SCALE: &str = "font_scale";
 pub const KEY_SHOW_SOURCE_TYPE_ICONS: &str = "show_source_type_icons";
-/// 是否显示 AI 重要度（大/中/小）徽标与筛选（默认关闭）：仅控制 UI 展示。
-pub const KEY_SHOW_IMPORTANCE: &str = "show_importance";
 /// 诊断统计开关：是否记录功能按钮点击次数（默认开启）。
 /// 关闭后前端 track() 直接 no-op，后端 record_usage 也丢弃写入（双保险）。
 pub const KEY_ENABLE_USAGE_STATS: &str = "enable_usage_stats";
@@ -120,7 +117,8 @@ pub const DEEPSEEK_MAX_CONCURRENCY_MIN: i64 = 1;
 pub const DEEPSEEK_MAX_CONCURRENCY_MAX: i64 = 50;
 pub const DEEPSEEK_MAX_CONCURRENCY_DEFAULT: i64 = 10;
 pub const DEFAULT_DEEPSEEK_MAX_CONCURRENCY: &str = "10";
-pub const DEFAULT_DEEPSEEK_PROMPT_EDITABLE: &str = concat!(
+/// 旧版默认可编辑摘要提示词（含重要度评分标准），仅供 Migration 22 识别未定制的存量配置并平滑迁移。
+pub const LEGACY_DEFAULT_DEEPSEEK_PROMPT_EDITABLE: &str = concat!(
     "你是版本发布摘要助手。请用中文总结下面 GitHub Release 更新内容，并评估重要度。\n",
     "\n",
     "摘要长度：2-4句话\n",
@@ -134,11 +132,20 @@ pub const DEFAULT_DEEPSEEK_PROMPT_EDITABLE: &str = concat!(
     "{}"
 );
 
+pub const DEFAULT_DEEPSEEK_PROMPT_EDITABLE: &str = concat!(
+    "你是版本发布摘要助手。请用中文总结下面 GitHub Release 更新内容。\n",
+    "\n",
+    "摘要长度：2-4句话\n",
+    "\n",
+    "Release 内容：\n",
+    "{}"
+);
+
 /// 固定追加在用户可编辑提示词后的 JSON 格式约束。
 /// 不可编辑——后端依赖此格式解析 AI 返回结果。
 pub const DEEPSEEK_PROMPT_FIXED_SUFFIX: &str = concat!(
     "请严格按以下 JSON 格式返回（不要包含其他内容）：\n",
-    "{\"summary\":\"简短中文摘要\",\"importance\":\"大|中|小\"}"
+    "{\"summary\":\"简短中文摘要\"}"
 );
 
 /// 用于从已存储的提示词中剥离固定后缀的标记字符串。
@@ -153,8 +160,6 @@ pub fn strip_prompt_suffix(prompt: &str) -> String {
         prompt.to_string()
     }
 }
-
-pub const DEFAULT_DEEPSEEK_MIN_IMPORTANCE: &str = "小";
 
 /// 翻译 release note 全文使用的固定提示词模板。
 /// `{}` 为 release body 占位符，`{lang}` 为目标语言（运行时注入）。
@@ -175,7 +180,6 @@ pub const DEFAULT_FETCH_HISTORY_COUNT: &str = "1";
 pub const DEFAULT_THEME: &str = "system";
 pub const DEFAULT_FONT_SCALE: &str = "100";
 pub const DEFAULT_SHOW_SOURCE_TYPE_ICONS: &str = "true";
-pub const DEFAULT_SHOW_IMPORTANCE: &str = "false";
 pub const DEFAULT_ENABLE_USAGE_STATS: &str = "true";
 pub const DEFAULT_AUTO_READ_DETAIL: &str = "open";
 pub const DEFAULT_LOCAL_API_MODE: &str = "off";
@@ -338,7 +342,6 @@ pub const SETTING_SPECS: &[SettingSpec] = &[
     SettingSpec { key: KEY_DEEPSEEK_BASE_URL, default: DEFAULT_DEEPSEEK_BASE_URL, label: "setting.deepseek_base_url" },
     SettingSpec { key: KEY_DEEPSEEK_PROXY_BYPASS, default: DEFAULT_DEEPSEEK_PROXY_BYPASS, label: "setting.deepseek_proxy_bypass" },
     SettingSpec { key: KEY_DEEPSEEK_PROMPT, default: DEFAULT_DEEPSEEK_PROMPT_EDITABLE, label: "setting.deepseek_prompt" },
-    SettingSpec { key: KEY_DEEPSEEK_MIN_IMPORTANCE, default: DEFAULT_DEEPSEEK_MIN_IMPORTANCE, label: "setting.deepseek_min_importance" },
     SettingSpec { key: KEY_DEEPSEEK_TRANSLATE_RELEASE, default: DEFAULT_DEEPSEEK_TRANSLATE_RELEASE, label: "setting.deepseek_translate_release" },
     SettingSpec { key: KEY_DEEPSEEK_TRANSLATE_TARGET_LANG, default: DEFAULT_DEEPSEEK_TRANSLATE_TARGET_LANG, label: "setting.deepseek_translate_target_lang" },
     SettingSpec { key: KEY_DEEPSEEK_MAX_CONCURRENCY, default: DEFAULT_DEEPSEEK_MAX_CONCURRENCY, label: "setting.deepseek_max_concurrency" },
@@ -349,7 +352,6 @@ pub const SETTING_SPECS: &[SettingSpec] = &[
     SettingSpec { key: KEY_THEME, default: DEFAULT_THEME, label: "setting.theme" },
     SettingSpec { key: KEY_FONT_SCALE, default: DEFAULT_FONT_SCALE, label: "setting.font_scale" },
     SettingSpec { key: KEY_SHOW_SOURCE_TYPE_ICONS, default: DEFAULT_SHOW_SOURCE_TYPE_ICONS, label: "setting.show_source_type_icons" },
-    SettingSpec { key: KEY_SHOW_IMPORTANCE, default: DEFAULT_SHOW_IMPORTANCE, label: "setting.show_importance" },
     SettingSpec { key: KEY_ENABLE_USAGE_STATS, default: DEFAULT_ENABLE_USAGE_STATS, label: "setting.enable_usage_stats" },
     SettingSpec { key: KEY_AUTO_READ_DETAIL, default: DEFAULT_AUTO_READ_DETAIL, label: "setting.auto_read_detail" },
     SettingSpec { key: KEY_LOCAL_API_MODE, default: DEFAULT_LOCAL_API_MODE, label: "setting.local_api_mode" },

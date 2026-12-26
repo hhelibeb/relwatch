@@ -12,7 +12,7 @@ use crate::db::settings::{KEY_LOG_RETENTION, KEY_NEXT_POLL_AT, KEY_POLL_INTERVAL
 use crate::deepseek;
 use crate::types::{AppState, PollResult};
 use ai_jobs::{
-    filter_ai_eligible, schedule_summaries_background_with_suppression,
+    filter_ai_eligible, schedule_summaries_background,
     schedule_translations_background_with_locks,
 };
 use check::poll_all_sources_async;
@@ -175,20 +175,8 @@ async fn do_poll_core(
         translate_locks,
     );
 
-    // 摘要后台补全批（fire-and-forget）：补历史失败/未完成的摘要（原 retry 段
-    // 的语义），不阻塞本轮；仅对本轮被抑制的新入库 release 传播 suppress_automation，
-    // 避免误杀历史待补全 release 的重要度自动化规则。
-    let suppressed_summary_ids: std::collections::HashSet<i64> = if suppress_automation {
-        all_new_ids.iter().copied().collect()
-    } else {
-        std::collections::HashSet::new()
-    };
-    schedule_summaries_background_with_suppression(
-        db_pool,
-        deepseek_semaphore,
-        emitter,
-        suppressed_summary_ids,
-    );
+    // 摘要后台补全批（fire-and-forget）：补历史失败/未完成的摘要（原 retry 段的语义），不阻塞本轮。
+    schedule_summaries_background(db_pool, deepseek_semaphore, emitter);
 
     (all_new_ids, new_releases)
 }

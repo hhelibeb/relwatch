@@ -189,11 +189,6 @@ fn schema_logs_search() -> Value {
 }
 
 fn automation_conditions_schema(allow_null_clear: bool) -> Value {
-    let min_importance = if allow_null_clear {
-        json!({ "type": ["string", "null"], "enum": ["大", "中", "小", null] })
-    } else {
-        json!({ "type": "string", "enum": ["大", "中", "小"] })
-    };
     let description = if allow_null_clear {
         "Partial update to release matching criteria (resulting conditions must still specify at least one source_type in source_types or source_id in source_ids)"
     } else {
@@ -210,7 +205,6 @@ fn automation_conditions_schema(allow_null_clear: bool) -> Value {
             "exclude_prerelease": { "type": "boolean" },
             "version_bumps": { "type": "array", "items": { "type": "string" } },
             "video_kinds": { "type": "array", "items": { "type": "string" } },
-            "min_importance": min_importance,
             "hf_pipeline_tags": { "type": "array", "items": { "type": "string" } }
         },
         "additionalProperties": false
@@ -419,7 +413,7 @@ const REGISTRY: &[CapabilityDef] = &[
         scope: CapabilityScope::Read,
         timeout_class: TimeoutClass::Short,
         allow_internal_agent: true,
-        summary: "Build a grouped digest of recent releases with counts by source and importance",
+        summary: "Build a grouped digest of recent releases with counts by source",
         schema: schema_releases_digest,
     },
     CapabilityDef {

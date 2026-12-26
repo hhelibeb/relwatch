@@ -215,7 +215,6 @@ pub fn apply_schema(conn: &Connection) -> Result<()> {
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             release_id INTEGER NOT NULL UNIQUE,
             status TEXT NOT NULL DEFAULT 'pending',
-            snooze_until TEXT,
             last_notified_at TEXT,
             notify_failures INTEGER NOT NULL DEFAULT 0,
             created_at TEXT NOT NULL,
@@ -304,12 +303,9 @@ pub fn migrate(conn: &Connection) -> Result<()> {
 fn migrate_steps(conn: &Connection) -> Result<()> {
     // 守卫逐列判断，不用「组守卫」（只看组内首列）：组守卫对已经半迁移的库会永久跳过
     // 缺口（它已当成整组执行过），而重跑整组又会以 duplicate column 失败。
-    // Migration 1–4: releases.ai_*, logs.message_*, sources 健康状态与 description
+    // Migration 1–4: releases.ai_summary, logs.message_*, sources 健康状态与 description
     if !table_has_column(conn, "releases", "ai_summary") {
         conn.execute_batch("ALTER TABLE releases ADD COLUMN ai_summary TEXT")?;
-    }
-    if !table_has_column(conn, "releases", "ai_importance") {
-        conn.execute_batch("ALTER TABLE releases ADD COLUMN ai_importance TEXT")?;
     }
     if !table_has_column(conn, "logs", "message_key") {
         conn.execute_batch("ALTER TABLE logs ADD COLUMN message_key TEXT")?;
@@ -549,6 +545,95 @@ fn migrate_steps(conn: &Connection) -> Result<()> {
         conn.execute_batch("ALTER TABLE sources ADD COLUMN http_last_modified TEXT;")?;
     }
 
+    // Migration 22: 退场「稍后提醒（snooze）」与「AI 重要度分级」后的幂等兼容迁移。
+    // 同时覆盖应用升级与旧版本 SQLite 备份导入：
+    // 1. 历史 snoozed 记录平滑恢复为 pending，避免变成既非未读也非已读的幽灵状态；
+    // 2. 清理废弃的 app_settings 键（保留旧表列 releases.ai_importance / notification_state.snooze_until 不做破坏性 DROP）；
+    // 3. 若 deepseek_prompt 恰好为旧版默认模板（未定制），自动重置以回落新版无重要度默认提示词。
+    if table_has_column(conn, "notification_state", "snooze_until") {
+        conn.execute(
+            "UPDATE notification_state
+             SET status = 'pending', snooze_until = NULL, last_notified_at = NULL, notify_failures = 0
+             WHERE status = 'snoozed'",
+            [],
+        )?;
+    } else {
+        conn.execute(
+            "UPDATE notification_state
+             SET status = 'pending', last_notified_at = NULL, notify_failures = 0
+             WHERE status = 'snoozed'",
+            [],
+        )?;
+    }
+    conn.execute(
+        "DELETE FROM app_settings WHERE key IN ('deepseek_min_importance', 'show_importance')",
+        [],
+    )?;
+    if let Ok(Some(saved_prompt)) =
+        super::settings::get_setting(conn, super::settings::KEY_DEEPSEEK_PROMPT)
+    {
+        if super::settings::strip_prompt_suffix(&saved_prompt).trim()
+            == super::settings::LEGACY_DEFAULT_DEEPSEEK_PROMPT_EDITABLE.trim()
+        {
+            conn.execute(
+                "DELETE FROM app_settings WHERE key = ?1",
+                [super::settings::KEY_DEEPSEEK_PROMPT],
+            )?;
+        }
+    }
+    // 4. 清理历史自动化规则中残留的 min_importance 条件：
+    //    - 仅含 null/空/"小" 的规则直接剥离该键，保持启用状态不变；
+    //    - 原本启用且设置了实质重要度过滤（如 "大"/"中"）的规则按 fail-closed 自动暂停并记 WARN 日志，
+    //      避免条件消失后静默放宽触发范围。剥离键后后续启动不再命中，保证幂等。
+    if table_has_column(conn, "automation_rules", "conditions_json") {
+        let mut stmt = conn.prepare(
+            "SELECT id, name, enabled, conditions_json
+             FROM automation_rules
+             WHERE conditions_json LIKE '%min_importance%'",
+        )?;
+        let legacy_rules: Vec<(i64, String, i64, String)> = stmt
+            .query_map([], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+            })?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        drop(stmt);
+
+        for (rule_id, rule_name, enabled, raw_json) in legacy_rules {
+            let Ok(mut val) = serde_json::from_str::<serde_json::Value>(&raw_json) else {
+                continue;
+            };
+            let Some(obj) = val.as_object_mut() else {
+                continue;
+            };
+            let Some(removed_val) = obj.remove("min_importance") else {
+                continue;
+            };
+            let had_restrictive_filter = removed_val
+                .as_str()
+                .map(str::trim)
+                .is_some_and(|s| !s.is_empty() && s != "小");
+            let cleaned_json = serde_json::to_string(&val).unwrap_or(raw_json);
+            if enabled != 0 && had_restrictive_filter {
+                conn.execute(
+                    "UPDATE automation_rules SET conditions_json = ?1, enabled = 0 WHERE id = ?2",
+                    rusqlite::params![cleaned_json, rule_id],
+                )?;
+                let args = serde_json::json!({ "rule": rule_name }).to_string();
+                super::logs::write_log_key(
+                    conn,
+                    "WARN",
+                    "automation.log_rule_paused_importance_removed",
+                    &args,
+                );
+            } else {
+                conn.execute(
+                    "UPDATE automation_rules SET conditions_json = ?1 WHERE id = ?2",
+                    rusqlite::params![cleaned_json, rule_id],
+                )?;
+            }
+        }
+    }
+
     // 建索引放在所有列迁移之后，避免旧版备份在补列前因缺列报错
     conn.execute_batch(SECONDARY_INDEXES_SQL)?;
 
@@ -786,7 +871,7 @@ mod tests {
         migrate(&conn).unwrap();
     }
 
-    /// 逐列守卫：上次进程在两条 ALTER 之间被杀（ai_summary 已加、ai_importance 未加）的库，
+    /// 逐列守卫：上次进程在两条 ALTER 之间被杀（message_key 已加、message_args 未加）的库，
     /// 本次启动应把缺的列补上。用「只看组内首列」的组守卫时，这一步会被永久跳过，
     /// 而重跑整组又会以 duplicate column 失败。
     #[test]
@@ -795,14 +880,14 @@ mod tests {
         conn.execute_batch("PRAGMA foreign_keys=ON;").unwrap();
         apply_schema(&conn).unwrap();
         migrate(&conn).unwrap();
-        conn.execute_batch("ALTER TABLE releases DROP COLUMN ai_importance;")
+        conn.execute_batch("ALTER TABLE logs DROP COLUMN message_args;")
             .unwrap();
-        assert!(!has_column(&conn, "releases", "ai_importance"));
+        assert!(!has_column(&conn, "logs", "message_args"));
 
         migrate(&conn).unwrap();
 
-        assert!(has_column(&conn, "releases", "ai_summary"));
-        assert!(has_column(&conn, "releases", "ai_importance"));
+        assert!(has_column(&conn, "logs", "message_key"));
+        assert!(has_column(&conn, "logs", "message_args"));
     }
 
     /// 迁移中途失败必须整体回滚。否则会留下「守卫为 true、后续列没补上」的库：
@@ -813,9 +898,9 @@ mod tests {
         conn.execute_batch("PRAGMA foreign_keys=ON;").unwrap();
         apply_schema(&conn).unwrap();
         migrate(&conn).unwrap();
-        // 让 Migration 6（notification_state.last_notified_at）失败——它排在 ai_importance 之后
+        // 让 Migration 6（notification_state.last_notified_at）失败——它排在 ai_summary 之后
         conn.execute_batch(
-            "ALTER TABLE releases DROP COLUMN ai_importance;
+            "ALTER TABLE releases DROP COLUMN ai_summary;
              DROP TABLE notification_state;",
         )
         .unwrap();
@@ -823,7 +908,7 @@ mod tests {
         assert!(migrate(&conn).is_err());
 
         assert!(
-            !has_column(&conn, "releases", "ai_importance"),
+            !has_column(&conn, "releases", "ai_summary"),
             "失败前已执行的 ALTER 应随事务回滚"
         );
     }
@@ -833,9 +918,8 @@ mod tests {
     fn test_all_migration_columns_exist() {
         let conn = init_memory_db().unwrap();
 
-        // Migration 1: releases.ai_summary, releases.ai_importance
+        // Migration 1: releases.ai_summary
         assert!(has_column(&conn, "releases", "ai_summary"));
-        assert!(has_column(&conn, "releases", "ai_importance"));
 
         // Migration 2: logs.message_key, logs.message_args
         assert!(has_column(&conn, "logs", "message_key"));
@@ -1369,7 +1453,7 @@ mod tests {
 
         assert!(explain("SELECT 1 FROM releases WHERE source_id = 1 ORDER BY published_at DESC")
             .contains("idx_releases_source_published"));
-        assert!(explain("SELECT snooze_until FROM notification_state WHERE status = 'snoozed'")
+        assert!(explain("SELECT release_id FROM notification_state WHERE status = 'pending'")
             .contains("idx_notification_state_status"));
         assert!(explain("SELECT 1 FROM notification_state ns JOIN releases r ON r.id = ns.release_id JOIN sources s ON r.source_id = s.id WHERE ns.status = 'pending' AND s.muted = 0 LIMIT 1")
             .contains("idx_notification_state_status"));

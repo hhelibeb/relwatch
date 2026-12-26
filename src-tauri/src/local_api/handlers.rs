@@ -153,9 +153,7 @@ fn to_release_summary(rel: db::releases::ReleaseInfo) -> ReleaseSummary {
         published_at: rel.published_at,
         prerelease: rel.prerelease,
         notification_status: rel.notification_status,
-        snooze_until: rel.snooze_until,
         ai_summary: rel.ai_summary,
-        ai_importance: rel.ai_importance,
         flag: rel.flag,
         version_bump: rel.version_bump,
     }
@@ -691,7 +689,6 @@ async fn handle_releases_mark(ctx: &HandlerContext, id: &str, params: Value) -> 
         &ctx.db,
         params.ids,
         params.status,
-        None,
         &*ctx.emitter,
     )
     .await
@@ -999,7 +996,6 @@ async fn handle_releases_digest(ctx: &HandlerContext, id: &str, params: Value) -
                 window_unread_count: stats.window_unread_count,
                 global_unread_count,
                 by_source_type: sorted_buckets(stats.by_source_type),
-                by_importance: sorted_buckets(stats.by_importance),
                 sources,
                 truncated,
             };
@@ -1102,7 +1098,6 @@ fn to_automation_conditions_dto(c: AutomationConditions) -> AutomationConditions
         exclude_prerelease: c.exclude_prerelease,
         version_bumps: c.version_bumps,
         video_kinds: c.video_kinds,
-        min_importance: c.min_importance,
         hf_pipeline_tags: c.hf_pipeline_tags,
     }
 }
@@ -1116,7 +1111,6 @@ fn from_automation_conditions_dto(c: AutomationConditionsDto) -> AutomationCondi
         exclude_prerelease: c.exclude_prerelease,
         version_bumps: c.version_bumps,
         video_kinds: c.video_kinds,
-        min_importance: c.min_importance,
         hf_pipeline_tags: c.hf_pipeline_tags,
     }
 }
@@ -1183,9 +1177,6 @@ fn apply_conditions_patch(
     }
     if let Some(v) = patch.video_kinds {
         base.video_kinds = v;
-    }
-    if let Some(v) = patch.min_importance {
-        base.min_importance = v;
     }
     if let Some(v) = patch.hf_pipeline_tags {
         base.hf_pipeline_tags = v;

@@ -156,7 +156,7 @@ fn static_resources() -> Value {
         {
             "uri": "relwatch://digest/24h",
             "name": "24-Hour Releases Digest",
-            "description": "Grouped summary of releases published in the last 24 hours with counts by source and importance",
+            "description": "Grouped summary of releases published in the last 24 hours with counts by source",
             "mimeType": "application/json"
         },
         {

@@ -52,7 +52,7 @@ const ui = useUiStore()
 
 function groupUnreadIds(group: RepoGroup): number[] {
   return group.releases
-    .filter(r => isUnreadStatus(r.notification_status, r.snooze_until))
+    .filter(r => isUnreadStatus(r.notification_status))
     .map(r => r.id)
 }
 

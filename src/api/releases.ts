@@ -5,7 +5,7 @@ import type { PollResult, ReleaseInfo, ReleaseSearchBody } from '../bindings'
 // 类型与命令签名由 tauri-specta 从 Rust 生成（src/bindings.ts），此处 re-export 保持调用方路径不变
 export type { PollResult, ReleaseInfo, ReleaseSearchBody } from '../bindings'
 
-export type NotificationStatus = 'pending' | 'snoozed' | 'clicked' | 'ignored'
+export type NotificationStatus = 'pending' | 'clicked' | 'ignored'
 
 /** 版本列表数据源：全库目录（正文为预览投影，见后端 get_release_catalog 契约）。 */
 export async function getReleaseCatalog(): Promise<ReleaseInfo[]> {
@@ -42,9 +42,8 @@ export async function getReleaseSearchBodiesByIds(
 export async function setNotificationState(
   releaseId: number,
   status: NotificationStatus,
-  snoozeMinutes?: number
 ): Promise<void> {
-  await invokeI18nFn(() => commands.setNotificationState(releaseId, status, snoozeMinutes ?? null))
+  await invokeI18nFn(() => commands.setNotificationState(releaseId, status))
 }
 
 export async function deleteRelease(releaseId: number): Promise<void> {
@@ -59,10 +58,9 @@ export async function setReleaseFlag(releaseId: number, flag: number): Promise<v
 export async function batchUpdateReleaseStatus(
   releaseIds: number[],
   status: NotificationStatus,
-  snoozeMinutes?: number,
 ): Promise<number> {
   if (releaseIds.length === 0) return 0
-  return invokeI18nFn(() => commands.batchUpdateReleaseStatus(releaseIds, status, snoozeMinutes ?? null))
+  return invokeI18nFn(() => commands.batchUpdateReleaseStatus(releaseIds, status))
 }
 
 export async function batchSetReleaseFlag(releaseIds: number[], flag: number): Promise<number> {

@@ -153,7 +153,7 @@ pub(super) async fn call_summary(
     base_url: &str,
     prompt_template: &str,
     body_text: &str,
-) -> Result<((String, String), Vec<CallUsage>), (String, Vec<CallUsage>)> {
+) -> Result<(String, Vec<CallUsage>), (String, Vec<CallUsage>)> {
     // 组装完整提示词：可编辑部分 + 固定 JSON 格式约束
     let editable = if prompt_template.is_empty() {
         DEFAULT_DEEPSEEK_PROMPT_EDITABLE.to_string()
@@ -193,11 +193,10 @@ pub(super) async fn call_summary(
             let parsed: serde_json::Value = parse_summary_json(&outcome.content)
                 .map_err(|e| (0, format!("解析摘要 JSON 失败: {} — 原始内容: {}", e, outcome.content)))?;
             let summary = parsed["summary"].as_str().unwrap_or("").to_string();
-            let importance = parsed["importance"].as_str().unwrap_or("中").to_string();
             if summary.is_empty() {
                 return Err((0, "摘要为空".to_string()));
             }
-            Ok((summary, importance))
+            Ok(summary)
         },
     )
     .await;

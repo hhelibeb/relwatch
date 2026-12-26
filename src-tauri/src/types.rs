@@ -54,7 +54,6 @@ pub struct ReleaseNotifyParams {
     pub repo: String,
     pub tag: String,
     pub name: String,
-    pub importance: Option<String>,
 }
 
 /// Tauri AppHandle 实现：通过 `run_on_main_thread` 派发通知。
@@ -71,10 +70,9 @@ impl Emitter for tauri::AppHandle {
                 repo,
                 tag,
                 name,
-                importance,
             } = params;
             crate::notify::send_release_notification(
-                &app, release_id, html_url, owner, repo, tag, name, importance,
+                &app, release_id, html_url, owner, repo, tag, name,
             );
         }) {
             // 派发失败（主线程已退出等）意味着通知根本没人发：同样要留痕 + 允许重试，
@@ -242,7 +240,6 @@ pub struct AppSettings {
     pub deepseek_api_key_set: bool,
     pub deepseek_proxy_bypass: bool,
     pub deepseek_prompt: String,
-    pub deepseek_min_importance: String,
     pub deepseek_translate_release: bool,
     /// AI 翻译目标语言：`auto`（默认，跟随界面语言）或显式语言码（`zh-CN`/`zh-TW`/`en-US`/`ja-JP`/`ko-KR`/`fr-FR`/`de-DE`/`es-ES`）。
     pub deepseek_translate_target_lang: String,
@@ -257,14 +254,10 @@ pub struct AppSettings {
     /// 界面缩放百分比（80–150，100 = 默认），应用为 WebView 页面缩放（set_zoom）。
     pub font_scale: i64,
     pub show_source_type_icons: bool,
-    /// 是否显示 AI 重要度（大/中/小）徽标与筛选（默认关闭）：仅控制 UI 展示，
-    /// 不影响 ai_importance 的生成与「按重要度通知」阈值逻辑。
-    pub show_importance: bool,
     pub enable_usage_stats: bool,
     /// 自动标为已读的档位：`open`（默认：从列表打开详情弹窗时）/ `navigate`（打开与 ←/→ 翻页
     /// 都标记）/ `off`（不自动标记，打开发布页也不标）。未知值按 `off` 处理
-    /// （见 `db::settings::normalize_auto_read_detail`）。仅改写未读条目，已读/已忽略/
-    /// 未到期的稍后提醒不动。
+    /// （见 `db::settings::normalize_auto_read_detail`）。仅改写未读条目，已读/已忽略不动。
     pub auto_read_detail: String,
     /// 本地外部 Agent 控制面模式：`off`（默认关闭）/ `read_only` / `read_write`。
     pub local_api_mode: String,
@@ -304,7 +297,6 @@ mod tests {
             deepseek_api_key_set: true,
             deepseek_proxy_bypass: false,
             deepseek_prompt: "请用中文总结".into(),
-            deepseek_min_importance: "中".into(),
             deepseek_translate_release: true,
             deepseek_translate_target_lang: "auto".into(),
             deepseek_max_concurrency: 10,
@@ -315,7 +307,6 @@ mod tests {
             theme: "system".into(),
             font_scale: 100,
             show_source_type_icons: true,
-            show_importance: false,
             enable_usage_stats: true,
             auto_read_detail: "open".into(),
             local_api_mode: "off".into(),
@@ -350,9 +341,9 @@ mod tests {
         assert!(obj.contains_key("poll_interval_minutes"));
         assert!(obj.contains_key("minimize_to_tray"));
         assert!(obj.contains_key("show_source_type_icons"));
-        assert!(obj.contains_key("show_importance"));
+        assert!(!obj.contains_key("show_importance"));
+        assert!(!obj.contains_key("deepseek_min_importance"));
         assert_eq!(obj["proxy_mode"], "manual");
-        assert_eq!(obj["deepseek_min_importance"], "中");
     }
 
     #[test]
@@ -371,9 +362,7 @@ mod tests {
             body: Some("release body".into()),
             detected_at: "2025-01-02T00:00:00Z".into(),
             notification_status: "unread".into(),
-            snooze_until: None,
             ai_summary: Some("摘要".into()),
-            ai_importance: Some("大".into()),
             body_translated: None,
             extra_metadata: None,
             source_description: None,
@@ -387,8 +376,7 @@ mod tests {
 
         assert_eq!(value["new_releases"][0]["owner"], "vuejs");
         assert_eq!(value["new_releases"][0]["tag_name"], "v1.0.0");
-        assert_eq!(value["new_releases"][0]["ai_importance"], "大");
-        assert_eq!(value["new_releases"][0]["snooze_until"], json!(null));
+        assert_eq!(value["new_releases"][0]["ai_summary"], "摘要");
     }
 
     #[test]
@@ -425,14 +413,12 @@ mod tests {
             repo: "r".into(),
             tag: "v1".into(),
             name: "release".into(),
-            importance: Some("小".into()),
         };
         let cloned = params.clone();
 
         assert_eq!(cloned.release_id, 42);
         assert_eq!(cloned.owner, "o");
         assert_eq!(cloned.tag, "v1");
-        assert_eq!(cloned.importance, Some("小".into()));
     }
 
     #[test]
@@ -445,7 +431,6 @@ mod tests {
             repo: "r".into(),
             tag: "t".into(),
             name: "n".into(),
-            importance: None,
         });
         emitter.notify_release(ReleaseNotifyParams {
             release_id: 2,
@@ -454,7 +439,6 @@ mod tests {
             repo: "r".into(),
             tag: "t".into(),
             name: "n".into(),
-            importance: None,
         });
 
         assert_eq!(emitter.call_count(), 2);

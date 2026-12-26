@@ -888,8 +888,154 @@ mod tests {
 
         let conn = dst_pool.get().unwrap();
         assert!(conn
-            .prepare("SELECT r.ai_summary, r.ai_importance, r.body_translated FROM releases r")
+            .prepare("SELECT r.ai_summary, r.body_translated FROM releases r")
             .is_ok());
+    }
+
+    #[tokio::test]
+    async fn import_legacy_backup_with_snooze_and_importance_migrates_cleanly() {
+        let _import_guard = IMPORT_TEST_LOCK.lock().await;
+        let dir = TempDirGuard::new("legacy_snooze_importance");
+        let backup_path = dir.path().join("legacy_v1_26.db");
+
+        {
+            let src = Connection::open(&backup_path).unwrap();
+            crate::db::init::apply_schema(&src).unwrap();
+            crate::db::init::migrate(&src).unwrap();
+            // 模拟旧版备份库：带 snooze_until / ai_importance 列、snoozed 状态、
+            // 已废弃的设置键、旧默认 prompt 以及含 min_importance 的自动化规则 JSON
+            src.execute_batch(
+                "ALTER TABLE notification_state ADD COLUMN snooze_until TEXT;
+                 ALTER TABLE releases ADD COLUMN ai_importance TEXT;",
+            )
+            .unwrap();
+            let sid = crate::db::sources::add_source(&src, "github", "org", "repo", "").unwrap();
+            let rid = crate::db::releases::insert_release(
+                &src,
+                sid,
+                "v1.0.0",
+                "Release 1.0",
+                "https://github.com/org/repo/releases/tag/v1.0.0",
+                "2026-12-01T00:00:00Z",
+                false,
+                Some("body"),
+            )
+            .unwrap();
+            src.execute(
+                "UPDATE notification_state
+                 SET status = 'snoozed', snooze_until = '2099-01-01T00:00:00Z',
+                     last_notified_at = '2026-12-01T00:00:00Z', notify_failures = 2
+                 WHERE release_id = ?1",
+                [rid],
+            )
+            .unwrap();
+            src.execute(
+                "UPDATE releases SET ai_summary = '旧摘要', ai_importance = '大' WHERE id = ?1",
+                [rid],
+            )
+            .unwrap();
+            crate::db::settings::set_setting(&src, "deepseek_min_importance", "中").unwrap();
+            crate::db::settings::set_setting(&src, "show_importance", "true").unwrap();
+            crate::db::settings::set_setting(
+                &src,
+                crate::db::settings::KEY_DEEPSEEK_PROMPT,
+                crate::db::settings::LEGACY_DEFAULT_DEEPSEEK_PROMPT_EDITABLE,
+            )
+            .unwrap();
+            src.execute(
+                "INSERT INTO automation_rules
+                 (name, enabled, trigger_type, conditions_json, action_type, action_config_json, guard_config_json, created_at, updated_at)
+                 VALUES ('Legacy High Only', 1, 'release.detected',
+                         '{\"source_types\":[\"github\"],\"min_importance\":\"大\"}',
+                         'run_agent',
+                         '{\"instruction\":\"analyze\"}',
+                         '{}',
+                         '2026-12-01T00:00:00Z', '2026-12-01T00:00:00Z')",
+                [],
+            )
+            .unwrap();
+            src.execute(
+                "INSERT INTO automation_rules
+                 (name, enabled, trigger_type, conditions_json, action_type, action_config_json, guard_config_json, created_at, updated_at)
+                 VALUES ('Legacy Null Importance', 1, 'release.detected',
+                         '{\"source_types\":[\"github\"],\"min_importance\":null}',
+                         'run_agent',
+                         '{\"instruction\":\"analyze\"}',
+                         '{}',
+                         '2026-12-01T00:00:00Z', '2026-12-01T00:00:00Z')",
+                [],
+            )
+            .unwrap();
+        }
+
+        let dst_pool = init_memory_pool().unwrap();
+        let gate = ConcurrencyGate::new(1);
+        let auto_gate = ConcurrencyGate::new(1);
+        import_backup_from_path(&dst_pool, &gate, &auto_gate, backup_path)
+            .await
+            .unwrap();
+
+        let conn = dst_pool.get().unwrap();
+        // 1. snoozed 状态应平滑归一为 pending，且重试/通知标记重置，条目不会卡死
+        let releases = crate::db::releases::get_releases_with_state(&conn).unwrap();
+        assert_eq!(releases.len(), 1);
+        assert_eq!(releases[0].notification_status, "pending");
+        assert_eq!(releases[0].ai_summary.as_deref(), Some("旧摘要"));
+        assert_eq!(crate::db::releases::get_pending_releases(&conn).unwrap().len(), 1);
+
+        // 2. 废弃设置键已清理，旧默认 prompt 自动回落为新版默认 prompt
+        assert!(crate::db::settings::get_setting(&conn, "deepseek_min_importance")
+            .unwrap()
+            .is_none());
+        assert!(crate::db::settings::get_setting(&conn, "show_importance")
+            .unwrap()
+            .is_none());
+        let settings = crate::services::setting_service::get_settings(&dst_pool)
+            .await
+            .unwrap();
+        assert_eq!(
+            settings.deepseek_prompt,
+            crate::db::settings::DEFAULT_DEEPSEEK_PROMPT_EDITABLE
+        );
+
+        // 3. 含实质 min_importance 的启用规则应剥离旧键并 fail-closed 暂停，同时记 WARN 日志；
+        //    仅含 min_importance: null 的规则剥离旧键并保持启用
+        let rules = crate::db::automation::list_rules(&conn).unwrap();
+        assert_eq!(rules.len(), 2);
+        let high_rule = rules.iter().find(|r| r.name == "Legacy High Only").unwrap();
+        let null_rule = rules.iter().find(|r| r.name == "Legacy Null Importance").unwrap();
+        assert_eq!(high_rule.conditions.source_types, vec!["github"]);
+        assert!(!high_rule.enabled, "原带 min_importance=大 的规则应自动暂停防放宽触发");
+        assert_eq!(null_rule.conditions.source_types, vec!["github"]);
+        assert!(null_rule.enabled, "原 min_importance=null 的规则应保持启用");
+
+        // conditions_json 已剥离 min_importance，用户手动重启用后再跑 migrate 也不会被再次关闭
+        let raw_count: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM automation_rules WHERE conditions_json LIKE '%min_importance%'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(raw_count, 0);
+        let warn_logs: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM logs WHERE level = 'WARN' AND message_key = 'automation.log_rule_paused_importance_removed'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(warn_logs, 1);
+
+        conn.execute(
+            "UPDATE automation_rules SET enabled = 1 WHERE id = ?1",
+            [high_rule.id],
+        )
+        .unwrap();
+        crate::db::init::migrate(&conn).unwrap();
+        let rechecked = crate::db::automation::list_rules(&conn).unwrap();
+        let high_after = rechecked.iter().find(|r| r.name == "Legacy High Only").unwrap();
+        assert!(high_after.enabled, "迁移应幂等，不覆盖用户后续手动重启用");
     }
 
     #[tokio::test]

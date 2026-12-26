@@ -863,7 +863,7 @@ mod tests {
 
         if r2.len() > 1 {
             for (id, _) in r2.iter().skip(1) {
-                db::releases::set_notification_state(&conn, *id, "clicked", None).unwrap();
+                db::releases::set_notification_state(&conn, *id, "clicked").unwrap();
             }
         }
 
@@ -909,7 +909,7 @@ mod tests {
         assert!(has_newer);
 
         for (id, _) in &r2 {
-            db::releases::set_notification_state(&conn, *id, "clicked", None).unwrap();
+            db::releases::set_notification_state(&conn, *id, "clicked").unwrap();
         }
 
         let releases = db::releases::get_releases_with_state(&conn).unwrap();

@@ -1273,7 +1273,7 @@ mod tests {
                 Some("Fixed a critical memory leak in worker pool"),
             )
             .unwrap();
-            crate::db::releases::set_ai_summary(&conn, rid, "重大修复", "大").unwrap();
+            crate::db::releases::set_ai_summary(&conn, rid, "重大修复").unwrap();
             // 额外插入一条已读记录，验证 digest 未读计数不会误把 clicked 算成未读，
             // 且 max_items=1 分页截断时统计字段仍反映全窗口真值
             let rid_read = crate::db::releases::insert_release(
@@ -1287,7 +1287,7 @@ mod tests {
                 Some("Minor bug fix"),
             )
             .unwrap();
-            crate::db::releases::set_ai_summary(&conn, rid_read, "小修", "小").unwrap();
+            crate::db::releases::set_ai_summary(&conn, rid_read, "小修").unwrap();
             // 调整自动化默认 guards，验证 automation.create 会继承设置默认值
             let mut auto_settings = crate::db::automation::load_automation_settings(&conn).unwrap();
             auto_settings.default_max_age_hours = 48;

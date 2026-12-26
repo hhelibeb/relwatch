@@ -112,9 +112,7 @@ pub struct ReleaseSummary {
     pub published_at: String,
     pub prerelease: bool,
     pub notification_status: String,
-    pub snooze_until: Option<String>,
     pub ai_summary: Option<String>,
-    pub ai_importance: Option<String>,
     pub flag: i64,
     pub version_bump: Option<String>,
 }
@@ -227,7 +225,6 @@ pub struct ReleasesDigestResult {
     pub window_unread_count: u64,
     pub global_unread_count: u64,
     pub by_source_type: Vec<DigestCountBucket>,
-    pub by_importance: Vec<DigestCountBucket>,
     pub sources: Vec<DigestSourceGroup>,
     pub truncated: bool,
 }
@@ -288,8 +285,6 @@ pub struct AutomationConditionsDto {
     pub version_bumps: Vec<String>,
     #[serde(default)]
     pub video_kinds: Vec<String>,
-    #[serde(default)]
-    pub min_importance: Option<String>,
     #[serde(default)]
     pub hf_pipeline_tags: Vec<String>,
 }
@@ -436,8 +431,6 @@ pub struct AutomationConditionsPatchDto {
     pub exclude_prerelease: Option<bool>,
     pub version_bumps: Option<Vec<String>>,
     pub video_kinds: Option<Vec<String>>,
-    #[serde(default, deserialize_with = "deserialize_double_option")]
-    pub min_importance: Option<Option<String>>,
     pub hf_pipeline_tags: Option<Vec<String>>,
 }
 

@@ -18,9 +18,9 @@ import { useReleaseActions } from '../composables/useReleaseActions'
 import { useReleaseTranslate } from '../composables/useReleaseTranslate'
 import { useElementFind } from '../composables/useElementFind'
 import { t } from '../i18n'
-import { formatDate, statusClass, statusLabel, isUnreadStatus, isReadStatus, SNOOZE_MINUTES } from '../utils'
+import { formatDate, statusClass, statusLabel, isUnreadStatus } from '../utils'
 import { isEditableTarget, isInExternalOverlayOrPane } from '../utils/dom'
-import { releaseDisplayTitle, releaseImportanceText, releaseImportanceClass, releaseSourceName, releaseTagOrTitle, canTranslateRelease } from '../utils/releaseDisplay'
+import { releaseDisplayTitle, releaseSourceName, releaseTagOrTitle, canTranslateRelease } from '../utils/releaseDisplay'
 import { FLAG_ITEMS } from '../utils/releaseFlag'
 import { fromMediaUrl } from '../utils/imageProxy'
 import type { ReleaseContentMode } from './releaseTypes'
@@ -54,7 +54,6 @@ const agentStore = useAgentStore()
 
 const showToast = (msg: string) => ui.showToast(msg)
 const aiEnabled = computed(() => settingsStore.aiEnabled)
-const showImportance = computed(() => settingsStore.showImportance)
 const agentEnabled = computed(() => !props.standalone && catalogStore.agentEnabled)
 const openAgentWorkspace = (seed?: Parameters<typeof agentStore.openWorkspace>[0]) => agentStore.openWorkspace(seed)
 
@@ -373,13 +372,7 @@ const {
   },
 })
 
-type StatusGroup = 'unread' | 'read' | null
-const statusGroup = computed<StatusGroup>(() => {
-  const status = props.release.notification_status
-  if (isUnreadStatus(status)) return 'unread'
-  if (isReadStatus(status)) return 'read'
-  return null
-})
+const showUnreadActions = computed(() => isUnreadStatus(props.release.notification_status))
 
 function handleModalEscape() {
   if (flagPopoverOpen.value) {
@@ -502,9 +495,8 @@ function toggleFind() {
       <div class="release-detail-heading">
         <span v-if="showReleaseRepo" class="release-detail-repo" :title="sourceLabel">{{ sourceLabel }}</span>
         <span v-if="showReleaseTag" class="release-detail-tag" :class="{ 'is-prerelease': release.prerelease }" :title="release.tag_name">{{ release.tag_name }}</span>
-        <span v-if="showImportance && releaseImportanceText(release)" class="release-importance-chip" :class="releaseImportanceClass(release)">{{ releaseImportanceText(release) }}</span>
         <span v-if="release.prerelease" class="pre-release-badge">{{ t('release.prerelease') }}</span>
-        <span class="status-inline" :class="statusClass(release.notification_status, release.snooze_until)">{{ statusLabel(release.notification_status, release.snooze_until) }}</span>
+        <span class="status-inline" :class="statusClass(release.notification_status)">{{ statusLabel(release.notification_status) }}</span>
       </div>
       <button
         type="button"
@@ -613,17 +605,9 @@ function toggleFind() {
         </button>
       </div>
       <div class="release-detail-actions">
-        <template v-if="statusGroup">
-          <template v-if="statusGroup === 'unread'">
-            <button class="btn-sm" :disabled="statusUpdating" @click="updateStatus('clicked')">{{ t('release.mark_read') }}</button>
-            <button class="btn-sm btn-danger-soft" :disabled="statusUpdating" @click="updateStatus('ignored')">{{ t('release.ignore') }}</button>
-          </template>
-          <button
-            v-else
-            class="btn-sm"
-            :disabled="statusUpdating"
-            @click="updateStatus('snoozed', SNOOZE_MINUTES)"
-          >{{ t('release.snooze') }}</button>
+        <template v-if="showUnreadActions">
+          <button class="btn-sm" :disabled="statusUpdating" @click="updateStatus('clicked')">{{ t('release.mark_read') }}</button>
+          <button class="btn-sm btn-danger-soft" :disabled="statusUpdating" @click="updateStatus('ignored')">{{ t('release.ignore') }}</button>
           <span class="release-detail-actions-divider"></span>
         </template>
         <button v-if="canTranslate" class="btn-sm" :disabled="translating" @click="handleTranslateRelease">{{ t('context.translate') }}</button>

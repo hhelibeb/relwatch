@@ -39,7 +39,6 @@ function makeRelease(overrides: Partial<ReleaseInfo> = {}): ReleaseInfo {
     url: 'https://example.com/releases/v1',
     body: 'body',
     body_translated: null,
-    importance: '中',
     unread: false,
     ...overrides,
   } as ReleaseInfo

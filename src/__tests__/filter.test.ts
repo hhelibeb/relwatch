@@ -16,8 +16,6 @@ interface MockRelease {
   source_type: string
   published_at: string
   notification_status: string
-  snooze_until: string | null
-  ai_importance: string | null
 }
 
 function makeRelease(id: number, overrides: Partial<MockRelease> = {}): MockRelease {
@@ -31,8 +29,6 @@ function makeRelease(id: number, overrides: Partial<MockRelease> = {}): MockRele
     source_type: 'github', // ← 默认 GitHub：body 归 Tier2，常规搜索不命中
     published_at: `2025-01-${String(id).padStart(2, '0')}T00:00:00Z`,
     notification_status: 'pending',
-    snooze_until: null,
-    ai_importance: null,
     ...overrides,
   }
 }
@@ -42,7 +38,6 @@ const FilterTester = defineComponent({
     releases: { type: Array as () => MockRelease[], default: () => [] },
     search: { type: String, default: '' },
     statusFilter: { type: String, default: 'all' },
-    importanceFilter: { type: String, default: 'all' },
     // 深层搜索正文索引（按 release id 查）；传入即启用 Tier2 搜索
     bodyIndex: { type: Object as () => BodyIndex | null, default: null },
   },
@@ -50,7 +45,6 @@ const FilterTester = defineComponent({
   setup(props, { emit }) {
     const releaseSearch = ref(props.search)
     const statusFilter = ref(props.statusFilter)
-    const importanceFilter = ref(props.importanceFilter)
 
     const filteredReleases = computed(() => {
       let list = props.releases as MockRelease[]
@@ -62,13 +56,9 @@ const FilterTester = defineComponent({
       }
 
       if (statusFilter.value === 'unread') {
-        list = list.filter(r => isUnreadStatus(r.notification_status, r.snooze_until))
+        list = list.filter(r => isUnreadStatus(r.notification_status))
       } else if (statusFilter.value === 'read') {
         list = list.filter(r => isReadStatus(r.notification_status))
-      }
-
-      if (importanceFilter.value !== 'all') {
-        list = list.filter(r => r.ai_importance === importanceFilter.value)
       }
 
       return list
@@ -95,8 +85,8 @@ describe('ReleaseTab — 筛选/排序逻辑', () => {
   const releases = [
     makeRelease(1, { owner: 'microsoft', repo: 'vscode', notification_status: 'pending', published_at: '2025-03-01T00:00:00Z' }),
     makeRelease(2, { owner: 'microsoft', repo: 'vscode', notification_status: 'clicked', published_at: '2025-02-15T00:00:00Z', tag_name: 'v1.5.0' }),
-    makeRelease(3, { owner: 'hhelibeb', repo: 'relwatch', notification_status: 'snoozed', published_at: '2025-03-10T00:00:00Z', ai_importance: '大' }),
-    makeRelease(4, { owner: 'hhelibeb', repo: 'relwatch', notification_status: 'ignored', published_at: '2025-01-20T00:00:00Z', ai_importance: '小' }),
+    makeRelease(3, { owner: 'hhelibeb', repo: 'relwatch', notification_status: 'pending', published_at: '2025-03-10T00:00:00Z' }),
+    makeRelease(4, { owner: 'hhelibeb', repo: 'relwatch', notification_status: 'ignored', published_at: '2025-01-20T00:00:00Z' }),
     makeRelease(5, { owner: 'tauri-apps', repo: 'tauri', notification_status: 'pending', published_at: '2025-04-01T00:00:00Z', tag_name: 'v2.0.0', body: 'Major release with new features' }),
   ]
 
@@ -154,23 +144,8 @@ describe('ReleaseTab — 筛选/排序逻辑', () => {
   it('statusFilter=unread 过滤已读状态', () => {
     const wrapper = mount(FilterTester, { props: { releases, statusFilter: 'unread' } })
     const result = wrapper.emitted('result')![0][0] as MockRelease[]
-    expect(result).toHaveLength(3) // pending(1,5) + snoozed(3)
-    expect(result.every(r => isUnreadStatus(r.notification_status, r.snooze_until))).toBe(true)
-  })
-
-  it('statusFilter=unread 排除未到提醒时间的 snoozed', () => {
-    const future = new Date(Date.now() + 60_000).toISOString()
-    const wrapper = mount(FilterTester, {
-      props: {
-        releases: [
-          makeRelease(1, { notification_status: 'pending' }),
-          makeRelease(2, { notification_status: 'snoozed', snooze_until: future }),
-        ],
-        statusFilter: 'unread',
-      },
-    })
-    const result = wrapper.emitted('result')![0][0] as MockRelease[]
-    expect(result.map(r => r.id)).toEqual([1])
+    expect(result).toHaveLength(3) // pending(1,3,5)
+    expect(result.every(r => isUnreadStatus(r.notification_status))).toBe(true)
   })
 
   it('statusFilter=read 过滤未读状态', () => {
@@ -180,26 +155,12 @@ describe('ReleaseTab — 筛选/排序逻辑', () => {
     expect(result.every(r => isReadStatus(r.notification_status))).toBe(true)
   })
 
-  it('importanceFilter 过滤', () => {
-    const wrapper = mount(FilterTester, { props: { releases, importanceFilter: '大' } })
-    const result = wrapper.emitted('result')![0][0] as MockRelease[]
-    expect(result).toHaveLength(1)
-    expect(result[0].ai_importance).toBe('大')
-  })
-
-  it('importanceFilter=all 不过滤', () => {
-    const wrapper = mount(FilterTester, { props: { releases, importanceFilter: 'all' } })
-    const result = wrapper.emitted('result')![0][0] as MockRelease[]
-    expect(result).toHaveLength(5)
-  })
-
-  it('组合筛选：搜索 + status + importance', () => {
+  it('组合筛选：搜索 + status', () => {
     const wrapper = mount(FilterTester, {
       props: {
         releases,
         search: 'relwatch',
         statusFilter: 'unread',
-        importanceFilter: '大',
       },
     })
     const result = wrapper.emitted('result')![0][0] as MockRelease[]

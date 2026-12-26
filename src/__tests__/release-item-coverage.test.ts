@@ -76,9 +76,7 @@ function createRelease(overrides: Partial<ReleaseInfo> = {}): ReleaseInfo {
     body: null,
     detected_at: '2025-06-01T00:00:00Z',
     notification_status: 'pending',
-    snooze_until: null,
     ai_summary: null,
-    ai_importance: null,
     body_translated: null,
     extra_metadata: null,
     source_description: null,
@@ -90,13 +88,10 @@ function createRelease(overrides: Partial<ReleaseInfo> = {}): ReleaseInfo {
 
 function mountRelease(
   release: ReleaseInfo,
-  overrides: { toast?: ReturnType<typeof vi.fn>; showImportance?: boolean } = {},
+  overrides: { toast?: ReturnType<typeof vi.fn> } = {},
 ) {
   if (overrides.toast) {
     vi.spyOn(useUiStore(), 'showToast').mockImplementation(overrides.toast as never)
-  }
-  if (overrides.showImportance !== undefined) {
-    useSettingsStore().settings.show_importance = overrides.showImportance
   }
   return shallowMount(ReleaseItem, {
     props: { release },
@@ -366,19 +361,6 @@ describe('ReleaseItem.vue — 窗口隐藏/失焦后的失效期（防止提示�
 })
 
 describe('ReleaseItem.vue — 状态操作成功消息', () => {
-  it('点击 Snooze 成功后显示"snooze_scheduled" Toast', async () => {
-    const toast = vi.fn()
-    vi.mocked(setNotificationState).mockResolvedValue(undefined)
-
-    const wrapper = mountRelease(createRelease({ id: 10, notification_status: 'clicked' }), { toast })
-
-    const snoozeBtn = wrapper.findAll('button').find(b => b.text().includes(t('release.snooze')))
-    await snoozeBtn!.trigger('click')
-    await new Promise(resolve => setTimeout(resolve, 0))
-
-    expect(toast).toHaveBeenCalledWith(t('release.snooze_scheduled'))
-  })
-
   it('点击 Ignore 成功后显示"notification_cancelled" Toast', async () => {
     const toast = vi.fn()
     vi.mocked(setNotificationState).mockResolvedValue(undefined)
@@ -404,37 +386,6 @@ describe('ReleaseItem.vue — 显示辅助函数', () => {
 
     expect(wrapper.find('.release-title').exists()).toBe(false)
   })
-
-  it('有 ai_importance 时显示重要性标签', () => {
-    const wrapper = mountRelease(createRelease({
-      ai_summary: '修复bug',
-      ai_importance: '大',
-    }), { showImportance: true })
-
-    expect(wrapper.find('.release-importance-chip').exists()).toBe(true)
-    expect(wrapper.find('.release-importance-chip').text()).toBe(t('release.importance_high'))
-  })
-
-  it('无 ai_importance 时不显示重要性标签', () => {
-    const wrapper = mountRelease(createRelease({
-      ai_summary: '修复bug',
-      ai_importance: null,
-      body_translated: null,
-      extra_metadata: null,
-      source_description: null,
-    }))
-
-    expect(wrapper.find('.release-importance-chip').exists()).toBe(false)
-  })
-
-  it('「显示重要度」关闭时不显示重要性标签，卡片也不带重要度配色 class', () => {
-    const wrapper = mountRelease(createRelease({ ai_summary: '修复bug', ai_importance: '大' }), {
-      showImportance: false,
-    })
-
-    expect(wrapper.find('.release-importance-chip').exists()).toBe(false)
-    expect(wrapper.find('.release-item').classes()).not.toContain('release-importance-high')
-  })
 })
 
 describe('ReleaseItem.vue — 操作按钮状态', () => {
@@ -451,26 +402,6 @@ describe('ReleaseItem.vue — 操作按钮状态', () => {
     for (const btn of buttons) {
       expect((btn.element as HTMLButtonElement).disabled).toBe(true)
     }
-  })
-
-  it('snoozed 状态且 snooze_until 过期时显示 Ignore 按钮', () => {
-    // snooze_until 已过期
-    const wrapper = mountRelease(createRelease({
-      notification_status: 'snoozed',
-      snooze_until: '2020-01-01T00:00:00Z',
-    }))
-
-    expect(wrapper.text()).toContain(t('release.ignore'))
-  })
-
-  it('snoozed 状态且 snooze_until 未到期时仍显示 Ignore 按钮（闭环不中断）', () => {
-    // snooze_until 未来，按钮判断不传 snooze_until 以保证可取消提醒
-    const wrapper = mountRelease(createRelease({
-      notification_status: 'snoozed',
-      snooze_until: '2099-01-01T00:00:00Z',
-    }))
-
-    expect(wrapper.text()).toContain(t('release.ignore'))
   })
 })
 

@@ -54,8 +54,8 @@ const expandAll = vi.fn()
 
 const SearchBarStub = defineComponent({
   name: 'ReleaseSearchBarStub',
-  props: ['count', 'deepSearch', 'deepSearching', 'bodyTruncated', 'importanceFilter'],
-  emits: ['update:modelValue', 'update:statusFilter', 'update:importanceFilter', 'update:viewMode', 'update:deepSearch', 'update:flagFilter', 'update:versionFilter', 'searchEnter'],
+  props: ['count', 'deepSearch', 'deepSearching', 'bodyTruncated'],
+  emits: ['update:modelValue', 'update:statusFilter', 'update:viewMode', 'update:deepSearch', 'update:flagFilter', 'update:versionFilter', 'searchEnter'],
   methods: { focusInput: vi.fn() },
   template: '<div class="toolbar-stub" />',
 })
@@ -127,9 +127,7 @@ function createRelease(overrides: Partial<ReleaseInfo> = {}): ReleaseInfo {
     body: null,
     detected_at: '2025-01-01T00:00:00Z',
     notification_status: 'pending',
-    snooze_until: null,
     ai_summary: null,
-    ai_importance: null,
     body_translated: null,
     extra_metadata: null,
     source_description: null,
@@ -141,8 +139,8 @@ function createRelease(overrides: Partial<ReleaseInfo> = {}): ReleaseInfo {
 
 const releases = [
   createRelease({ id: 1, owner: 'vuejs', repo: 'core', tag_name: 'v3.0.0', notification_status: 'pending' }),
-  createRelease({ id: 2, owner: 'microsoft', repo: 'vscode', tag_name: 'v1.90.0', notification_status: 'clicked', ai_importance: '大' }),
-  createRelease({ id: 3, owner: 'tauri-apps', repo: 'tauri', tag_name: 'v2.0.0', notification_status: 'pending', ai_importance: '中' }),
+  createRelease({ id: 2, owner: 'microsoft', repo: 'vscode', tag_name: 'v1.90.0', notification_status: 'clicked' }),
+  createRelease({ id: 3, owner: 'tauri-apps', repo: 'tauri', tag_name: 'v2.0.0', notification_status: 'pending' }),
 ]
 
 function mountTab(props: Record<string, unknown> = {}) {
@@ -200,7 +198,7 @@ describe('ReleaseTab 渲染与过滤', () => {
     expect(list.props('releases').map((r: ReleaseInfo) => r.id)).toEqual([2])
   })
 
-  it('状态过滤 unread 只保留 pending/snoozed', async () => {
+  it('状态过滤 unread 只保留 pending', async () => {
     const wrapper = mountTab({ statusFilter: 'unread' })
     await nextTick()
     const list = wrapper.findComponent({ name: 'ReleaseSimpleListStub' })
@@ -214,7 +212,7 @@ describe('ReleaseTab 渲染与过滤', () => {
     expect(list.props('releases').map((r: ReleaseInfo) => r.id)).toEqual([2])
   })
 
-  it('重要度过滤 + 搜索叠加生效，isFiltering 随条件变化', async () => {
+  it('状态过滤 + 搜索叠加生效，isFiltering 随条件变化', async () => {
     const wrapper = mountTab({ search: 'v', statusFilter: 'read' })
     await nextTick()
     const list = wrapper.findComponent({ name: 'ReleaseSimpleListStub' })
@@ -973,39 +971,6 @@ describe('ReleaseTab 旗标与版本类型过滤', () => {
   })
 })
 
-// ── 显示重要度开关 ───────────────────────────────────────────────
-
-describe('ReleaseTab 显示重要度开关', () => {
-  function mountWithImportance(visible: boolean) {
-    useSettingsStore().settings.show_importance = visible
-    return mount(ReleaseTab, {
-      props: { releases },
-      global: { stubs },
-    })
-  }
-
-  it('关闭开关只停用过滤，不清掉已选的重要度筛选（开关恢复后重新生效）', async () => {
-    const settingsStore = useSettingsStore()
-    const wrapper = mountWithImportance(true)
-    const bar = wrapper.findComponent({ name: 'ReleaseSearchBarStub' })
-    await bar.vm.$emit('update:importanceFilter', '大')
-    await nextTick()
-    expect(bar.props('importanceFilter')).toBe('大')
-    expect(wrapper.findComponent({ name: 'ReleaseSimpleListStub' }).props('isFiltering')).toBe(true)
-
-    settingsStore.settings.show_importance = false
-    await nextTick()
-    // 值保留（否则持久化后等于永久丢掉用户的选择），只是不再参与过滤
-    expect(bar.props('importanceFilter')).toBe('大')
-    expect(wrapper.findComponent({ name: 'ReleaseSimpleListStub' }).props('isFiltering')).toBe(false)
-    expect(JSON.parse(localStorage.getItem('relwatch.release.view')!).importanceFilter).toBe('大')
-
-    settingsStore.settings.show_importance = true
-    await nextTick()
-    expect(wrapper.findComponent({ name: 'ReleaseSimpleListStub' }).props('isFiltering')).toBe(true)
-  })
-})
-
 // ── 通知定位消费（focusTarget）─────────────────────────
 
 describe('ReleaseTab 通知定位（focusTarget）', () => {
@@ -1241,39 +1206,6 @@ describe('ReleaseTab 打开详情自动标为已读', () => {
     await flushAsync()
 
     expect(setNotificationStateMock).not.toHaveBeenCalled()
-  })
-
-  async function openSingle(release: ReleaseInfo, mode: AutoReadDetailMode) {
-    useSettingsStore().settings.auto_read_detail = mode
-    const wrapper = mount(ReleaseTab, {
-      props: { releases: [release] },
-      global: { stubs },
-    })
-    await wrapper.findComponent({ name: 'ReleaseSimpleListStub' }).vm.$emit('openDetail', release, [release])
-    await flushAsync()
-    return wrapper
-  }
-
-  it('snoozed 未到期：尊重用户的推迟，不自动标记', async () => {
-    const snoozed = {
-      ...releases[0],
-      notification_status: 'snoozed' as const,
-      snooze_until: new Date(Date.now() + 6 * 3600_000).toISOString(),
-    }
-    await openSingle(snoozed, 'open')
-
-    expect(setNotificationStateMock).not.toHaveBeenCalled()
-  })
-
-  it('snoozed 已到期：提醒重新变为未读，打开时自动标记', async () => {
-    const expired = {
-      ...releases[0],
-      notification_status: 'snoozed' as const,
-      snooze_until: new Date(Date.now() - 3600_000).toISOString(),
-    }
-    await openSingle(expired, 'open')
-
-    expect(setNotificationStateMock.mock.calls[0].slice(0, 2)).toEqual([1, 'clicked'])
   })
 
   it('同一版本在途未落库时重复触发不重复发请求（快速翻页回归）', async () => {

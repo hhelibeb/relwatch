@@ -1103,7 +1103,7 @@ async fn test_collect_pending_video_sources_readable_notification() {
     assert_eq!(yt.tag, "");
     assert_eq!(yt.name, "某视频标题");
     assert_eq!(crate::notify::notification_title(&yt.owner, &yt.repo), "YouTube / 某频道名");
-    assert_eq!(crate::notify::notification_body(&yt.tag, &yt.name, None, "zh-CN"), "某视频标题");
+    assert_eq!(crate::notify::notification_body(&yt.tag, &yt.name), "某视频标题");
     // B 站：标题为「哔哩哔哩 / UP主名」（非 UID），正文仅视频标题（无 bvid）
     let bili = params
         .iter()
@@ -1115,7 +1115,7 @@ async fn test_collect_pending_video_sources_readable_notification() {
         crate::notify::notification_title(&bili.owner, &bili.repo),
         "哔哩哔哩 / 某UP主"
     );
-    assert_eq!(crate::notify::notification_body(&bili.tag, &bili.name, None, "zh-CN"), "B站视频标题");
+    assert_eq!(crate::notify::notification_body(&bili.tag, &bili.name), "B站视频标题");
 }
 
 #[tokio::test]
@@ -1158,7 +1158,7 @@ async fn test_collect_pending_github_notification_keeps_tag() {
     assert_eq!(params[0].repo, "r");
     assert_eq!(params[0].tag, "v1");
     assert_eq!(crate::notify::notification_title(&params[0].owner, &params[0].repo), "o / r");
-    assert_eq!(crate::notify::notification_body(&params[0].tag, &params[0].name, None, "zh-CN"), "v1 - v1");
+    assert_eq!(crate::notify::notification_body(&params[0].tag, &params[0].name), "v1 - v1");
 }
 
 /// 通知派发阶段对全部 pending 都触发；new_releases 仅按 new_ids 子集过滤。
@@ -1644,7 +1644,6 @@ async fn test_schedule_summaries_background_backfills() {
     let conn = pool.get().unwrap();
     let rel = db::releases::get_release(&conn, id).unwrap().unwrap();
     assert_eq!(rel.ai_summary.as_deref(), Some("测试摘要"));
-    assert_eq!(rel.ai_importance.as_deref(), Some("中"));
     drop(conn);
 
     // emit 在落库回查之后，与 ai_summary 写入不同步，单独等一小会儿

@@ -64,7 +64,6 @@ function lastContextMenuItems(): AppMenuItem[] {
 
 interface ReleaseItemStoreOverrides {
   toast?: ReturnType<typeof vi.fn>
-  showImportance?: boolean
   aiEnabled?: boolean
   agentEnabled?: boolean
   autoReadDetail?: AutoReadDetailMode
@@ -78,9 +77,6 @@ function applyReleaseItemStores(overrides: ReleaseItemStoreOverrides = {}) {
   }
   const settingsStore = useSettingsStore()
   settingsStore.settings.auto_read_detail = overrides.autoReadDetail ?? 'open'
-  if (overrides.showImportance !== undefined) {
-    settingsStore.settings.show_importance = overrides.showImportance
-  }
   if (overrides.aiEnabled !== undefined) {
     settingsStore.settings.deepseek_enabled = overrides.aiEnabled
     settingsStore.settings.deepseek_api_key_set = overrides.aiEnabled
@@ -173,23 +169,6 @@ describe('ReleaseItem.vue — 渲染', () => {
     const wrapper = mountRelease(createRelease({ prerelease: false }))
 
     expect(wrapper.find('.release-item').classes()).not.toContain('is-prerelease')
-  })
-
-  it('snoozed 未到期时显示提醒时间，到期转为未读后不再显示过期时间', () => {
-    const future = new Date(Date.now() + 86_400_000).toISOString()
-    const active = mountRelease(createRelease({
-      notification_status: 'snoozed',
-      snooze_until: future,
-    }))
-    expect(active.text()).toContain(t('release.snooze_until', '2024-06-15'))
-    expect(active.find('.release-item').classes()).not.toContain('is-unread')
-
-    const expired = mountRelease(createRelease({
-      notification_status: 'snoozed',
-      snooze_until: '2025-06-10T00:00:00Z',
-    }))
-    expect(expired.find('.release-item').classes()).toContain('is-unread')
-    expect(expired.text()).not.toContain(t('release.snooze_until', '2024-06-15'))
   })
 
   it('已读卡片静默隐藏 status-inline，未读卡片标记 is-unread', () => {
@@ -308,17 +287,10 @@ describe('ReleaseItem.vue — 通知状态操作', () => {
     expect(wrapper.text()).toContain(t('release.ignore'))
   })
 
-  it('已读版本（clicked）上显示 Snooze 按钮，无 Ignore', () => {
+  it('已读版本（clicked）上无 Ignore 按钮', () => {
     const wrapper = mountRelease(createRelease({ notification_status: 'clicked' }))
 
-    expect(wrapper.text()).toContain(t('release.snooze'))
     expect(wrapper.text()).not.toContain(t('release.ignore'))
-  })
-
-  it('已读版本（ignored）上显示 Snooze 按钮', () => {
-    const wrapper = mountRelease(createRelease({ notification_status: 'ignored' }))
-
-    expect(wrapper.text()).toContain(t('release.snooze'))
   })
 
   it('点击 Ignore 调用 setNotificationState("ignored")', async () => {
@@ -328,7 +300,7 @@ describe('ReleaseItem.vue — 通知状态操作', () => {
     await wrapper.find('.btn-danger-soft').trigger('click')
     await new Promise(resolve => setTimeout(resolve, 0))
 
-    expect(setNotificationState).toHaveBeenCalledWith(10, 'ignored', undefined)
+    expect(setNotificationState).toHaveBeenCalledWith(10, 'ignored')
   })
 
   it('点击 Ignore 后 emit update', async () => {
@@ -384,18 +356,6 @@ describe('ReleaseItem.vue — 通知状态操作', () => {
 
     expect(openReleaseUrl).toHaveBeenCalledWith('https://github.com/test/repo/releases/tag/v1.0.0')
     expect(setNotificationState).not.toHaveBeenCalled()
-  })
-
-  it('Snooze 按钮调用 setNotificationState("snoozed", 1440)', async () => {
-    vi.mocked(setNotificationState).mockResolvedValue(undefined)
-    const wrapper = mountRelease(createRelease({ id: 7, notification_status: 'clicked' }))
-
-    const snoozeBtn = wrapper.findAll('button').find(b => b.text().includes(t('release.snooze')))
-    expect(snoozeBtn).toBeTruthy()
-    await snoozeBtn!.trigger('click')
-    await new Promise(resolve => setTimeout(resolve, 0))
-
-    expect(setNotificationState).toHaveBeenCalledWith(7, 'snoozed', 1440)
   })
 })
 
@@ -483,35 +443,6 @@ describe('ReleaseItem.vue — 窗口隐藏/失焦后的瞬态层失效（真实�
     await nextTick()
 
     expect(document.body.querySelector('.release-hf-tooltip')).toBeNull()
-  })
-})
-
-describe('ReleaseItem.vue — 重要性样式', () => {
-  it('ai_importance="大" → release-importance-high', () => {
-    const wrapper = mountRelease(createRelease({ ai_importance: '大' }), { showImportance: true })
-
-    expect(wrapper.find('.release-item').classes()).toContain('release-importance-high')
-  })
-
-  it('ai_importance="中" → release-importance-medium', () => {
-    const wrapper = mountRelease(createRelease({ ai_importance: '中' }), { showImportance: true })
-
-    expect(wrapper.find('.release-item').classes()).toContain('release-importance-medium')
-  })
-
-  it('ai_importance="小" → release-importance-low', () => {
-    const wrapper = mountRelease(createRelease({ ai_importance: '小' }), { showImportance: true })
-
-    expect(wrapper.find('.release-item').classes()).toContain('release-importance-low')
-  })
-
-  it('无重要性时不加重要性 class', () => {
-    const wrapper = mountRelease(createRelease({ ai_importance: null }))
-
-    const classes = wrapper.find('.release-item').classes()
-    expect(classes).not.toContain('release-importance-high')
-    expect(classes).not.toContain('release-importance-medium')
-    expect(classes).not.toContain('release-importance-low')
   })
 })
 

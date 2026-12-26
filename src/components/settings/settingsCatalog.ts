@@ -399,28 +399,6 @@ export const SETTINGS_CATALOG: readonly SettingCatalogEntry[] = [
     gate: AI_ENABLED_GATE,
   },
   {
-    key: 'deepseek_min_importance',
-    tab: 'ai',
-    sectionKey: 'settings.section_ai_features',
-    labelKey: 'settings.notify_threshold',
-    optionKeys: [
-      'settings.importance_any',
-      'settings.importance_medium_or_above',
-      'settings.importance_high_only',
-    ],
-    keywords: ['ai', 'notify', 'notification', 'importance', 'threshold', '通知', '重要度'],
-    gate: AI_ENABLED_GATE,
-  },
-  {
-    key: 'show_importance',
-    tab: 'ai',
-    sectionKey: 'settings.section_ai_features',
-    labelKey: 'settings.show_importance',
-    descKey: 'settings.show_importance_hint',
-    keywords: ['ai', 'importance', 'badge', '重要度', '显示'],
-    gate: AI_ENABLED_GATE,
-  },
-  {
     key: 'ai_usage_stats',
     tab: 'ai',
     sectionKey: 'settings.section_ai_usage',

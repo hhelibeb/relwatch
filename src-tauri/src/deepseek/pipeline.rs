@@ -319,18 +319,11 @@ pub async fn generate_summaries_for_new(
         |client, model, base_url, prompt, text, _sink| async move {
             call_summary(&client, &model, &base_url, &prompt, &text).await
         },
-        |conn, release_id, (summary, importance)| {
-            if let Err(e) = db::releases::set_ai_summary(conn, release_id, &summary, &importance) {
+        |conn, release_id, summary| {
+            if let Err(e) = db::releases::set_ai_summary(conn, release_id, &summary) {
                 log::error!("保存摘要失败 id={}: {}", release_id, e);
             } else {
-                log_ai_job_result(
-                    conn,
-                    "INFO",
-                    "AI 摘要",
-                    release_id,
-                    &format!("重要度={}", importance),
-                    true,
-                );
+                log_ai_job_result(conn, "INFO", "AI 摘要", release_id, "", true);
             }
         },
         |conn, release_id, e| {

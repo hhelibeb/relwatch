@@ -56,9 +56,8 @@ pub async fn set_notification_state(
     state: tauri::State<'_, AppState>,
     release_id: i64,
     status: String,
-    snooze_minutes: Option<i64>,
 ) -> Result<(), String> {
-    release_service::set_notification_state(&state.db, release_id, status, snooze_minutes, &app)
+    release_service::set_notification_state(&state.db, release_id, status, &app)
         .await
         .map_err(|e| e.to_ipc_string())
 }
@@ -95,13 +94,11 @@ pub async fn batch_update_release_status(
     state: tauri::State<'_, AppState>,
     release_ids: Vec<i64>,
     status: String,
-    snooze_minutes: Option<i64>,
 ) -> Result<u32, String> {
     release_service::batch_update_release_status(
         &state.db,
         release_ids,
         status,
-        snooze_minutes,
         &app,
     )
     .await

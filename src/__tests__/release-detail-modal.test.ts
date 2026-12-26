@@ -69,9 +69,7 @@ function makeRelease(body: string | null): ReleaseInfo {
     body,
     detected_at: '2024-01-01T00:00:00Z',
     notification_status: 'clicked',
-    snooze_until: null,
     ai_summary: null,
-    ai_importance: null,
     body_translated: null,
     extra_metadata: null,
     source_description: null,
@@ -91,7 +89,6 @@ function mountModal(body: string | null = BODY_WITH_LINK_AND_IMAGE) {
 }
 
 interface ModalStoreOverrides {
-  showImportance?: boolean
   aiEnabled?: boolean
   agentEnabled?: boolean
   openAgentWorkspace?: ReturnType<typeof vi.fn>
@@ -99,7 +96,6 @@ interface ModalStoreOverrides {
 
 function mountModalWithRelease(release: ReleaseInfo, overrides: ModalStoreOverrides = {}) {
   const settingsStore = useSettingsStore()
-  if (overrides.showImportance !== undefined) settingsStore.settings.show_importance = overrides.showImportance
   if (overrides.aiEnabled !== undefined) {
     settingsStore.settings.deepseek_enabled = overrides.aiEnabled
     settingsStore.settings.deepseek_api_key_set = overrides.aiEnabled
@@ -154,24 +150,6 @@ describe('ReleaseDetailModal — 长文本截断兜底', () => {
     expect(document.body.querySelector('.release-detail-tag')).toBeNull()
     expect(document.body.querySelector('.release-detail-title')?.textContent).toBe('Example Article')
     wrapper.unmount()
-  })
-})
-
-describe('ReleaseDetailModal — 显示重要度开关', () => {
-  it('默认显示 AI 重要度徽标，开关关闭后隐藏', async () => {
-    const release = { ...makeRelease(null), ai_importance: '大' }
-
-    // modal 经 Teleport 渲染到 body，断言走 document.body
-    const on = mountModalWithRelease(release, { showImportance: true })
-    await nextTick()
-    expect(document.body.querySelectorAll('.release-importance-chip').length).toBe(1)
-    on.unmount()
-    expect(document.body.querySelector('.release-importance-chip')).toBeNull()
-
-    const off = mountModalWithRelease(release, { showImportance: false })
-    await nextTick()
-    expect(document.body.querySelector('.release-importance-chip')).toBeNull()
-    off.unmount()
   })
 })
 
@@ -743,59 +721,28 @@ describe('ReleaseDetailModal — 状态操作组', () => {
     return { ...makeRelease('## 正文'), notification_status: 'pending' }
   }
 
-  it('未读条目：提供「标记已读」与「忽略」，不显示「稍后提醒」', () => {
+  it('未读条目：提供「标记已读」与「忽略」', () => {
     const wrapper = mountModalWithRelease(unreadRelease())
 
     expect(actionLabels()).toContain(t('release.mark_read'))
     expect(actionLabels()).toContain(t('release.ignore'))
-    expect(actionLabels()).not.toContain(t('release.snooze'))
     wrapper.unmount()
   })
 
-  it('已读条目：提供「稍后提醒」，不再显示「标记已读」/「忽略」', () => {
+  it('已读条目：不再显示状态操作按钮与孤分隔线', () => {
     const wrapper = mountModalWithRelease({ ...makeRelease('## 正文'), notification_status: 'clicked' })
 
-    expect(actionLabels()).toContain(t('release.snooze'))
     expect(actionLabels()).not.toContain(t('release.mark_read'))
     expect(actionLabels()).not.toContain(t('release.ignore'))
+    expect(document.body.querySelector('.release-detail-actions-divider')).toBeNull()
     wrapper.unmount()
   })
 
-  // snoozed 未到期时 isUnreadStatus(..., snooze_until) 与 isReadStatus 同时为假，
-  // 只靠一个谓词二分会让它只剩「稍后提醒」（点下去只是重置提醒），
-  // 与卡片的判据（无需 snooze_until 的 isUnreadStatus + isReadStatus）对齐后才能取消提醒。
-  it('snoozed（未到期）：提供「标记已读」与「忽略」用于取消提醒，不显示「稍后提醒」', () => {
-    const future = new Date(Date.now() + 6 * 3600_000).toISOString()
-    const wrapper = mountModalWithRelease({
-      ...makeRelease('## 正文'),
-      notification_status: 'snoozed',
-      snooze_until: future,
-    })
-
-    expect(actionLabels()).toContain(t('release.mark_read'))
-    expect(actionLabels()).toContain(t('release.ignore'))
-    expect(actionLabels()).not.toContain(t('release.snooze'))
-    wrapper.unmount()
-  })
-
-  it('snoozed（已到期）：同样可标记已读/忽略', () => {
-    const past = new Date(Date.now() - 3600_000).toISOString()
-    const wrapper = mountModalWithRelease({
-      ...makeRelease('## 正文'),
-      notification_status: 'snoozed',
-      snooze_until: past,
-    })
-
-    expect(actionLabels()).toContain(t('release.mark_read'))
-    expect(actionLabels()).toContain(t('release.ignore'))
-    wrapper.unmount()
-  })
-
-  it('已忽略条目：可继续「稍后提醒」，不出现「标记已读」', () => {
+  it('已忽略条目：不再显示「标记已读」与孤分隔线', () => {
     const wrapper = mountModalWithRelease({ ...makeRelease('## 正文'), notification_status: 'ignored' })
 
-    expect(actionLabels()).toContain(t('release.snooze'))
     expect(actionLabels()).not.toContain(t('release.mark_read'))
+    expect(document.body.querySelector('.release-detail-actions-divider')).toBeNull()
     wrapper.unmount()
   })
 
@@ -803,7 +750,6 @@ describe('ReleaseDetailModal — 状态操作组', () => {
     const wrapper = mountModalWithRelease({ ...makeRelease('## 正文'), notification_status: 'unread' as never })
 
     expect(actionLabels()).not.toContain(t('release.mark_read'))
-    expect(actionLabels()).not.toContain(t('release.snooze'))
     expect(document.body.querySelector('.release-detail-actions-divider')).toBeNull()
     wrapper.unmount()
   })
@@ -826,16 +772,6 @@ describe('ReleaseDetailModal — 状态操作组', () => {
     await flushPromises()
 
     expect(setNotificationStateMock.mock.calls[0].slice(0, 2)).toEqual([1, 'ignored'])
-    wrapper.unmount()
-  })
-
-  it('点击「稍后提醒」→ setNotificationState(id, snoozed, 24 小时)', async () => {
-    const wrapper = mountModalWithRelease({ ...makeRelease('## 正文'), notification_status: 'clicked' })
-
-    actionButton(t('release.snooze'))!.click()
-    await flushPromises()
-
-    expect(setNotificationStateMock).toHaveBeenCalledWith(1, 'snoozed', 24 * 60)
     wrapper.unmount()
   })
 

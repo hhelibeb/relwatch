@@ -28,8 +28,8 @@ const expandAll = vi.fn()
 
 const SearchBarStub = defineComponent({
   name: 'ReleaseSearchBarStub',
-  props: ['statusFilter', 'importanceFilter', 'sourceFilter', 'viewMode', 'flagFilter', 'versionFilter'],
-  emits: ['update:modelValue', 'update:statusFilter', 'update:importanceFilter', 'update:viewMode',
+  props: ['statusFilter', 'sourceFilter', 'viewMode', 'flagFilter', 'versionFilter'],
+  emits: ['update:modelValue', 'update:statusFilter', 'update:viewMode',
     'update:deepSearch', 'update:flagFilter', 'update:versionFilter', 'searchEnter'],
   methods: { focusInput },
   template: '<div class="bar-stub" />',
@@ -96,9 +96,7 @@ function createRelease(id: number): ReleaseInfo {
     body: id === 1 ? '正文' : null,
     detected_at: '2025-01-01T00:00:00Z',
     notification_status: 'pending',
-    snooze_until: null,
     ai_summary: null,
-    ai_importance: null,
     body_translated: null,
     extra_metadata: null,
     source_description: null,
@@ -279,14 +277,12 @@ describe('ReleaseTab.vue — 视图状态持久化', () => {
     const wrapper = mountTab()
     const bar = wrapper.findComponent({ name: 'ReleaseSearchBarStub' })
     bar.vm.$emit('update:viewMode', 'aggregated')
-    bar.vm.$emit('update:importanceFilter', '大')
     bar.vm.$emit('update:versionFilter', 'major')
     await nextTick()
     wrapper.unmount()
 
     const restored = mountTab()
     expect(restored.findComponent({ name: 'ReleaseAggregatedListStub' }).exists()).toBe(true)
-    expect(restored.findComponent({ name: 'ReleaseSearchBarStub' }).props('importanceFilter')).toBe('大')
     expect(restored.findComponent({ name: 'ReleaseSearchBarStub' }).props('versionFilter')).toBe('major')
   })
 

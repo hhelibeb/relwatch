@@ -25,7 +25,6 @@ export const useSettingsStore = defineStore('settings', () => {
   const aiEnabled = computed(
     () => settings.value.deepseek_enabled && settings.value.deepseek_api_key_set,
   )
-  const showImportance = computed(() => settings.value.show_importance)
   const autoReadDetail = computed(() => normalizeAutoReadDetail(settings.value.auto_read_detail))
   const minimizeToTray = computed(() => settings.value.minimize_to_tray)
   const showSourceTypeIcons = computed(() => settings.value.show_source_type_icons)
@@ -117,7 +116,6 @@ export const useSettingsStore = defineStore('settings', () => {
     draft,
     saving,
     aiEnabled,
-    showImportance,
     autoReadDetail,
     minimizeToTray,
     showSourceTypeIcons,

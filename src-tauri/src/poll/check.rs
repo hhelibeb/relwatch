@@ -30,11 +30,11 @@ pub(super) fn mark_older_as_read(conn: &rusqlite::Connection, source_id: i64, sa
         .unwrap_or(false);
     if has_newer {
         for (id, _) in saved {
-            let _ = db::releases::set_notification_state(conn, *id, "clicked", None);
+            let _ = db::releases::set_notification_state(conn, *id, "clicked");
         }
     } else if saved.len() > 1 {
         for (id, _) in saved.iter().skip(1) {
-            let _ = db::releases::set_notification_state(conn, *id, "clicked", None);
+            let _ = db::releases::set_notification_state(conn, *id, "clicked");
         }
     }
 }

@@ -93,7 +93,7 @@ Exit codes:
 - **Capabilities**: `relwatch-cli capabilities`
   - `data`: `{"mode","protocol_version","capabilities":[{"method","scope","timeout_class","allow_internal_agent","summary","input_schema"}]}`
 - **Digest**: `relwatch-cli digest [--since <RFC3339|YYYY-MM-DD>] [--hours 24] [--unread|--read] [--type <type>] [--limit 50] [--per-source 5]` (alias: `releases digest`)
-  - `data`: `{"window_since","generated_at","total_matched","window_unread_count","global_unread_count","by_source_type","by_importance","sources":[{"source_id","source_type","owner","repo","description","total_in_window","unread_in_window","releases":[ReleaseSummary...]}],"truncated"}`
+  - `data`: `{"window_since","generated_at","total_matched","window_unread_count","global_unread_count","by_source_type","sources":[{"source_id","source_type","owner","repo","description","total_in_window","unread_in_window","releases":[ReleaseSummary...]}],"truncated"}`
 - **List sources**: `relwatch-cli sources list [--type github|youtube|bilibili|huggingface] [--enabled true|false]`
   - `data`: `{"items":[{"id","source_type","owner","repo","description","enabled","muted","last_checked_at","consecutive_failures","created_at"}]}`
 - **Add source** *(requires `read_write`)*:
@@ -132,8 +132,7 @@ Exit codes:
 
 ## Field Value Domains
 
-- `notification_status` (read): `pending` | `snoozed` | `clicked` | `ignored`
-- `ai_importance`: `大` | `中` | `小` | `null`
+- `notification_status` (read): `pending` | `clicked` | `ignored`
 - `version_bump`: `major` | `minor` | `patch` | `null`
 - Timestamps (`published_at`, `since`, `created_at`): UTC RFC3339 (`Z`) or `YYYY-MM-DD` for `--since`.
 

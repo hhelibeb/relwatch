@@ -76,8 +76,6 @@ pub struct AutomationConditions {
     #[serde(default)]
     pub video_kinds: Vec<String>,
     #[serde(default)]
-    pub min_importance: Option<String>,
-    #[serde(default)]
     pub hf_pipeline_tags: Vec<String>,
 }
 
@@ -333,14 +331,6 @@ pub fn validate_and_normalize_rule_input(input: &AutomationRuleInput) -> DbResul
     source_ids.sort_unstable();
     source_ids.dedup();
 
-    let min_importance = input
-        .conditions
-        .min_importance
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| matches!(*s, "大" | "中" | "小"))
-        .map(ToOwned::to_owned);
-
     let skill_path = input
         .action_config
         .skill_path
@@ -361,7 +351,6 @@ pub fn validate_and_normalize_rule_input(input: &AutomationRuleInput) -> DbResul
             exclude_prerelease: input.conditions.exclude_prerelease,
             version_bumps: clean_vec(&input.conditions.version_bumps),
             video_kinds: clean_vec(&input.conditions.video_kinds),
-            min_importance,
             hf_pipeline_tags: clean_vec(&input.conditions.hf_pipeline_tags),
         },
         action_type: input.action_type.clone(),

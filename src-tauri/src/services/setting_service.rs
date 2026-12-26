@@ -12,18 +12,18 @@ use crate::db::settings::{
     normalize_local_api_mode, normalize_translate_target_lang, strip_prompt_suffix,
     AUTO_BACKUP_INTERVAL_MAX, AUTO_BACKUP_INTERVAL_MIN, AUTO_BACKUP_KEEP_MAX,
     AUTO_BACKUP_KEEP_MIN, DEFAULT_AUTO_BACKUP_DIR, DEFAULT_AUTO_READ_DETAIL,
-    DEFAULT_DEEPSEEK_BASE_URL, DEFAULT_DEEPSEEK_MIN_IMPORTANCE, DEFAULT_DEEPSEEK_MODEL,
+    DEFAULT_DEEPSEEK_BASE_URL, DEFAULT_DEEPSEEK_MODEL,
     DEFAULT_DEEPSEEK_PROMPT_EDITABLE, DEFAULT_DEEPSEEK_TRANSLATE_TARGET_LANG,
     DEFAULT_GLOBAL_SHORTCUT, DEFAULT_LOCAL_API_MODE, DEFAULT_THEME, FONT_SCALE_MAX, FONT_SCALE_MIN,
     KEY_AUTO_BACKUP_DIR, KEY_AUTO_BACKUP_ENABLED, KEY_AUTO_BACKUP_INTERVAL_DAYS,
     KEY_AUTO_BACKUP_KEEP_COUNT, KEY_AUTO_CHECK_UPDATE, KEY_AUTO_READ_DETAIL, KEY_AUTO_START,
     KEY_BILIBILI_COOKIE, KEY_CHECK_PRERELEASES, KEY_DEEPSEEK_API_KEY, KEY_DEEPSEEK_BASE_URL,
-    KEY_DEEPSEEK_ENABLED, KEY_DEEPSEEK_MIN_IMPORTANCE, KEY_DEEPSEEK_MODEL, KEY_DEEPSEEK_PROMPT,
+    KEY_DEEPSEEK_ENABLED, KEY_DEEPSEEK_MODEL, KEY_DEEPSEEK_PROMPT,
     KEY_DEEPSEEK_PROXY_BYPASS, KEY_DEEPSEEK_TRANSLATE_RELEASE, KEY_DEEPSEEK_TRANSLATE_TARGET_LANG,
     KEY_ENABLE_USAGE_STATS, KEY_FETCH_HISTORY, KEY_FETCH_HISTORY_COUNT, KEY_FONT_SCALE,
     KEY_GITHUB_TOKEN, KEY_GLOBAL_SHORTCUT, KEY_GLOBAL_SHORTCUT_ENABLED, KEY_LANGUAGE,
     KEY_LOCAL_API_MODE, KEY_LOG_RETENTION, KEY_MINIMIZE_TO_TRAY, KEY_POLL_INTERVAL,
-    KEY_SHOW_IMPORTANCE, KEY_SHOW_SOURCE_TYPE_ICONS, KEY_THEME, KEY_YOUTUBE_API_KEY, SETTING_SPECS,
+    KEY_SHOW_SOURCE_TYPE_ICONS, KEY_THEME, KEY_YOUTUBE_API_KEY, SETTING_SPECS,
 };
 use crate::db::{self, DbPool};
 use crate::deepseek;
@@ -121,11 +121,6 @@ pub async fn get_settings(pool: &DbPool) -> AppResult<AppSettings> {
                 KEY_DEEPSEEK_PROMPT,
                 DEFAULT_DEEPSEEK_PROMPT_EDITABLE,
             )?),
-            deepseek_min_importance: get_setting_str(
-                conn,
-                KEY_DEEPSEEK_MIN_IMPORTANCE,
-                DEFAULT_DEEPSEEK_MIN_IMPORTANCE,
-            )?,
             deepseek_translate_release: get_setting_bool(
                 conn,
                 KEY_DEEPSEEK_TRANSLATE_RELEASE,
@@ -145,7 +140,6 @@ pub async fn get_settings(pool: &DbPool) -> AppResult<AppSettings> {
             font_scale: get_setting_i64(conn, KEY_FONT_SCALE, 100)?
                 .clamp(FONT_SCALE_MIN, FONT_SCALE_MAX),
             show_source_type_icons: get_setting_bool(conn, KEY_SHOW_SOURCE_TYPE_ICONS, true)?,
-            show_importance: get_setting_bool(conn, KEY_SHOW_IMPORTANCE, false)?,
             enable_usage_stats: get_setting_bool(conn, KEY_ENABLE_USAGE_STATS, true)?,
             auto_read_detail: normalize_auto_read_detail(&get_setting_str(
                 conn,
@@ -465,7 +459,6 @@ mod tests {
             "deepseek_api_key_set": false,
             "deepseek_proxy_bypass": false,
             "deepseek_prompt": "请用中文总结",
-            "deepseek_min_importance": "小",
             "deepseek_translate_release": false,
             "deepseek_translate_target_lang": "auto",
             "deepseek_max_concurrency": 10,
@@ -476,7 +469,6 @@ mod tests {
             "theme": "system",
             "font_scale": 100,
             "show_source_type_icons": true,
-            "show_importance": false,
             "enable_usage_stats": true,
             "auto_read_detail": "navigate",
             "local_api_mode": "off",
@@ -500,7 +492,7 @@ mod tests {
         for spec in SETTING_SPECS {
             assert!(obj.contains_key(spec.key), "missing key '{}'", spec.key);
         }
-        assert_eq!(SETTING_SPECS.len(), 33);
+        assert_eq!(SETTING_SPECS.len(), 31);
     }
 
     #[test]

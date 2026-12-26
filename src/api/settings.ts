@@ -26,7 +26,7 @@ export type CredentialKind = 'deepseek_api_key' | 'github_token' | 'youtube_api_
  * （由 `cross-boundary-constants.test.ts` 静态对拍守卫）。
  */
 export const DEEPSEEK_PROMPT_FIXED_SUFFIX =
-  '请严格按以下 JSON 格式返回（不要包含其他内容）：\n{"summary":"简短中文摘要","importance":"大|中|小"}'
+  '请严格按以下 JSON 格式返回（不要包含其他内容）：\n{"summary":"简短中文摘要"}'
 
 /** AI 请求并发数边界（须与 Rust `db::settings::DEEPSEEK_MAX_CONCURRENCY_*` 同步，见 cross-boundary-constants.test.ts）。 */
 export const DEEPSEEK_MAX_CONCURRENCY_MIN = 1
@@ -81,7 +81,6 @@ export const DEFAULT_SETTINGS: AppSettings = {
   deepseek_api_key_set: false,
   deepseek_proxy_bypass: false,
   deepseek_prompt: '',
-  deepseek_min_importance: '小',
   deepseek_translate_release: false,
   deepseek_translate_target_lang: 'auto',
   deepseek_max_concurrency: DEEPSEEK_MAX_CONCURRENCY_DEFAULT,
@@ -92,7 +91,6 @@ export const DEFAULT_SETTINGS: AppSettings = {
   theme: 'system',
   font_scale: 100,
   show_source_type_icons: true,
-  show_importance: false,
   enable_usage_stats: true,
   auto_read_detail: 'open',
   local_api_mode: 'off',

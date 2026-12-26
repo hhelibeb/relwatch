@@ -148,19 +148,6 @@ const resolvedEndpointPreview = computed(() => {
           <code>{{ DEEPSEEK_PROMPT_FIXED_SUFFIX }}</code>
         </div>
       </label>
-      <label class="setting-row" data-setting-key="deepseek_min_importance">
-        <span class="setting-label" :data-dirty="dirtyFields.has('deepseek_min_importance') || null">{{ t('settings.notify_threshold') }}</span>
-        <select v-model="form.deepseek_min_importance" class="select-input setting-select">
-          <option value="小">{{ t('settings.importance_any') }}</option>
-          <option value="中">{{ t('settings.importance_medium_or_above') }}</option>
-          <option value="大">{{ t('settings.importance_high_only') }}</option>
-        </select>
-      </label>
-      <label class="setting-row setting-row-checkbox" data-setting-key="show_importance">
-        <input type="checkbox" v-model="form.show_importance" />
-        <span class="setting-label" :data-dirty="dirtyFields.has('show_importance') || null">{{ t('settings.show_importance') }}</span>
-        <span class="setting-hint">{{ t('settings.show_importance_hint') }}</span>
-      </label>
     </template>
 
     <hr class="setting-divider" />

@@ -33,7 +33,7 @@ describe('releaseViewStorage — 视图状态', () => {
   })
 
   it('写入后读回一致（往返）', () => {
-    const state = { ...defaultReleaseViewState, viewMode: 'aggregated' as const, importanceFilter: '大' as const, sourceFilter: 'youtube' as const }
+    const state = { ...defaultReleaseViewState, viewMode: 'aggregated' as const, sourceFilter: 'youtube' as const }
     saveReleaseViewState(state)
     expect(loadReleaseViewState()).toEqual(state)
   })

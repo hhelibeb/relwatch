@@ -27,17 +27,13 @@ pub struct DetectedReleaseItem {
     pub is_latest_in_batch: bool,
 }
 
-/// 面向扩展的内部领域事件枚举：MVP 仅接入 `ReleaseDetected`（及内部 AI 摘要补全兜底
-/// `ReleaseAiAnalyzed`），后续新增 `ReleaseFlagged` / `PollCompleted` 等只需追加变体与路由。
+/// 面向扩展的内部领域事件枚举：MVP 仅接入 `ReleaseDetected`，
+/// 后续新增 `ReleaseFlagged` / `PollCompleted` 等只需追加变体与路由。
 #[derive(Debug, Clone)]
 pub enum DomainEvent {
     ReleaseDetected {
         poll_kind: PollTriggerKind,
         items: Vec<DetectedReleaseItem>,
-        suppress_automation: bool,
-    },
-    ReleaseAiAnalyzed {
-        release_ids: Vec<i64>,
         suppress_automation: bool,
     },
 }

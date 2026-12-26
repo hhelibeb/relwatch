@@ -3,7 +3,6 @@ use chrono::{DateTime, Duration, Utc};
 use crate::agent_session::SESSION_TITLE_MAX_CHARS;
 use crate::db::automation::{AutomationConditions, AutomationGuards};
 use crate::db::releases::ReleaseInfo;
-use crate::domain::release_policy::importance_ge;
 
 pub fn matches_release_conditions(cond: &AutomationConditions, rel: &ReleaseInfo) -> bool {
     if !cond.source_ids.is_empty() && !cond.source_ids.contains(&rel.source_id) {
@@ -30,15 +29,6 @@ pub fn matches_release_conditions(cond: &AutomationConditions, rel: &ReleaseInfo
             .map(|b| cond.version_bumps.iter().any(|v| v.eq_ignore_ascii_case(b)))
             .unwrap_or(false);
         if !matched {
-            return false;
-        }
-    }
-
-    if let Some(min_imp) = cond.min_importance.as_deref() {
-        let Some(actual) = rel.ai_importance.as_deref() else {
-            return false;
-        };
-        if !importance_ge(actual, min_imp) {
             return false;
         }
     }
@@ -184,9 +174,7 @@ mod tests {
             body: Some("desc".to_string()),
             detected_at: Utc::now().to_rfc3339(),
             notification_status: "pending".to_string(),
-            snooze_until: None,
             ai_summary: None,
-            ai_importance: None,
             body_translated: None,
             extra_metadata: Some(r#"{"kind":"video","duration":"PT15M"}"#.to_string()),
             source_description: Some("Tech Channel".to_string()),
@@ -221,18 +209,16 @@ mod tests {
     }
 
     #[test]
-    fn matches_github_importance_and_semver_bump() {
+    fn matches_github_prerelease_and_semver_bump() {
         let mut rel = sample_release();
         rel.source_type = "github".to_string();
         rel.prerelease = true;
         rel.version_bump = Some("major".to_string());
-        rel.ai_importance = Some("大".to_string());
 
         let cond = AutomationConditions {
             source_types: vec!["github".to_string()],
             exclude_prerelease: true,
             version_bumps: vec!["major".to_string()],
-            min_importance: Some("中".to_string()),
             ..Default::default()
         };
         assert!(!matches_release_conditions(&cond, &rel));
@@ -240,7 +226,7 @@ mod tests {
         rel.prerelease = false;
         assert!(matches_release_conditions(&cond, &rel));
 
-        rel.ai_importance = Some("小".to_string());
+        rel.version_bump = Some("patch".to_string());
         assert!(!matches_release_conditions(&cond, &rel));
     }
 

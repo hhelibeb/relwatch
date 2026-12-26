@@ -50,7 +50,7 @@ pub(super) async fn collect_pending_and_notify(
         )
     });
 
-    // 派发桌面通知。Pending here means unread and eligible now, including expired snoozes.
+    // 派发桌面通知。Pending here means unread and not yet notified.
     // 通过 Emitter trait 注入，可测上下文中替换为 NoopEmitter。
     for release in &pending {
         // 静默的源：只标记已通知，不发送桌面通知
@@ -90,7 +90,6 @@ pub(super) async fn collect_pending_and_notify(
             repo: release.repo.clone(),
             tag: notify_tag,
             name: release.release_name.clone(),
-            importance: release.ai_importance.clone(),
         });
     }
 

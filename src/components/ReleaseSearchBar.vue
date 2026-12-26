@@ -6,16 +6,14 @@ import { track } from '../composables/useUsageTracking'
 import { getSourceTypeDef, sourceTypeDefs } from '../api/source-registry'
 import { FLAG_ITEMS, flagColorByIndex, releaseFlagged } from '../utils/releaseFlag'
 import { isUnreadStatus } from '../utils'
-import { useSettingsStore } from '../stores/settings'
 import { useCatalogStore } from '../stores/catalog'
 import { useAgentStore } from '../stores/agent'
 import type { ReleaseInfo } from '../api/releases'
-import type { ReleaseFlagFilter, ReleaseImportanceFilter, ReleaseSourceFilter, ReleaseStatusFilter, ReleaseVersionFilter, ViewMode } from './releaseTypes'
+import type { ReleaseFlagFilter, ReleaseSourceFilter, ReleaseStatusFilter, ReleaseVersionFilter, ViewMode } from './releaseTypes'
 
 const props = withDefaults(defineProps<{
   modelValue: string
   statusFilter: ReleaseStatusFilter
-  importanceFilter: ReleaseImportanceFilter
   sourceFilter: ReleaseSourceFilter
   viewMode: ViewMode
   flagFilter: ReleaseFlagFilter
@@ -44,7 +42,6 @@ const props = withDefaults(defineProps<{
 const emit = defineEmits<{
   'update:modelValue': [value: string]
   'update:statusFilter': [value: ReleaseStatusFilter]
-  'update:importanceFilter': [value: ReleaseImportanceFilter]
   'update:sourceFilter': [value: ReleaseSourceFilter]
   'update:viewMode': [value: ViewMode]
   'update:flagFilter': [value: ReleaseFlagFilter]
@@ -65,24 +62,15 @@ const filterDropdown = useDropdown({
   hoverOpen: true,
 })
 
-const settingsStore = useSettingsStore()
 const catalogStore = useCatalogStore()
 const agentStore = useAgentStore()
 
-const showImportance = computed(() => settingsStore.showImportance)
 const agentEnabled = computed(() => catalogStore.agentEnabled)
 const showDeepSearchLimit = computed(() => props.deepSearch === true && props.bodyTruncated === true)
 
 const statusDisplayText = computed(() => {
   if (props.statusFilter === 'unread') return t('release.filter_unread')
   if (props.statusFilter === 'read') return t('release.filter_read')
-  return t('release.filter_all')
-})
-
-const importanceDisplayText = computed(() => {
-  if (props.importanceFilter === '大') return t('release.importance_high')
-  if (props.importanceFilter === '中') return t('release.importance_medium')
-  if (props.importanceFilter === '小') return t('release.importance_low')
   return t('release.filter_all')
 })
 
@@ -141,17 +129,17 @@ const versionDisplayText = computed(() => {
 })
 
 // ── 选项计数标注：「未读 / 已标记」等高频选项在 label 后追加 (n)；0 条不追加 ──
-const unreadCount = computed(() => props.releases.filter(r => isUnreadStatus(r.notification_status, r.snooze_until)).length)
+const unreadCount = computed(() => props.releases.filter(r => isUnreadStatus(r.notification_status)).length)
 const flaggedCount = computed(() => props.releases.filter(r => releaseFlagged(r)).length)
 const withCount = (label: string, n: number) => (n > 0 ? `${label} (${n})` : label)
 
-// ── 漏斗面板分组，单选即选即关；重要度分组受「显示重要度」开关控制。
+// ── 漏斗面板分组，单选即选即关。
 // 栏上已有一级入口的维度（状态）排在面板末位，低频维度靠前 ──
 interface MoreGroup {
   key: string
   title: string
   current: unknown
-  options: { value: unknown; label: string; dotClass?: string; flagColor?: string; iconHref?: string; emphasis?: boolean }[]
+  options: { value: unknown; label: string; flagColor?: string; iconHref?: string; emphasis?: boolean }[]
   select: (value: unknown) => void
 }
 
@@ -172,18 +160,6 @@ const moreGroups = computed<MoreGroup[]>(() => [
     current: props.versionFilter,
     options: [{ value: 'all', label: t('release.filter_all') }, ...versionOptions.value],
     select: (v) => selectVersionFilter(v as ReleaseVersionFilter),
-  },
-  {
-    key: 'importance',
-    title: t('tab.importance'),
-    current: props.importanceFilter,
-    options: [
-      { value: 'all', label: t('release.filter_all') },
-      { value: '大', label: t('release.importance_high'), dotClass: 'importance-dot-high' },
-      { value: '中', label: t('release.importance_medium'), dotClass: 'importance-dot-medium' },
-      { value: '小', label: t('release.importance_low'), dotClass: 'importance-dot-low' },
-    ],
-    select: (v) => selectImportanceFilter(v as ReleaseImportanceFilter),
   },
   {
     key: 'flag',
@@ -210,14 +186,11 @@ const moreGroups = computed<MoreGroup[]>(() => [
   },
 ])
 
-const visibleGroups = computed<MoreGroup[]>(() =>
-  moreGroups.value.filter(group => showImportance.value || group.key !== 'importance'))
-
-// ── 漏斗面板双列：保持语义顺序，按 ceil(n/2) 动态分列（5 组=3+2，关闭重要度后 4 组=2+2），
+// ── 漏斗面板双列：保持语义顺序，按 ceil(n/2) 动态分列（4 组=2+2），
 // 两列各自独立堆叠，避免单列过长必须滚动；
 // 列容器 role=presentation 对读屏穿透，menu 的可访问子元素仍为 group ──
 const moreGroupColumns = computed<MoreGroup[][]>(() => {
-  const groups = visibleGroups.value
+  const groups = moreGroups.value
   const half = Math.ceil(groups.length / 2)
   return [groups.slice(0, half), groups.slice(half)]
 })
@@ -255,10 +228,6 @@ const activeChips = computed<ActiveChip[]>(() => {
   }
   if (props.sourceFilter !== 'all') {
     chips.push({ key: 'source', label: sourceDisplayText.value, iconHref: sourceDef.value?.icon, clear: () => emit('update:sourceFilter', 'all') })
-  }
-  if (showImportance.value && props.importanceFilter !== 'all') {
-    const dotMap: Record<string, string> = { 大: 'var(--danger)', 中: 'var(--warning)', 小: 'var(--success)' }
-    chips.push({ key: 'importance', label: importanceDisplayText.value, dot: dotMap[props.importanceFilter], clear: () => emit('update:importanceFilter', 'all') })
   }
   return chips
 })
@@ -335,12 +304,6 @@ function selectStatusFilter(value: ReleaseStatusFilter) {
   track('release.filter_status')
 }
 
-function selectImportanceFilter(value: ReleaseImportanceFilter) {
-  emit('update:importanceFilter', value)
-  filterDropdown.close()
-  track('release.filter_importance')
-}
-
 function selectSourceFilter(value: ReleaseSourceFilter) {
   emit('update:sourceFilter', value)
   filterDropdown.close()
@@ -371,7 +334,6 @@ function clearAllFilters() {
   emit('update:versionFilter', 'all')
   emit('update:flagFilter', 'all')
   emit('update:sourceFilter', 'all')
-  emit('update:importanceFilter', 'all')
   filterDropdown.close()
   track('release.filter_clear_all')
 }
@@ -419,14 +381,13 @@ function clearAllFilters() {
                     >
                       <span v-if="opt.flagColor" class="filter-type-icon" :style="{ color: opt.flagColor }"><svg><use href="/icons.svg#flag-tag-icon"/></svg></span>
                       <span v-else-if="opt.iconHref" class="filter-type-icon"><svg><use :href="opt.iconHref"/></svg></span>
-                      <span v-else-if="opt.dotClass" class="importance-dot" :class="opt.dotClass"></span>
                       {{ opt.label }}
                     </button>
                   </div>
                 </template>
               </div>
             </div>
-            <!-- 仅在有激活筛选时出现：一键重置五个维度（不动搜索词） -->
+            <!-- 仅在有激活筛选时出现：一键重置四个维度（不动搜索词） -->
             <button v-if="activeChips.length" type="button" role="menuitem" class="filter-clear-all" @click="clearAllFilters">{{ t('release.filter_clear_all') }}</button>
           </div>
         </div>
@@ -761,28 +722,6 @@ function clearAllFilters() {
 .filter-type-icon svg {
   width: 14px;
   height: 14px;
-}
-
-/* 重要度圆点：与版本卡片徽章同源的语义色，替代 emoji */
-.importance-dot {
-  display: inline-block;
-  width: 8px;
-  height: 8px;
-  margin-right: 6px;
-  border-radius: var(--radius-pill);
-  flex-shrink: 0;
-}
-
-.importance-dot-high {
-  background: var(--danger);
-}
-
-.importance-dot-medium {
-  background: var(--warning);
-}
-
-.importance-dot-low {
-  background: var(--success);
 }
 
 .release-toolbar-actions {

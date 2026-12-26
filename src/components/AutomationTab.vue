@@ -185,9 +185,6 @@ function describeWhen(rule: AutomationRule): string {
   if (versionBumps.length > 0) {
     parts.push(versionBumps.join('/'))
   }
-  if (c.min_importance) {
-    parts.push(c.min_importance === '大' ? t('automation.importance_high') : t('automation.importance_mid'))
-  }
   if (titleKeywords.length > 0) {
     parts.push(`"${titleKeywords.join(', ')}"`)
   }

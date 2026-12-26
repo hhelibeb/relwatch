@@ -190,7 +190,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_should_show_badge_snoozed_due_and_future() {
+    fn test_should_show_badge_read_and_pending() {
         let conn = crate::db::init::init_memory_db().unwrap();
         let sid = crate::db::sources::add_source(&conn, "github", "o", "r", "").unwrap();
         let rid = crate::db::releases::insert_release(
@@ -205,16 +205,13 @@ mod tests {
         )
         .unwrap();
 
-        let future = (chrono::Utc::now() + chrono::Duration::hours(1)).to_rfc3339();
-        crate::db::releases::set_notification_state(&conn, rid, "snoozed", Some(&future)).unwrap();
-        assert!(!should_show_badge(&conn));
-
-        let past = (chrono::Utc::now() - chrono::Duration::hours(1)).to_rfc3339();
-        crate::db::releases::set_notification_state(&conn, rid, "snoozed", Some(&past)).unwrap();
         assert!(should_show_badge(&conn));
 
-        crate::db::releases::set_notification_state(&conn, rid, "clicked", None).unwrap();
+        crate::db::releases::set_notification_state(&conn, rid, "clicked").unwrap();
         assert!(!should_show_badge(&conn));
+
+        crate::db::releases::set_notification_state(&conn, rid, "pending").unwrap();
+        assert!(should_show_badge(&conn));
     }
 
     /// 整条链路集成测试：DB 读取未读 + muted → 判定 → 是否亮红点。

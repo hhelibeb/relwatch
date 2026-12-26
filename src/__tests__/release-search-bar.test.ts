@@ -11,17 +11,11 @@ import { createRelease } from './helpers'
 import type { ReleaseInfo } from '../api/releases'
 
 interface StoreOverrides {
-  showImportance?: boolean
   agentEnabled?: boolean
   openAgentWorkspace?: ReturnType<typeof vi.fn>
 }
 
-const withImportanceShown: StoreOverrides = { showImportance: true }
-
 function applyStoreOverrides(overrides: StoreOverrides = {}) {
-  if (overrides.showImportance !== undefined) {
-    useSettingsStore().settings.show_importance = overrides.showImportance
-  }
   if (overrides.agentEnabled !== undefined) {
     useCatalogStore().agentConfig = { enabled: overrides.agentEnabled } as never
   }
@@ -36,7 +30,6 @@ function createWrapper(props: Record<string, unknown> = {}, overrides: StoreOver
     props: {
       modelValue: '',
       statusFilter: 'all',
-      importanceFilter: 'all',
       sourceFilter: 'all',
       viewMode: 'simple',
       flagFilter: 'all',
@@ -484,8 +477,8 @@ describe('ReleaseSearchBar — 筛选触发器键盘操作', () => {
 // ============ 组合筛选场景 ============
 
 describe('ReleaseSearchBar — 组合筛选场景', () => {
-  it('同时使用搜索、状态筛选、重要度筛选并切换视图', async () => {
-    const wrapper = createWrapper({}, withImportanceShown)
+  it('同时使用搜索、状态筛选、来源筛选并切换视图', async () => {
+    const wrapper = createWrapper()
 
     // 输入搜索词（搜索同步有防抖，需推进计时器）
     vi.useFakeTimers()
@@ -499,12 +492,12 @@ describe('ReleaseSearchBar — 组合筛选场景', () => {
     await fields[2].findAll('.filter-dropdown button')[1].trigger('click')
     expect(wrapper.emitted('update:statusFilter')?.[0]).toEqual(['unread'])
 
-    // 选择重要度"大"（已收进漏斗面板）
+    // 选择来源"GitHub"（已收进漏斗面板）
     const moreField = wrapper.findAll('.filter-field')[0]
     await moreField.find('.filter-trigger').trigger('click')
-    const importanceBtn = moreField.findAll('.filter-more-panel button').find(b => b.text() === t('release.importance_high'))
-    await importanceBtn!.trigger('click')
-    expect(wrapper.emitted('update:importanceFilter')?.[0]).toEqual(['大'])
+    const ghBtn = moreField.findAll('.filter-more-panel button').find(b => b.text() === t('source.type_github'))
+    await ghBtn!.trigger('click')
+    expect(wrapper.emitted('update:sourceFilter')?.[0]).toEqual(['github'])
 
     // 切换到日历视图（视图已折叠为下拉，位于第 4 个筛选字段）
     const viewField = wrapper.findAll('.filter-field')[3]
@@ -557,7 +550,6 @@ function createProtectiveReleases(): ReleaseInfo[] {
       release_name: 'Tauri stable',
       published_at: '2025-05-03T00:00:00Z',
       notification_status: 'pending',
-      ai_importance: '大',
       body: 'desktop framework',
     }),
     createRelease({
@@ -568,7 +560,6 @@ function createProtectiveReleases(): ReleaseInfo[] {
       release_name: 'Vue minor',
       published_at: '2025-05-02T00:00:00Z',
       notification_status: 'clicked',
-      ai_importance: '中',
       body: 'reactivity improvements',
     }),
     createRelease({
@@ -579,7 +570,6 @@ function createProtectiveReleases(): ReleaseInfo[] {
       release_name: 'RelWatch patch',
       published_at: '2025-05-01T00:00:00Z',
       notification_status: 'ignored',
-      ai_importance: '小',
       body: 'settings polish',
     }),
     createRelease({
@@ -589,8 +579,7 @@ function createProtectiveReleases(): ReleaseInfo[] {
       tag_name: 'v2.1.0',
       release_name: 'Tauri patch',
       published_at: '2025-05-04T00:00:00Z',
-      notification_status: 'snoozed',
-      ai_importance: '中',
+      notification_status: 'pending',
       body: 'security fixes',
     }),
   ]
@@ -691,29 +680,6 @@ describe('ReleaseTab — 保护性行为测试', () => {
 
     wrapper.findComponent(ReleaseSearchBar).vm.$emit('update:statusFilter', 'unread')
     expect(wrapper.emitted('update:statusFilter')?.[0]).toEqual(['unread'])
-  })
-
-  it('重要度过滤覆盖全部 / 大 / 中 / 小', async () => {
-    const wrapper = createReleaseTabWrapper(createProtectiveReleases(), {}, withImportanceShown)
-    const bar = wrapper.findComponent(ReleaseSearchBar)
-
-    expect(wrapper.findAllComponents(ReleaseItem)).toHaveLength(4)
-
-    bar.vm.$emit('update:importanceFilter', '大')
-    await wrapper.vm.$nextTick()
-    expect(wrapper.findAllComponents(ReleaseItem).map(item => releaseProp(item).id)).toEqual([1])
-
-    bar.vm.$emit('update:importanceFilter', '中')
-    await wrapper.vm.$nextTick()
-    expect(wrapper.findAllComponents(ReleaseItem).map(item => releaseProp(item).id)).toEqual([4, 2])
-
-    bar.vm.$emit('update:importanceFilter', '小')
-    await wrapper.vm.$nextTick()
-    expect(wrapper.findAllComponents(ReleaseItem).map(item => releaseProp(item).id)).toEqual([3])
-
-    bar.vm.$emit('update:importanceFilter', 'all')
-    await wrapper.vm.$nextTick()
-    expect(wrapper.findAllComponents(ReleaseItem)).toHaveLength(4)
   })
 
   it('可以在简单 / 聚合 / 日历三种视图间切换', async () => {
@@ -822,12 +788,12 @@ describe('ReleaseSearchBar — 漏斗面板', () => {
     return group
   }
 
-  it('面板包含五个分组：来源/版本/重要/标记/状态', async () => {
-    const wrapper = createWrapper({}, withImportanceShown)
+  it('面板包含四个分组：来源/版本/标记/状态', async () => {
+    const wrapper = createWrapper()
     const panel = await openMorePanel(wrapper)
 
     const titles = panel.findAll('.filter-group-title').map(el => el.text())
-    expect(titles).toEqual([t('tab.source'), t('release.bump'), t('tab.importance'), t('release.flag'), t('tab.status')])
+    expect(titles).toEqual([t('tab.source'), t('release.bump'), t('release.flag'), t('tab.status')])
   })
 
   it('「未读 / 已标记」选项追加数量标注，0 条不追加', async () => {
@@ -884,7 +850,6 @@ describe('ReleaseSearchBar — 漏斗面板', () => {
     expect(active.emitted('update:versionFilter')?.[0]).toEqual(['all'])
     expect(active.emitted('update:flagFilter')?.[0]).toEqual(['all'])
     expect(active.emitted('update:sourceFilter')?.[0]).toEqual(['all'])
-    expect(active.emitted('update:importanceFilter')?.[0]).toEqual(['all'])
     expect(moreField(active).find('.filter-more-panel').exists()).toBe(false)
   })
 
@@ -935,17 +900,6 @@ describe('ReleaseSearchBar — 漏斗面板', () => {
     expect(wrapper.emitted('update:flagFilter')?.[0]).toEqual([1])
   })
 
-  it('重要度组选「大」emit update:importanceFilter("大") 并关闭', async () => {
-    const wrapper = createWrapper({}, withImportanceShown)
-    await openMorePanel(wrapper)
-
-    const buttons = groupButtons(wrapper, t('tab.importance'))
-    await buttons[1].trigger('click')
-
-    expect(wrapper.emitted('update:importanceFilter')?.[0]).toEqual(['大'])
-    expect(moreField(wrapper).find('.filter-more-panel').exists()).toBe(false)
-  })
-
   it('面板内当前选中项高亮（分组组「已标记」）', async () => {
     const wrapper = createWrapper({ flagFilter: 'flagged' })
     await openMorePanel(wrapper)
@@ -955,7 +909,7 @@ describe('ReleaseSearchBar — 漏斗面板', () => {
   })
 
   it('漏斗触发按钮显示激活筛选计数徽标', () => {
-    const wrapper = createWrapper({ statusFilter: 'unread', importanceFilter: '大' }, withImportanceShown)
+    const wrapper = createWrapper({ statusFilter: 'unread', sourceFilter: 'github' })
     expect(wrapper.find('.filter-more-count').text()).toBe('2')
 
     const clean = createWrapper()
@@ -975,16 +929,14 @@ describe('ReleaseSearchBar — 激活筛选 chips', () => {
       versionFilter: 'major',
       flagFilter: 1,
       sourceFilter: 'github',
-      importanceFilter: '大',
-    }, withImportanceShown)
+    })
 
     const chips = wrapper.findAll('.filter-chip')
-    expect(chips).toHaveLength(5)
+    expect(chips).toHaveLength(4)
     expect(chips[0].text()).toContain(t('release.filter_unread'))
     expect(chips[1].text()).toContain(t('release.bump_major'))
     expect(chips[2].text()).toContain(t('release.flag_red'))
     expect(chips[3].text()).toContain(t('source.type_github'))
-    expect(chips[4].text()).toContain(t('release.importance_high'))
 
     await chips[2].trigger('click')
     expect(wrapper.emitted('update:flagFilter')?.[0]).toEqual(['all'])
@@ -1039,44 +991,18 @@ describe('ReleaseSearchBar — 深度搜索能力边界', () => {
   })
 })
 
-describe('ReleaseSearchBar — 显示重要度开关', () => {
-  function mountWithoutImportance(props: Record<string, unknown> = {}) {
-    return createWrapper(props, { showImportance: false })
-  }
-
-  it('关闭时漏斗面板不含重要度分组（4 组）', async () => {
-    const wrapper = mountWithoutImportance()
-    const field = wrapper.findAll('.filter-field')[0]
-    await field.find('.filter-trigger').trigger('click')
-    const panel = field.find('.filter-more-panel')
-
-    const titles = panel.findAll('.filter-group-title').map(el => el.text())
-    expect(titles).toEqual([t('tab.source'), t('release.bump'), t('release.flag'), t('tab.status')])
-  })
-
-  it('关闭时激活的重要度筛选不显示 chip（其余 chip 不受影响）', () => {
-    const wrapper = mountWithoutImportance({ statusFilter: 'unread', importanceFilter: '大' })
-
-    const chips = wrapper.findAll('.filter-chip')
-    expect(chips).toHaveLength(1)
-    expect(chips[0].text()).toContain(t('release.filter_unread'))
-  })
-})
-
 describe('ReleaseSearchBar — 未读计数口径', () => {
-  it('未到期的 snoozed 记录不计入未读数，已到期的计入', async () => {
-    const future = new Date(Date.now() + 3600_000).toISOString()
-    const past = new Date(Date.now() - 3600_000).toISOString()
+  it('仅 pending 记录计入未读数', async () => {
     const wrapper = createWrapper({
       releases: [
         createRelease({ id: 1, notification_status: 'pending' }),
-        createRelease({ id: 2, notification_status: 'snoozed', snooze_until: future }),
-        createRelease({ id: 3, notification_status: 'snoozed', snooze_until: past }),
+        createRelease({ id: 2, notification_status: 'clicked' }),
+        createRelease({ id: 3, notification_status: 'ignored' }),
       ],
     })
     const statusField = wrapper.findAll('.filter-field')[2]
     await statusField.find('.filter-trigger').trigger('click')
     const unreadBtn = statusField.findAll('.filter-dropdown button')[1]
-    expect(unreadBtn.text()).toBe(`${t('release.filter_unread')} (2)`)
+    expect(unreadBtn.text()).toBe(`${t('release.filter_unread')} (1)`)
   })
 })

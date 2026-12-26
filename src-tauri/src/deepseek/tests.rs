@@ -17,7 +17,7 @@ fn sample_response() -> serde_json::Value {
     serde_json::json!({
         "choices": [{
             "message": {
-                "content": r#"{"summary":"测试摘要内容","importance":"中"}"#
+                "content": r#"{"summary":"测试摘要内容"}"#
             }
         }]
     })
@@ -35,9 +35,8 @@ async fn test_call_summary_200_success() {
     let client = crate::http::test_client();
     let result = call_summary(&client, "test-model", &mock.uri(), DEFAULT_DEEPSEEK_PROMPT_EDITABLE, "Some release body").await;
     assert!(result.is_ok());
-    let ((summary, importance), _) = result.unwrap();
+    let (summary, _) = result.unwrap();
     assert_eq!(summary, "测试摘要内容");
-    assert_eq!(importance, "中");
 }
 
 #[tokio::test]
@@ -824,7 +823,7 @@ async fn test_generate_summaries_no_api_key_no_call() {
     assert_eq!(retry_count(&conn, id), 0, "无 api_key 不应触发请求");
 }
 
-/// 成功路径：mock 200 返回摘要 JSON，应写回 ai_summary / ai_importance 并重置 retry_count。
+/// 成功路径：mock 200 返回摘要 JSON，应写回 ai_summary 并重置 retry_count。
 #[tokio::test]
 async fn test_generate_summaries_success_writes_summary() {
     let mock = MockServer::start().await;
@@ -843,7 +842,6 @@ async fn test_generate_summaries_success_writes_summary() {
     let conn = pool.get().unwrap();
     let rel = db::releases::get_release(&conn, id).unwrap().unwrap();
     assert_eq!(rel.ai_summary.as_deref(), Some("测试摘要内容"));
-    assert_eq!(rel.ai_importance.as_deref(), Some("中"));
     assert_eq!(retry_count(&conn, id), 0, "成功后 retry_count 应被重置");
 }
 
@@ -1706,7 +1704,7 @@ async fn test_call_summary_accepts_markdown_fenced_json_without_retry() {
         .await;
 
     let client = crate::http::test_client();
-    let ((summary, importance), _) = call_summary(
+    let (summary, _) = call_summary(
         &client,
         "test-model",
         &mock.uri(),
@@ -1716,7 +1714,6 @@ async fn test_call_summary_accepts_markdown_fenced_json_without_retry() {
     .await
     .unwrap();
     assert_eq!(summary, "围栏兼容测试");
-    assert_eq!(importance, "大");
     assert_eq!(mock.received_requests().await.unwrap().len(), 1);
 }
 

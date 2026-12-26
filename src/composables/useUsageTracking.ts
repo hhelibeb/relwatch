@@ -41,7 +41,6 @@ export type UsageEventKey =
   | 'release.view_aggregated'
   | 'release.view_calendar'
   | 'release.filter_status'
-  | 'release.filter_importance'
   | 'release.filter_source'
   | 'release.filter_flag'
   | 'release.filter_bump'
@@ -62,7 +61,6 @@ export type UsageEventKey =
   | 'release.collapse_agent_workspace'
   | 'release.open_link'
   | 'release.open_image'
-  | 'release.snooze'
   | 'release.ignore'
   | 'release.read_full'
   | 'release.translate'
@@ -169,7 +167,6 @@ export type BackendUsageEventKey =
   | 'notify.automation_click'
   | 'notify.go'
   | 'notify.ignore'
-  | 'notify.snooze'
   | 'local_api.caller.external'
   | 'local_api.caller.internal'
   | 'local_api.system.ping'
@@ -194,7 +191,12 @@ export type BackendUsageEventKey =
   | 'local_api.automation.delete'
 
 /** 已退役但历史库中仍可能残留的旧事件 key。 */
-export type LegacyUsageEventKey = 'release.open' | 'release.copy'
+export type LegacyUsageEventKey =
+  | 'release.open'
+  | 'release.copy'
+  | 'release.snooze'
+  | 'release.filter_importance'
+  | 'notify.snooze'
 
 export type KnownUsageEventKey = UsageEventKey | BackendUsageEventKey | LegacyUsageEventKey
 

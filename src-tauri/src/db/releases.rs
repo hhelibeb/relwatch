@@ -2,8 +2,7 @@ use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
 use specta::Type;
 
-use crate::db::settings::{get_setting_str, KEY_DEEPSEEK_MIN_IMPORTANCE, DEFAULT_DEEPSEEK_MIN_IMPORTANCE};
-use crate::domain::release_policy::{bump_between, importance_ge, is_release_due, parse_semver};
+use crate::domain::release_policy::{bump_between, parse_semver};
 use crate::error::{DbError, DbResult};
 
 #[derive(Debug, Serialize, Deserialize, Clone, Type)]
@@ -21,9 +20,7 @@ pub struct ReleaseInfo {
     pub body: Option<String>,
     pub detected_at: String,
     pub notification_status: String,
-    pub snooze_until: Option<String>,
     pub ai_summary: Option<String>,
-    pub ai_importance: Option<String>,
     pub body_translated: Option<String>,
     pub extra_metadata: Option<String>,
     /// 所属源的描述（YouTube 源存频道名），前端用于展示可读名称。
@@ -355,11 +352,10 @@ pub fn set_ai_summary(
     conn: &Connection,
     release_id: i64,
     summary: &str,
-    importance: &str,
 ) -> DbResult<()> {
     conn.execute(
-        "UPDATE releases SET ai_summary = ?1, ai_importance = ?2, retry_count = 0 WHERE id = ?3",
-        rusqlite::params![summary, importance, release_id],
+        "UPDATE releases SET ai_summary = ?1, retry_count = 0 WHERE id = ?2",
+        rusqlite::params![summary, release_id],
     )?;
     Ok(())
 }
@@ -397,10 +393,9 @@ pub fn set_notification_state(
     conn: &Connection,
     release_id: i64,
     status: &str,
-    snooze_until: Option<&str>,
 ) -> DbResult<()> {
     match status {
-        "pending" | "snoozed" | "clicked" | "ignored" => {}
+        "pending" | "clicked" | "ignored" => {}
         _ => {
             return Err(DbError::validation_args(
                 "err.invalid_notification_status",
@@ -410,13 +405,13 @@ pub fn set_notification_state(
     }
     let now = chrono::Utc::now().to_rfc3339();
     conn.execute(
-        "INSERT INTO notification_state (release_id, status, snooze_until, created_at, updated_at)
-         VALUES (?1, ?2, ?3, ?4, ?4)
-         ON CONFLICT(release_id) DO UPDATE SET status = ?2, snooze_until = ?3,
-           last_notified_at = CASE WHEN ?2 IN ('snoozed', 'pending') THEN NULL ELSE last_notified_at END,
-           notify_failures = CASE WHEN ?2 IN ('snoozed', 'pending') THEN 0 ELSE notify_failures END,
-           updated_at = ?4",
-        params![release_id, status, snooze_until, now],
+        "INSERT INTO notification_state (release_id, status, created_at, updated_at)
+         VALUES (?1, ?2, ?3, ?3)
+         ON CONFLICT(release_id) DO UPDATE SET status = ?2,
+           last_notified_at = CASE WHEN ?2 = 'pending' THEN NULL ELSE last_notified_at END,
+           notify_failures = CASE WHEN ?2 = 'pending' THEN 0 ELSE notify_failures END,
+           updated_at = ?3",
+        params![release_id, status, now],
     )?;
     Ok(())
 }
@@ -425,10 +420,9 @@ pub fn batch_set_notification_state(
     conn: &Connection,
     release_ids: &[i64],
     status: &str,
-    snooze_until: Option<&str>,
 ) -> DbResult<u32> {
     match status {
-        "pending" | "snoozed" | "clicked" | "ignored" => {}
+        "pending" | "clicked" | "ignored" => {}
         _ => {
             return Err(DbError::validation_args(
                 "err.invalid_notification_status",
@@ -443,18 +437,17 @@ pub fn batch_set_notification_state(
     let now = chrono::Utc::now().to_rfc3339();
     let mut total = 0usize;
     for chunk in ids.chunks(super::BATCH_CHUNK_SIZE) {
-        let placeholders = super::in_placeholders(chunk.len(), 4);
+        let placeholders = super::in_placeholders(chunk.len(), 3);
         let sql = format!(
-            "INSERT INTO notification_state (release_id, status, snooze_until, created_at, updated_at)
-             SELECT id, ?1, ?2, ?3, ?3 FROM releases WHERE id IN ({placeholders})
-             ON CONFLICT(release_id) DO UPDATE SET status = ?1, snooze_until = ?2,
-               last_notified_at = CASE WHEN ?1 IN ('snoozed', 'pending') THEN NULL ELSE last_notified_at END,
-               notify_failures = CASE WHEN ?1 IN ('snoozed', 'pending') THEN 0 ELSE notify_failures END,
-               updated_at = ?3"
+            "INSERT INTO notification_state (release_id, status, created_at, updated_at)
+             SELECT id, ?1, ?2, ?2 FROM releases WHERE id IN ({placeholders})
+             ON CONFLICT(release_id) DO UPDATE SET status = ?1,
+               last_notified_at = CASE WHEN ?1 = 'pending' THEN NULL ELSE last_notified_at END,
+               notify_failures = CASE WHEN ?1 = 'pending' THEN 0 ELSE notify_failures END,
+               updated_at = ?2"
         );
-        let mut params_vec: Vec<Box<dyn rusqlite::ToSql>> = Vec::with_capacity(chunk.len() + 3);
+        let mut params_vec: Vec<Box<dyn rusqlite::ToSql>> = Vec::with_capacity(chunk.len() + 2);
         params_vec.push(Box::new(status.to_string()));
-        params_vec.push(Box::new(snooze_until.map(|s| s.to_string())));
         params_vec.push(Box::new(now.clone()));
         for &id in chunk {
             params_vec.push(Box::new(id));
@@ -467,26 +460,16 @@ pub fn batch_set_notification_state(
 
 pub fn mark_source_releases_read(conn: &Connection, source_id: i64) -> DbResult<u32> {
     let mut stmt = conn.prepare(
-        "SELECT r.id, COALESCE(ns.status, 'pending'), ns.snooze_until
+        "SELECT r.id
          FROM releases r
          LEFT JOIN notification_state ns ON r.id = ns.release_id
-         WHERE r.source_id = ?1 AND COALESCE(ns.status, 'pending') IN ('pending', 'snoozed')",
+         WHERE r.source_id = ?1 AND COALESCE(ns.status, 'pending') = 'pending'",
     )?;
-    let due_ids: Vec<i64> = stmt
-        .query_map(params![source_id], |row| {
-            Ok((
-                row.get::<_, i64>(0)?,
-                row.get::<_, String>(1)?,
-                row.get::<_, Option<String>>(2)?,
-            ))
-        })?
-        .collect::<Result<Vec<_>, _>>()?
-        .into_iter()
-        .filter(|(_, status, snooze_until)| is_release_due(status, snooze_until.as_deref()))
-        .map(|(id, _, _)| id)
-        .collect();
+    let pending_ids: Vec<i64> = stmt
+        .query_map(params![source_id], |row| row.get::<_, i64>(0))?
+        .collect::<Result<Vec<_>, _>>()?;
     drop(stmt);
-    batch_set_notification_state(conn, &due_ids, "clicked", None)
+    batch_set_notification_state(conn, &pending_ids, "clicked")
 }
 
 pub fn set_last_notified_at(conn: &Connection, release_id: i64) -> DbResult<()> {
@@ -536,8 +519,8 @@ pub fn has_newer_release(conn: &Connection, source_id: i64, published_at: &str) 
 const RELEASE_INFO_OUTER_COLUMNS: &str = "id, source_id, source_type, owner, repo,
                 tag_name, release_name, html_url, published_at,
                 prerelease, body, detected_at,
-                notification_status, snooze_until,
-                ai_summary, ai_importance, body_translated, extra_metadata,
+                notification_status,
+                ai_summary, body_translated, extra_metadata,
                 source_description, flag, version_bump";
 
 fn release_select_columns(body_expr: &str, tr_expr: &str) -> String {
@@ -545,8 +528,8 @@ fn release_select_columns(body_expr: &str, tr_expr: &str) -> String {
         "r.id, r.source_id, s.source_type, s.owner, s.repo,
                 r.tag_name, r.release_name, r.html_url, r.published_at,
                 r.prerelease, {body_expr} AS body, r.detected_at,
-                COALESCE(ns.status, 'pending') AS notification_status, ns.snooze_until,
-                r.ai_summary, r.ai_importance, {tr_expr} AS body_translated, r.extra_metadata,
+                COALESCE(ns.status, 'pending') AS notification_status,
+                r.ai_summary, {tr_expr} AS body_translated, r.extra_metadata,
                 s.description AS source_description, r.flag, r.version_bump"
     )
 }
@@ -576,14 +559,12 @@ fn row_to_release_info(row: &rusqlite::Row<'_>) -> rusqlite::Result<ReleaseInfo>
         body: row.get(10)?,
         detected_at: row.get(11)?,
         notification_status: row.get(12)?,
-        snooze_until: row.get(13)?,
-        ai_summary: row.get(14)?,
-        ai_importance: row.get(15)?,
-        body_translated: row.get(16)?,
-        extra_metadata: row.get(17)?,
-        source_description: row.get(18)?,
-        flag: row.get(19)?,
-        version_bump: row.get(20)?,
+        ai_summary: row.get(13)?,
+        body_translated: row.get(14)?,
+        extra_metadata: row.get(15)?,
+        source_description: row.get(16)?,
+        flag: row.get(17)?,
+        version_bump: row.get(18)?,
     })
 }
 
@@ -861,10 +842,10 @@ pub struct ReleaseQueryFilter {
     pub offset: u32,
 }
 
-/// 与前端 isUnreadStatus / domain::release_policy::is_release_due 口径一致的未读 SQL 表达式。
-pub(crate) const UNREAD_SQL_EXPR: &str = "(COALESCE(ns.status, 'pending') = 'pending' OR (ns.status = 'snoozed' AND (ns.snooze_until IS NULL OR julianday(ns.snooze_until) IS NULL OR julianday(ns.snooze_until) <= julianday('now'))))";
+/// 与前端 isUnreadStatus 口径一致的未读 SQL 表达式。
+pub(crate) const UNREAD_SQL_EXPR: &str = "COALESCE(ns.status, 'pending') = 'pending'";
 
-/// 统计当前全局未读版本总数（不含未来才到期的 snoozed）。
+/// 统计当前全局未读版本总数。
 pub fn count_unread_releases(conn: &Connection) -> DbResult<u64> {
     let sql = format!(
         "SELECT COUNT(*)
@@ -959,7 +940,6 @@ pub struct DigestWindowStats {
     pub total_matched: u64,
     pub window_unread_count: u64,
     pub by_source_type: Vec<(String, u64)>,
-    pub by_importance: Vec<(String, u64)>,
     pub source_counts: std::collections::HashMap<i64, (u64, u64)>,
 }
 
@@ -999,22 +979,6 @@ pub fn query_digest_window_stats(
         })?
         .collect::<Result<Vec<_>, _>>()?;
 
-    let by_imp_sql = format!(
-        "SELECT COALESCE(NULLIF(TRIM(r.ai_importance), ''), 'none') AS imp, COUNT(*)
-         FROM releases r
-         JOIN sources s ON r.source_id = s.id
-         LEFT JOIN notification_state ns ON r.id = ns.release_id{where_sql}
-         GROUP BY imp"
-    );
-    let mut imp_stmt = conn.prepare(&by_imp_sql)?;
-    let by_importance = imp_stmt
-        .query_map(param_refs.as_slice(), |row| {
-            let k: String = row.get(0)?;
-            let c: i64 = row.get(1)?;
-            Ok((k, c.max(0) as u64))
-        })?
-        .collect::<Result<Vec<_>, _>>()?;
-
     let by_source_sql = format!(
         "SELECT r.source_id, COUNT(*), COALESCE(SUM(CASE WHEN {UNREAD_SQL_EXPR} THEN 1 ELSE 0 END), 0)
          FROM releases r
@@ -1038,7 +1002,6 @@ pub fn query_digest_window_stats(
         total_matched: total_matched.max(0) as u64,
         window_unread_count: window_unread_count.max(0) as u64,
         by_source_type,
-        by_importance,
         source_counts,
     })
 }
@@ -1126,7 +1089,7 @@ fn query_unread_releases(conn: &Connection, only_notified_missing: bool) -> DbRe
     let notified_filter = if only_notified_missing { " AND ns.last_notified_at IS NULL" } else { "" };
     let sql = format!(
         "{}
-         WHERE COALESCE(ns.status, 'pending') IN ('pending', 'snoozed'){}
+         WHERE COALESCE(ns.status, 'pending') = 'pending'{}
          ORDER BY r.detected_at DESC",
         release_select_from("r.body", "r.body_translated"),
         notified_filter,
@@ -1137,10 +1100,7 @@ fn query_unread_releases(conn: &Connection, only_notified_missing: bool) -> DbRe
         .query_map([], row_to_release_info)?
         .collect::<Result<Vec<_>, _>>()?;
 
-    Ok(releases
-        .into_iter()
-        .filter(|r| is_release_due(&r.notification_status, r.snooze_until.as_deref()))
-        .collect())
+    Ok(releases)
 }
 
 pub fn has_due_unread_release(conn: &Connection) -> DbResult<bool> {
@@ -1157,22 +1117,6 @@ pub fn has_due_unread_release(conn: &Connection) -> DbResult<bool> {
         .exists([])?;
     if has_pending {
         return Ok(true);
-    }
-
-    let mut stmt = conn.prepare(
-        "SELECT ns.snooze_until
-         FROM notification_state ns
-         JOIN releases r ON r.id = ns.release_id
-         JOIN sources s ON r.source_id = s.id
-         WHERE ns.status = 'snoozed'
-           AND s.muted = 0",
-    )?;
-    let mut rows = stmt.query([])?;
-    while let Some(row) = rows.next()? {
-        let snooze_until: Option<String> = row.get(0)?;
-        if is_release_due("snoozed", snooze_until.as_deref()) {
-            return Ok(true);
-        }
     }
 
     Ok(conn
@@ -1193,22 +1137,7 @@ pub fn get_unread_releases(conn: &Connection) -> DbResult<Vec<ReleaseInfo>> {
 }
 
 pub fn get_pending_releases(conn: &Connection) -> DbResult<Vec<ReleaseInfo>> {
-    let min_importance = get_setting_str(conn, KEY_DEEPSEEK_MIN_IMPORTANCE, DEFAULT_DEEPSEEK_MIN_IMPORTANCE)
-        .unwrap_or_else(|_| DEFAULT_DEEPSEEK_MIN_IMPORTANCE.to_string());
-
-    let pending: Vec<ReleaseInfo> = query_unread_releases(conn, true)?
-        .into_iter()
-        .filter(|r| {
-            if let Some(ref imp) = r.ai_importance {
-                if !importance_ge(imp, &min_importance) {
-                    return false;
-                }
-            }
-            true
-        })
-        .collect();
-
-    Ok(pending)
+    query_unread_releases(conn, true)
 }
 
 #[cfg(test)]
@@ -1243,7 +1172,7 @@ mod tests {
         let conn = init_memory_db().unwrap();
         let sid = sources::add_source(&conn, "github", "t", "r", "").unwrap();
         let rid = insert_release(&conn, sid, "v1.0", "R", "https://x", "2024-01-01T00:00:00Z", false, None).unwrap();
-        set_notification_state(&conn, rid, "ignored", None).unwrap();
+        set_notification_state(&conn, rid, "ignored").unwrap();
         assert_eq!(get_pending_releases(&conn).unwrap().len(), 0);
     }
 
@@ -1328,7 +1257,7 @@ mod tests {
     }
 
     #[test]
-    fn test_pending_releases_snooze_boundaries() {
+    fn test_pending_releases_status_filtering() {
         let conn = init_memory_db().unwrap();
         let sid = sources::add_source(&conn, "github", "test", "repo", "").unwrap();
 
@@ -1339,28 +1268,20 @@ mod tests {
         conn.execute("DELETE FROM notification_state WHERE release_id = ?1", rusqlite::params![rid2]).unwrap();
 
         let rid3 = insert_release(&conn, sid, "v3.0", "R3", "https://x", "2024-01-03T00:00:00Z", false, None).unwrap();
-        set_notification_state(&conn, rid3, "snoozed", Some("")).unwrap();
+        set_notification_state(&conn, rid3, "clicked").unwrap();
 
         let rid4 = insert_release(&conn, sid, "v4.0", "R4", "https://x", "2024-01-04T00:00:00Z", false, None).unwrap();
-        let past = chrono::Utc::now() - chrono::Duration::hours(1);
-        set_notification_state(&conn, rid4, "snoozed", Some(&past.to_rfc3339())).unwrap();
+        set_notification_state(&conn, rid4, "ignored").unwrap();
 
-        let rid5 = insert_release(&conn, sid, "v5.0", "R5", "https://x", "2024-01-05T00:00:00Z", false, None).unwrap();
-        let future = chrono::Utc::now() + chrono::Duration::hours(1);
-        set_notification_state(&conn, rid5, "snoozed", Some(&future.to_rfc3339())).unwrap();
-
-        let rid6 = insert_release(&conn, sid, "v6.0", "R6", "https://x", "2024-01-06T00:00:00Z", false, None).unwrap();
-        set_notification_state(&conn, rid6, "ignored", None).unwrap();
+        assert!(set_notification_state(&conn, rid1, "snoozed").is_err(), "snoozed 状态已退场，应拒绝写入");
 
         let pending = get_pending_releases(&conn).unwrap();
         let pending_ids: Vec<i64> = pending.iter().map(|r| r.id).collect();
 
         assert!(pending_ids.contains(&rid1), "pending status should appear");
         assert!(pending_ids.contains(&rid2), "COALESCE NULL should appear as pending");
-        assert!(pending_ids.contains(&rid3), "snoozed with empty snooze_until should appear");
-        assert!(pending_ids.contains(&rid4), "snoozed with expired snooze_until should appear");
-        assert!(!pending_ids.contains(&rid5), "snoozed with future snooze_until should not appear");
-        assert!(!pending_ids.contains(&rid6), "ignored should not appear");
+        assert!(!pending_ids.contains(&rid3), "clicked should not appear");
+        assert!(!pending_ids.contains(&rid4), "ignored should not appear");
     }
 
     /// 通知发送失败：清标记后该 release 重新进入待通知集合，超上限后不再重试。
@@ -1399,7 +1320,7 @@ mod tests {
         assert_eq!(get_unread_releases(&conn).unwrap().len(), 1);
     }
 
-    /// 重置为待通知（重新标记未读 / 稍后提醒）时重试预算归零；标记本身不碰计数器。
+    /// 重置为待通知（重新标记未读）时重试预算归零；标记本身不碰计数器。
     #[test]
     fn test_reset_to_pending_resets_notify_failures() {
         let conn = init_memory_db().unwrap();
@@ -1411,7 +1332,7 @@ mod tests {
         record_notify_failure(&conn, rid).unwrap();
         assert_eq!(notify_failures(&conn, rid), 2);
 
-        set_notification_state(&conn, rid, "pending", None).unwrap();
+        set_notification_state(&conn, rid, "pending").unwrap();
         assert_eq!(notify_failures(&conn, rid), 0, "重置为待通知应清零重试预算");
 
         // 发送前标记不碰计数器：否则每轮标记都会重置预算，重试就没上限了
@@ -1468,20 +1389,17 @@ mod tests {
         let releases = get_releases_with_state(&conn).unwrap();
         assert_eq!(releases[0].notification_status, "pending");
 
-        set_notification_state(&conn, rid, "ignored", None).unwrap();
+        set_notification_state(&conn, rid, "ignored").unwrap();
         let releases = get_releases_with_state(&conn).unwrap();
         assert_eq!(releases[0].notification_status, "ignored");
 
-        let future = chrono::Utc::now() + chrono::Duration::hours(2);
-        set_notification_state(&conn, rid, "snoozed", Some(&future.to_rfc3339())).unwrap();
+        set_notification_state(&conn, rid, "clicked").unwrap();
         let releases = get_releases_with_state(&conn).unwrap();
-        assert_eq!(releases[0].notification_status, "snoozed");
-        assert!(releases[0].snooze_until.is_some());
+        assert_eq!(releases[0].notification_status, "clicked");
 
-        set_notification_state(&conn, rid, "pending", None).unwrap();
+        set_notification_state(&conn, rid, "pending").unwrap();
         let releases = get_releases_with_state(&conn).unwrap();
         assert_eq!(releases[0].notification_status, "pending");
-        assert!(releases[0].snooze_until.is_none());
     }
 
     #[test]
@@ -1495,7 +1413,6 @@ mod tests {
         let releases = get_releases_with_state(&conn).unwrap();
         assert_eq!(releases.len(), 1);
         assert_eq!(releases[0].notification_status, "pending");
-        assert!(releases[0].snooze_until.is_none());
     }
 
     #[test]
@@ -1505,17 +1422,15 @@ mod tests {
         let rid = insert_release(&conn, sid, "v1.0", "R1", "https://x", "2024-01-01T00:00:00Z", false, Some("body")).unwrap();
         assert!(rid > 0);
 
-        set_ai_summary(&conn, rid, "该版本新增了重要功能", "大").unwrap();
+        set_ai_summary(&conn, rid, "该版本新增了重要功能").unwrap();
 
         let releases = get_releases_with_state(&conn).unwrap();
         assert_eq!(releases.len(), 1);
         assert_eq!(releases[0].ai_summary.as_deref(), Some("该版本新增了重要功能"));
-        assert_eq!(releases[0].ai_importance.as_deref(), Some("大"));
 
         let pending = get_pending_releases(&conn).unwrap();
         assert_eq!(pending.len(), 1);
         assert_eq!(pending[0].ai_summary.as_deref(), Some("该版本新增了重要功能"));
-        assert_eq!(pending[0].ai_importance.as_deref(), Some("大"));
     }
 
     #[test]
@@ -1539,25 +1454,6 @@ mod tests {
     }
 
     #[test]
-    fn test_unread_releases_respect_snooze_until() {
-        let conn = init_memory_db().unwrap();
-        let sid = sources::add_source(&conn, "github", "test", "repo", "").unwrap();
-
-        let expired_id = insert_release(&conn, sid, "v1.0", "R1", "https://x", "2024-01-01T00:00:00Z", false, None).unwrap();
-        let past = chrono::Utc::now() - chrono::Duration::hours(1);
-        set_notification_state(&conn, expired_id, "snoozed", Some(&past.to_rfc3339())).unwrap();
-
-        let future_id = insert_release(&conn, sid, "v2.0", "R2", "https://x", "2024-01-02T00:00:00Z", false, None).unwrap();
-        let future = chrono::Utc::now() + chrono::Duration::hours(1);
-        set_notification_state(&conn, future_id, "snoozed", Some(&future.to_rfc3339())).unwrap();
-
-        let unread_ids: Vec<i64> = get_unread_releases(&conn).unwrap().into_iter().map(|r| r.id).collect();
-
-        assert!(unread_ids.contains(&expired_id), "expired snooze should count as unread");
-        assert!(!unread_ids.contains(&future_id), "future snooze should not count as unread yet");
-    }
-
-    #[test]
     fn test_pending_after_notified_then_reset() {
         // 已通知的 release 从 clicked 改回 pending 时：last_notified_at 应被清空，
         // release 应重新出现在 pending 列表中
@@ -1574,11 +1470,11 @@ mod tests {
         set_last_notified_at(&conn, rid).unwrap();
 
         // 用户点击通知：标记为 clicked
-        set_notification_state(&conn, rid, "clicked", None).unwrap();
+        set_notification_state(&conn, rid, "clicked").unwrap();
         assert_eq!(get_pending_releases(&conn).unwrap().len(), 0);
 
         // 用户重新标记为 pending：应清空 last_notified_at 并重新出现在列表中
-        set_notification_state(&conn, rid, "pending", None).unwrap();
+        set_notification_state(&conn, rid, "pending").unwrap();
         assert_eq!(
             get_pending_releases(&conn).unwrap().len(),
             1,
@@ -1597,11 +1493,11 @@ mod tests {
 
         // 模拟通知发送 + 忽略
         set_last_notified_at(&conn, rid).unwrap();
-        set_notification_state(&conn, rid, "ignored", None).unwrap();
+        set_notification_state(&conn, rid, "ignored").unwrap();
         assert_eq!(get_pending_releases(&conn).unwrap().len(), 0);
 
         // 重新标记为 pending：应可重新通知
-        set_notification_state(&conn, rid, "pending", None).unwrap();
+        set_notification_state(&conn, rid, "pending").unwrap();
         assert_eq!(
             get_pending_releases(&conn).unwrap().len(),
             1,
@@ -1619,7 +1515,6 @@ mod tests {
         let releases = get_releases_with_state(&conn).unwrap();
         assert_eq!(releases.len(), 1);
         assert!(releases[0].ai_summary.is_none());
-        assert!(releases[0].ai_importance.is_none());
         assert!(releases[0].body_translated.is_none());
     }
 
@@ -1676,57 +1571,6 @@ mod tests {
             .query_row("SELECT translate_retry_count FROM releases WHERE id=?1", rusqlite::params![rid], |r| r.get(0))
             .unwrap();
         assert_eq!(count, 0);
-    }
-
-    #[test]
-    fn test_importance_ge_da_ge_da() {
-        assert!(importance_ge("大", "大"));
-    }
-
-    #[test]
-    fn test_importance_ge_da_ge_zhong() {
-        assert!(importance_ge("大", "中"));
-    }
-
-    #[test]
-    fn test_importance_ge_da_ge_xiao() {
-        assert!(importance_ge("大", "小"));
-    }
-
-    #[test]
-    fn test_importance_ge_zhong_lt_da() {
-        assert!(!importance_ge("中", "大"));
-    }
-
-    #[test]
-    fn test_importance_ge_zhong_ge_zhong() {
-        assert!(importance_ge("中", "中"));
-    }
-
-    #[test]
-    fn test_importance_ge_zhong_ge_xiao() {
-        assert!(importance_ge("中", "小"));
-    }
-
-    #[test]
-    fn test_importance_ge_xiao_lt_da() {
-        assert!(!importance_ge("小", "大"));
-    }
-
-    #[test]
-    fn test_importance_ge_xiao_lt_zhong() {
-        assert!(!importance_ge("小", "中"));
-    }
-
-    #[test]
-    fn test_importance_ge_xiao_ge_xiao() {
-        assert!(importance_ge("小", "小"));
-    }
-
-    #[test]
-    fn test_importance_ge_unknown_falls_back_to_xiao() {
-        assert!(importance_ge("未知", "小"));
-        assert!(!importance_ge("未知", "中"));
     }
 
     // ── ai_eligible=false 源类型跳过 AI 摘要/翻译（youtube + bilibili）──
@@ -2056,13 +1900,14 @@ mod tests {
         let r1 = insert_release(&conn, sid, "v1", "R1", "u1", "2024-01-01T00:00:00Z", false, None).unwrap();
         let r2 = insert_release(&conn, sid, "v2", "R2", "u2", "2024-01-02T00:00:00Z", false, None).unwrap();
 
-        let updated = batch_set_notification_state(&conn, &[r1, r1, r2, 9999], "clicked", None).unwrap();
+        let updated = batch_set_notification_state(&conn, &[r1, r1, r2, 9999], "clicked").unwrap();
         assert_eq!(updated, 2);
         assert_eq!(get_release(&conn, r1).unwrap().unwrap().notification_status, "clicked");
         assert_eq!(get_release(&conn, r2).unwrap().unwrap().notification_status, "clicked");
 
-        assert!(batch_set_notification_state(&conn, &[r1], "bogus", None).is_err());
-        assert_eq!(batch_set_notification_state(&conn, &[], "ignored", None).unwrap(), 0);
+        assert!(batch_set_notification_state(&conn, &[r1], "bogus").is_err());
+        assert!(batch_set_notification_state(&conn, &[r1], "snoozed").is_err());
+        assert_eq!(batch_set_notification_state(&conn, &[], "ignored").unwrap(), 0);
     }
 
     #[test]
@@ -2086,28 +1931,22 @@ mod tests {
     }
 
     #[test]
-    fn test_mark_source_releases_read_respects_future_snooze_and_source_scope() {
+    fn test_mark_source_releases_read_respects_source_scope() {
         let conn = init_memory_db().unwrap();
         let s1 = sources::add_source(&conn, "github", "o", "r1", "").unwrap();
         let s2 = sources::add_source(&conn, "github", "o", "r2", "").unwrap();
 
-        let r_pending = insert_release(&conn, s1, "v1", "R1", "u1", "2024-01-01T00:00:00Z", false, None).unwrap();
-        let r_due_snooze = insert_release(&conn, s1, "v2", "R2", "u2", "2024-01-02T00:00:00Z", false, None).unwrap();
-        let r_future_snooze = insert_release(&conn, s1, "v3", "R3", "u3", "2024-01-03T00:00:00Z", false, None).unwrap();
-        let r_ignored = insert_release(&conn, s1, "v4", "R4", "u4", "2024-01-04T00:00:00Z", false, None).unwrap();
-        let r_other_source = insert_release(&conn, s2, "v1", "O1", "u5", "2024-01-05T00:00:00Z", false, None).unwrap();
+        let r_pending1 = insert_release(&conn, s1, "v1", "R1", "u1", "2024-01-01T00:00:00Z", false, None).unwrap();
+        let r_pending2 = insert_release(&conn, s1, "v2", "R2", "u2", "2024-01-02T00:00:00Z", false, None).unwrap();
+        let r_ignored = insert_release(&conn, s1, "v3", "R3", "u3", "2024-01-03T00:00:00Z", false, None).unwrap();
+        let r_other_source = insert_release(&conn, s2, "v1", "O1", "u4", "2024-01-04T00:00:00Z", false, None).unwrap();
 
-        let past = (chrono::Utc::now() - chrono::Duration::hours(1)).to_rfc3339();
-        let future = (chrono::Utc::now() + chrono::Duration::hours(2)).to_rfc3339();
-        set_notification_state(&conn, r_due_snooze, "snoozed", Some(&past)).unwrap();
-        set_notification_state(&conn, r_future_snooze, "snoozed", Some(&future)).unwrap();
-        set_notification_state(&conn, r_ignored, "ignored", None).unwrap();
+        set_notification_state(&conn, r_ignored, "ignored").unwrap();
 
         let updated = mark_source_releases_read(&conn, s1).unwrap();
         assert_eq!(updated, 2);
-        assert_eq!(get_release(&conn, r_pending).unwrap().unwrap().notification_status, "clicked");
-        assert_eq!(get_release(&conn, r_due_snooze).unwrap().unwrap().notification_status, "clicked");
-        assert_eq!(get_release(&conn, r_future_snooze).unwrap().unwrap().notification_status, "snoozed");
+        assert_eq!(get_release(&conn, r_pending1).unwrap().unwrap().notification_status, "clicked");
+        assert_eq!(get_release(&conn, r_pending2).unwrap().unwrap().notification_status, "clicked");
         assert_eq!(get_release(&conn, r_ignored).unwrap().unwrap().notification_status, "ignored");
         assert_eq!(get_release(&conn, r_other_source).unwrap().unwrap().notification_status, "pending");
     }
