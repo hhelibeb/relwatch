@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onUnmounted, ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 import type { ReleaseInfo } from '../api/releases'
 import { getLocale, t } from '../i18n'
 import { toDateKey, CALENDAR_MIN_YEAR, calendarMonthAhead } from '../utils/dateKey'
@@ -190,8 +190,8 @@ function handleToday() {
 }
 
 const pickerOpen = ref(false)
-const picker = useDropdown({ openState: pickerOpen, closedKey: false, hoverOpen: false })
 const pickerWrapEl = ref<HTMLElement | null>(null)
+const picker = useDropdown({ openState: pickerOpen, closedKey: false, hoverOpen: false, containerRef: pickerWrapEl })
 const pickerYear = ref(props.year)
 const pickerYearPrevDisabled = computed(() => pickerYear.value <= CALENDAR_MIN_YEAR)
 const pickerYearNextDisabled = computed(() => pickerYear.value >= todayMonth().year)
@@ -208,21 +208,10 @@ const pickerMonths = computed(() =>
   }),
 )
 
-// 点击面板外关闭（useDropdown 不管 click-outside）；目标在面板内时不处理
-function onDocClick(e: MouseEvent) {
-  if (pickerWrapEl.value && !pickerWrapEl.value.contains(e.target as Node)) picker.close()
-}
-
-// 打开时把面板年份对齐到当前显示月，并挂上 click-outside 监听
+// 打开时把面板年份对齐到当前显示月
 watch(pickerOpen, (open) => {
-  if (open) {
-    pickerYear.value = props.year
-    document.addEventListener('click', onDocClick)
-  } else {
-    document.removeEventListener('click', onDocClick)
-  }
+  if (open) pickerYear.value = props.year
 })
-onUnmounted(() => document.removeEventListener('click', onDocClick))
 
 function pickMonth(month: number) {
   if (calendarMonthAhead(pickerYear.value, month)) return

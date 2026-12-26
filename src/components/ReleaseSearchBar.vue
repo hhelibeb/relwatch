@@ -53,13 +53,15 @@ const emit = defineEmits<{
 }>()
 
 // ========== 筛选下拉状态 ==========
-// 状态/漏斗/视图共享一个 open 状态：hover 打开互斥，点击打开的不会被 hover 移出自动关闭
+// 状态/漏斗/视图共享一个 open 状态：纯 hover 模式（移入互斥展开、移出延迟收起）
 // （来源筛选只在漏斗面板中：低频维度，激活态由 chips + 漏斗计数展示）
 const openFilter = ref<'status' | 'more' | 'view' | null>(null)
+const filterGroupEl = ref<HTMLElement | null>(null)
 const filterDropdown = useDropdown({
   openState: openFilter,
   closedKey: null,
   hoverOpen: true,
+  containerRef: filterGroupEl,
 })
 
 const catalogStore = useCatalogStore()
@@ -106,6 +108,7 @@ const flagToggleColor = computed(() => {
 })
 
 function toggleFlagFilter() {
+  filterDropdown.close()
   const next: ReleaseFlagFilter = flagToggleActive.value ? 'all' : 'flagged'
   emit('update:flagFilter', next)
   track('release.filter_flag')
@@ -356,7 +359,7 @@ function clearAllFilters() {
         <button v-if="inputValue" type="button" class="deep-search-btn" :class="{ active: deepSearch }" :disabled="deepSearching" :title="t('release.deep_search_hint')" @click="onDeepSearchBtnClick">{{ t('release.deep_search') }}</button>
         <button v-if="inputValue" type="button" class="input-clear-btn" :title="t('input.clear')" @click="clearSearch">✕</button>
       </div>
-      <div class="filter-group" @mouseleave="filterDropdown.hoverLeave()">
+      <div ref="filterGroupEl" class="filter-group" @mouseleave="filterDropdown.hoverLeave()">
         <!-- 漏斗居首：全量筛选入口；旗标/状态为单一维度快捷筛选，排其后 -->
         <div class="filter-field" @mouseenter="filterDropdown.hoverEnter('more')">
           <button type="button" class="filter-trigger filter-more-trigger" :aria-expanded="openFilter === 'more'" aria-haspopup="menu" :title="t('release.filter_more')" @click="filterDropdown.toggle($event, 'more')" @keydown="filterDropdown.handleTriggerKeydown($event, 'more')">
@@ -392,7 +395,7 @@ function clearAllFilters() {
           </div>
         </div>
         <div class="filter-divider"></div>
-        <div class="filter-field">
+        <div class="filter-field" @mouseenter="filterDropdown.hoverLeave()">
           <button type="button" class="filter-trigger filter-flag-toggle" :class="{ active: flagToggleActive || typeof props.flagFilter === 'number' }" :aria-pressed="flagToggleActive" :title="t('release.flag')" @click="toggleFlagFilter">
             <svg class="filter-flag-icon" :style="flagToggleColor ? { color: flagToggleColor } : undefined"><use href="/icons.svg#flag-tag-icon"/></svg>
           </button>

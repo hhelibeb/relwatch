@@ -392,6 +392,60 @@ describe('ReleaseSearchBar — 悬停展开筛选', () => {
     expect(fields[2].find('.filter-dropdown').exists()).toBe(false)
     expect(fields[0].find('.filter-dropdown').exists()).toBe(true)
   })
+
+  it('纯 hover 模式：点击触发按钮打开后，鼠标离开筛选组仍自动关闭（不锁定）', async () => {
+    vi.useFakeTimers()
+    const wrapper = createWrapper()
+    const fields = wrapper.findAll('.filter-field')
+
+    await fields[2].find('.filter-trigger').trigger('click')
+    expect(fields[2].find('.filter-dropdown').exists()).toBe(true)
+
+    await wrapper.find('.filter-group').trigger('mouseleave')
+    vi.advanceTimersByTime(120)
+    await wrapper.vm.$nextTick()
+
+    expect(fields[2].find('.filter-dropdown').exists()).toBe(false)
+  })
+
+  it('从状态下拉移入旗标按钮后延迟关闭（点击旗标按钮立即关闭）', async () => {
+    vi.useFakeTimers()
+    const wrapper = createWrapper()
+    const fields = wrapper.findAll('.filter-field')
+
+    await fields[2].trigger('mouseenter')
+    expect(fields[2].find('.filter-dropdown').exists()).toBe(true)
+
+    await fields[1].trigger('mouseenter')
+    vi.advanceTimersByTime(120)
+    await wrapper.vm.$nextTick()
+    expect(fields[2].find('.filter-dropdown').exists()).toBe(false)
+
+    // 点击旗标按钮立即收起
+    await fields[2].trigger('mouseenter')
+    expect(fields[2].find('.filter-dropdown').exists()).toBe(true)
+    await fields[1].find('.filter-flag-toggle').trigger('click')
+    expect(fields[2].find('.filter-dropdown').exists()).toBe(false)
+  })
+
+  it('点击筛选组外部或全局按 Esc 立即关闭下拉', async () => {
+    const wrapper = createWrapper()
+    const fields = wrapper.findAll('.filter-field')
+
+    await fields[2].trigger('mouseenter')
+    expect(fields[2].find('.filter-dropdown').exists()).toBe(true)
+
+    document.body.click()
+    await wrapper.vm.$nextTick()
+    expect(fields[2].find('.filter-dropdown').exists()).toBe(false)
+
+    await fields[2].trigger('mouseenter')
+    expect(fields[2].find('.filter-dropdown').exists()).toBe(true)
+
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    await wrapper.vm.$nextTick()
+    expect(fields[2].find('.filter-dropdown').exists()).toBe(false)
+  })
 })
 
 // ============ 下拉菜单内键盘导航 ============

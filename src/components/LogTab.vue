@@ -29,10 +29,12 @@ const error = ref('')
 const debounceTimer = ref<ReturnType<typeof setTimeout> | null>(null)
 
 const openFilter = ref(false)
+const filterGroupEl = ref<HTMLElement | null>(null)
 const levelDropdown = useDropdown({
   openState: openFilter,
   closedKey: false,
   hoverOpen: true,
+  containerRef: filterGroupEl,
 })
 
 // 自增标记：用于丢弃并发场景下陈旧响应，避免旧请求结果覆盖新数据
@@ -175,7 +177,7 @@ onUnmounted(() => {
         />
         <button v-if="searchKeyword" type="button" class="input-clear-btn" :title="t('input.clear')" @click="clearSearch">✕</button>
       </div>
-      <div class="filter-group" @mouseleave="levelDropdown.hoverLeave()">
+      <div ref="filterGroupEl" class="filter-group" @mouseleave="levelDropdown.hoverLeave()">
         <div class="filter-field" @mouseenter="levelDropdown.hoverEnter(true)">
           <button type="button" class="filter-trigger" :aria-expanded="openFilter" aria-haspopup="menu" @click="levelDropdown.toggle($event, true)" @keydown="levelDropdown.handleTriggerKeydown($event, true)">
             <span class="filter-label">{{ t('log.level') }}</span>

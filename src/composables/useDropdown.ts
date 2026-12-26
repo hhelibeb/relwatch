@@ -1,8 +1,13 @@
-import { watch, onUnmounted, type Ref } from 'vue'
-import { registerOverlayActive } from './contextMenuBus'
+import { watch, onScopeDispose, type Ref } from 'vue'
+import {
+  isTransientUiInvalidated,
+  registerCloser,
+  registerOverlayActive,
+  unregisterCloser,
+} from './contextMenuBus'
 
 export interface UseDropdownOptions<T> {
-  /** 下拉组共享的打开状态：如 ref<'status'|'importance'|null>、ref<boolean> 或 ref<number|null> */
+  /** 下拉组共享的打开状态：如 ref<'status'|'source'|null>、ref<boolean> 或 ref<number|null> */
   openState: Ref<T>
   /** 该下拉组"全部关闭"时的取值（如 null / false） */
   closedKey: T
@@ -10,30 +15,25 @@ export interface UseDropdownOptions<T> {
   hoverOpen?: boolean
   /** 移出触发区后延迟关闭的毫秒数 */
   closeDelay?: number
+  /** 触发区与下拉面板的共同容器：传入后打开期间自动监听点击外部关闭 */
+  containerRef?: Ref<HTMLElement | null>
 }
 
 /**
- * 下拉/菜单的通用交互逻辑，统一 SourceTab / ReleaseSearchBar / LogTab 三处实现：
- * - 点击触发开关（openedByClick 标记：点击打开的下拉不因 hover 移出自动关闭）
- * - 可选 hover 展开 + 移出延迟关闭（timer 在进入任一下拉区时清除）
- * - 触发按钮键盘：Enter/Space/ArrowDown 打开，Escape 关闭
- * - 下拉面板键盘：ArrowUp/Down 循环移动焦点，Escape 关闭
+ * 下拉/菜单的通用交互逻辑，统一 SourceTab / ReleaseSearchBar / LogTab / ReleaseCalendar 四处实现：
+ * - hoverOpen=true 时为纯 hover 模式：移入展开、移出延迟关闭（点击触发按钮可开关，但不锁定 hover 离开关闭）
+ * - 打开期间自动监听 document 级 Escape 与（可选 containerRef）点击外部关闭
+ * - 接入全局覆盖层总线（Esc 拦截）与瞬态清理总线（窗口失焦/切窗/右键菜单打开时自动收起）
+ * - 触发按钮键盘：Enter/Space/ArrowDown 打开，Escape 关闭；面板键盘：ArrowUp/Down 循环移动焦点
  * - 打开时自动聚焦面板内第一个可用选项（面板需带 role="menu" 或位于触发元素父级下）
- * - 打开期间向全局覆盖层总线注册活跃状态（供 useEscapeToTray 判定 Esc 拦截）
- * 共享 openState 即天然互斥：同组多个下拉（如状态/重要度）只有一个能打开。
+ * 共享 openState 即天然互斥：同组多个下拉（如漏斗/状态/视图）只有一个能打开。
  */
 export function useDropdown<T>(options: UseDropdownOptions<T>) {
-  const { openState, closedKey, hoverOpen = true, closeDelay = 120 } = options
+  const { openState, closedKey, hoverOpen = true, closeDelay = 120, containerRef } = options
 
   let hoverTimer: ReturnType<typeof setTimeout> | null = null
-  let openedByClick = false
-
-  // 打开期间向覆盖层总线注册：下拉打开时 Esc 应优先关闭下拉而非最小化到托盘
-  const unregisterOverlay = registerOverlayActive(() => openState.value !== closedKey)
-
-  watch(openState, () => {
-    if (openState.value === closedKey) openedByClick = false
-  })
+  let lastTriggerEl: HTMLElement | null = null
+  let docListening = false
 
   function clearHoverTimer() {
     if (hoverTimer) {
@@ -41,6 +41,63 @@ export function useDropdown<T>(options: UseDropdownOptions<T>) {
       hoverTimer = null
     }
   }
+
+  function close() {
+    clearHoverTimer()
+    openState.value = closedKey
+  }
+
+  function handleDocumentClick(e: MouseEvent) {
+    if (openState.value === closedKey) return
+    const container = containerRef?.value
+    if (container && container.contains(e.target as Node)) return
+    close()
+  }
+
+  function handleDocumentKeydown(e: KeyboardEvent) {
+    if (e.key !== 'Escape' || e.defaultPrevented || e.isComposing) return
+    if (openState.value === closedKey) return
+    e.preventDefault()
+    const triggerToFocus = lastTriggerEl
+    close()
+    // 仅当焦点仍在当前容器内时归还触发按钮焦点，避免 hover 态按 Esc 抢走外部输入框焦点
+    if (triggerToFocus && (!containerRef?.value || containerRef.value.contains(document.activeElement))) {
+      triggerToFocus.focus()
+    }
+  }
+
+  function attachDocListeners() {
+    if (docListening) return
+    docListening = true
+    if (containerRef) document.addEventListener('click', handleDocumentClick, true)
+    document.addEventListener('keydown', handleDocumentKeydown)
+  }
+
+  function detachDocListeners() {
+    if (!docListening) return
+    docListening = false
+    if (containerRef) document.removeEventListener('click', handleDocumentClick, true)
+    document.removeEventListener('keydown', handleDocumentKeydown)
+  }
+
+  // 打开期间向覆盖层总线注册：下拉打开时 Esc 应优先关闭下拉而非最小化到托盘；
+  // 同时注册到瞬态清理总线：窗口失焦/隐藏或右键菜单弹出时一并收起，避免下拉残留。
+  const unregisterOverlay = registerOverlayActive(() => openState.value !== closedKey)
+  registerCloser(close)
+
+  watch(
+    openState,
+    (val) => {
+      if (val !== closedKey) {
+        attachDocListeners()
+      } else {
+        detachDocListeners()
+        clearHoverTimer()
+        lastTriggerEl = null
+      }
+    },
+    { immediate: true },
+  )
 
   /** 打开时聚焦面板内第一个可用选项；从触发元素就近定位，避免全局选择器误中其他实例 */
   function focusFirstItem(el: HTMLElement) {
@@ -61,14 +118,14 @@ export function useDropdown<T>(options: UseDropdownOptions<T>) {
   }
 
   function hoverEnter(key: T) {
-    if (!hoverOpen) return
+    if (!hoverOpen || isTransientUiInvalidated()) return
     clearHoverTimer()
     openState.value = key
   }
 
   function hoverLeave() {
     if (!hoverOpen) return
-    if (openedByClick) return
+    clearHoverTimer()
     hoverTimer = setTimeout(() => {
       openState.value = closedKey
       hoverTimer = null
@@ -77,11 +134,12 @@ export function useDropdown<T>(options: UseDropdownOptions<T>) {
 
   function toggle(e: MouseEvent, key: T) {
     const el = e.currentTarget as HTMLElement
+    clearHoverTimer()
     if (openState.value === key) {
       openState.value = closedKey
     } else {
+      lastTriggerEl = el
       openState.value = key
-      openedByClick = true
       deferFocus(el)
     }
   }
@@ -89,12 +147,14 @@ export function useDropdown<T>(options: UseDropdownOptions<T>) {
   function handleTriggerKeydown(e: KeyboardEvent, key: T) {
     const el = e.currentTarget as HTMLElement
     if (e.key === 'Escape') {
-      if (openState.value === key) openState.value = closedKey
+      if (openState.value === key) close()
       return
     }
     if (e.key === 'Enter' || e.key === ' ' || e.key === 'ArrowDown') {
       e.preventDefault()
+      clearHoverTimer()
       if (openState.value !== key) {
+        lastTriggerEl = el
         openState.value = key
         deferFocus(el)
       }
@@ -117,17 +177,18 @@ export function useDropdown<T>(options: UseDropdownOptions<T>) {
       buttons[(index - 1 + buttons.length) % buttons.length].focus()
     } else if (e.key === 'Escape') {
       e.preventDefault()
-      openState.value = closedKey
+      const triggerToFocus = lastTriggerEl
+      close()
+      triggerToFocus?.focus()
     }
   }
 
-  function close() {
-    openState.value = closedKey
-  }
-
-  onUnmounted(() => {
+  onScopeDispose(() => {
+    detachDocListeners()
     clearHoverTimer()
+    unregisterCloser(close)
     unregisterOverlay()
+    lastTriggerEl = null
   })
 
   return { toggle, close, hoverEnter, hoverLeave, handleTriggerKeydown, handleDropdownKeydown }
