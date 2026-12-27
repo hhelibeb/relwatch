@@ -20,7 +20,7 @@
     "active": true,
     "publisher": "hhelibeb",
     "homepage": "https://github.com/hhelibeb/relwatch",
-    "license": "MIT",
+    "license": "LicenseRef-MITNC-1.1",
     "shortDescription": "Desktop app for monitoring GitHub releases and multi-platform feeds",
     "targets": ["nsis", "deb", "appimage"],
     "createUpdaterArtifacts": true,

@@ -11,7 +11,7 @@
 [![Release](https://img.shields.io/github/v/release/hhelibeb/relwatch?style=flat-square&color=3b82f6)](https://github.com/hhelibeb/relwatch/releases/latest)
 [![CI](https://img.shields.io/github/actions/workflow/status/hhelibeb/relwatch/ci.yml?branch=main&label=CI&style=flat-square)](https://github.com/hhelibeb/relwatch/actions/workflows/ci.yml)
 ![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20Linux-64748b?style=flat-square)
-[![License](https://img.shields.io/github/license/hhelibeb/relwatch?style=flat-square&color=10b981)](LICENSE)
+[![License: MITNC-1.1](https://img.shields.io/badge/License-MITNC--1.1-red.svg?style=flat-square)](LICENSE)
 
 [下载安装](#安装) · [核心特性](#核心特性) · [本地开发](#本地开发) · [更新日志](CHANGELOG.md)
 
@@ -85,4 +85,4 @@ bash scripts/verify.sh      # 运行完整前后端构建、测试、Lint 与 Cl
 
 ## License
 
-[MIT](LICENSE)
+[MITNC-1.1](LICENSE) (MIT + No Capture License)
