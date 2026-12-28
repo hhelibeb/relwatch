@@ -324,7 +324,7 @@ onMounted(() => {
 
 <template>
   <div class="stats-dev-overlay" @click.self="emit('close')">
-    <div class="stats-dev-panel">
+    <div class="stats-dev-panel" role="dialog" aria-modal="true" aria-label="功能使用统计（开发者）">
       <div class="stats-dev-header">
         <h2>功能使用统计（开发者）</h2>
         <div class="stats-dev-actions">

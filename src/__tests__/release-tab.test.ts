@@ -3,6 +3,7 @@ import { enableAutoUnmount, mount, type VueWrapper } from '@vue/test-utils'
 import { defineComponent, nextTick, ref } from 'vue'
 import ReleaseTab from '../components/ReleaseTab.vue'
 import { useSettingsStore } from '../stores/settings'
+import { useReleaseFilterStore } from '../stores/releaseFilter'
 import type { ReleaseInfo } from '../api/releases'
 import { setNotificationState } from '../api/releases'
 import type { AutoReadDetailMode } from '../utils'
@@ -822,6 +823,137 @@ describe('ReleaseTab 详情弹窗', () => {
     await modal.vm.$emit('close')
     await nextTick()
     expect(wrapper.findComponent({ name: 'ReleaseDetailModalStub' }).exists()).toBe(false)
+  })
+
+  it('打开/关闭详情同步 detail-open-change、锁高类名，并保存恢复列表滚动位置', async () => {
+    const main = document.createElement('main')
+    main.className = 'app-main'
+    main.scrollTop = 420
+    document.body.appendChild(main)
+    const onScroll = vi.fn()
+    main.addEventListener('scroll', onScroll)
+
+    const wrapper = mount(ReleaseTab, {
+      attachTo: main,
+      props: { releases, active: true },
+      global: { stubs },
+    })
+    expect(wrapper.get('section.tab-content').classes()).not.toContain('is-detail-open')
+
+    await wrapper.findComponent({ name: 'ReleaseSimpleListStub' }).vm.$emit(
+      'openDetail', releases[0], releases,
+    )
+    await nextTick()
+    expect(wrapper.get('section.tab-content').classes()).toContain('is-detail-open')
+    expect(wrapper.emitted('detail-open-change')?.at(-1)).toEqual([true])
+
+    // 模拟 App.vue 锁高归零后关闭详情，列表恢复原位并立即派发 scroll 同步吸顶态
+    main.scrollTop = 0
+    onScroll.mockClear()
+    await wrapper.findComponent({ name: 'ReleaseDetailModalStub' }).vm.$emit('close')
+    await nextTick()
+    await nextTick()
+    expect(wrapper.get('section.tab-content').classes()).not.toContain('is-detail-open')
+    expect(wrapper.emitted('detail-open-change')?.at(-1)).toEqual([false])
+    expect(main.scrollTop).toBe(420)
+    expect(onScroll).toHaveBeenCalledTimes(1)
+
+    wrapper.unmount()
+    main.remove()
+  })
+
+  it('非激活 Tab 期间详情被后台关闭不篡改其他 Tab 滚动条，切回后再恢复原列表位置', async () => {
+    const main = document.createElement('main')
+    main.className = 'app-main'
+    main.scrollTop = 520
+    document.body.appendChild(main)
+
+    const wrapper = mount(ReleaseTab, {
+      attachTo: main,
+      props: { releases, active: true },
+      global: { stubs },
+    })
+    await wrapper.findComponent({ name: 'ReleaseSimpleListStub' }).vm.$emit('openDetail', releases[0], releases)
+    await nextTick()
+
+    // 切去其他 Tab，用户把其他 Tab 滚到 90
+    await wrapper.setProps({ active: false })
+    main.scrollTop = 90
+
+    // 后台删除当前版本导致详情自动关闭：不能篡改其他 Tab 的 scrollTop
+    await wrapper.setProps({ releases: releases.slice(1) })
+    await nextTick()
+    await nextTick()
+    expect(wrapper.findComponent({ name: 'ReleaseDetailModalStub' }).exists()).toBe(false)
+    expect(main.scrollTop).toBe(90)
+
+    // 切回版本 Tab 后恢复原先记录的列表滚动位置 520
+    await wrapper.setProps({ active: true })
+    await nextTick()
+    await nextTick()
+    expect(main.scrollTop).toBe(520)
+
+    wrapper.unmount()
+    main.remove()
+  })
+
+  it('源跳转 openSourceReleases 会关闭已打开的详情页并回到列表顶部', async () => {
+    const main = document.createElement('main')
+    main.className = 'app-main'
+    main.scrollTop = 360
+    document.body.appendChild(main)
+
+    const wrapper = mount(ReleaseTab, {
+      attachTo: main,
+      props: { releases, active: true },
+      global: { stubs },
+    })
+    await wrapper.findComponent({ name: 'ReleaseSimpleListStub' }).vm.$emit('openDetail', releases[0], releases)
+    await nextTick()
+    expect(wrapper.findComponent({ name: 'ReleaseDetailModalStub' }).exists()).toBe(true)
+
+    // 模拟用户切到源 Tab 后点击「查看版本」
+    await wrapper.setProps({ active: false })
+    useReleaseFilterStore().openSourceReleases('tauri-apps/tauri')
+    await wrapper.setProps({ active: true, search: 'tauri-apps/tauri' })
+    await nextTick()
+    await nextTick()
+
+    expect(wrapper.findComponent({ name: 'ReleaseDetailModalStub' }).exists()).toBe(false)
+    expect(wrapper.emitted('detail-open-change')?.at(-1)).toEqual([false])
+    expect(main.scrollTop).toBe(0)
+
+    wrapper.unmount()
+    main.remove()
+  })
+
+  it('exitDetailView 支持两级逐层退出（版本详情 → 日历某日 → 日历）', async () => {
+    setSystemTime('2025-06-15T00:00:00Z')
+    const wrapper = mountTab()
+    const vm = wrapper.vm as unknown as { exitDetailView: () => boolean }
+
+    expect(vm.exitDetailView()).toBe(false)
+
+    // 日历下钻某日 → 再打开某条版本详情
+    await wrapper.findComponent({ name: 'ReleaseSearchBarStub' }).vm.$emit('update:viewMode', 'calendar')
+    await nextTick()
+    await wrapper.findComponent({ name: 'ReleaseCalendarStub' }).vm.$emit('selectDate', '2025-06-10')
+    await nextTick()
+    await wrapper.findComponent({ name: 'ReleaseDateDetailStub' }).vm.$emit('openDetail', releases[0], releases)
+    await nextTick()
+    expect(wrapper.findComponent({ name: 'ReleaseDetailModalStub' }).exists()).toBe(true)
+
+    // 第一次 exitDetailView：先关闭版本详情，仍留在日历某日详情
+    expect(vm.exitDetailView()).toBe(true)
+    await nextTick()
+    expect(wrapper.findComponent({ name: 'ReleaseDetailModalStub' }).exists()).toBe(false)
+    expect(wrapper.findComponent({ name: 'ReleaseDateDetailStub' }).exists()).toBe(true)
+
+    // 第二次 exitDetailView：退回日历
+    expect(vm.exitDetailView()).toBe(true)
+    await nextTick()
+    expect(wrapper.findComponent({ name: 'ReleaseDateDetailStub' }).exists()).toBe(false)
+    expect(wrapper.findComponent({ name: 'ReleaseCalendarStub' }).exists()).toBe(true)
   })
 
   it('聚合视图 search-enter 触发 expandAll', async () => {

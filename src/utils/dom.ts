@@ -40,3 +40,12 @@ export function isInExternalOverlayOrPane(el: EventTarget | null = document.acti
   if (!(el instanceof Element)) return false
   return el.closest('.agent-ws, [role="dialog"], [data-esc-local]') !== null
 }
+
+/**
+ * 判定当前是否存在覆盖主内容区的全局模态遮罩（如 BaseModal、灯箱、开发者统计面板）。
+ * 与并行侧栏（.agent-ws）不同，全局遮罩打开时无论事件落点或焦点在遮罩空白处还是弹窗内，
+ * 底层二级视图都不应响应快捷键或鼠标后退侧键。
+ */
+export function hasOpenModalOverlay(): boolean {
+  return document.querySelector('[role="dialog"][aria-modal="true"], .base-modal-overlay, .stats-dev-overlay, .lightbox-stage') !== null
+}

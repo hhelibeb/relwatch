@@ -911,4 +911,146 @@ describe('ReleaseDetailModal — 状态操作组', () => {
     agentPane.remove()
     wrapper.unmount()
   })
+
+  it('固定顶栏承载返回与视图切换，发布时间与标题随正文滚动且不计入页内查找命中', async () => {
+    const release = {
+      ...makeRelease('alpha in body'),
+      release_name: 'alpha in title',
+      ai_summary: 'summary text',
+    }
+    const wrapper = mountModalWithRelease(release)
+    await nextTick()
+
+    const top = document.body.querySelector('.release-detail-top')!
+    const body = document.body.querySelector('.release-detail-body')!
+    const backBtn = top.querySelector('.release-detail-back')
+    expect(backBtn).not.toBeNull()
+    expect(backBtn?.getAttribute('title')).toContain('Esc')
+    expect(top.querySelector('.release-detail-tabs')).not.toBeNull()
+    expect(body.querySelector('.release-detail-meta')).not.toBeNull()
+    expect(body.querySelector('.release-detail-title')?.textContent).toBe('alpha in title')
+
+    expect(dispatchFind()).toBe(true)
+    await nextTick()
+    expect(top.querySelector('.release-detail-find')).not.toBeNull()
+
+    const input = document.body.querySelector<HTMLInputElement>('.release-detail-find-input')!
+    input.value = 'alpha'
+    input.dispatchEvent(new Event('input'))
+    await nextTick()
+    await nextTick()
+    expect(document.body.querySelector('.release-detail-find-count')?.textContent?.trim()).toBe('1 / 1')
+
+    wrapper.unmount()
+  })
+
+  it('划选被跳过的标题文本按 Ctrl+F 不会预填导致无匹配', async () => {
+    const release = {
+      ...makeRelease('only body text'),
+      release_name: 'unique title phrase',
+    }
+    const wrapper = mountModalWithRelease(release)
+    await nextTick()
+
+    const titleTextNode = document.body.querySelector('.release-detail-title')!.firstChild!
+    const selSpy = vi.spyOn(window, 'getSelection').mockReturnValue({
+      rangeCount: 1,
+      isCollapsed: false,
+      anchorNode: titleTextNode,
+      toString: () => 'unique title phrase',
+    } as unknown as Selection)
+
+    expect(dispatchFind()).toBe(true)
+    await nextTick()
+    expect(document.body.querySelector<HTMLInputElement>('.release-detail-find-input')?.value).toBe('')
+
+    selSpy.mockRestore()
+    wrapper.unmount()
+  })
+
+  it('Alt+ArrowLeft 与鼠标后退侧键关闭内嵌详情，菜单/全局遮罩/跨区/独立窗口不穿透', async () => {
+    function dispatchBackClick(downTarget: EventTarget = document.body, upTarget: EventTarget = downTarget) {
+      const pDown = new MouseEvent('pointerdown', { button: 3, bubbles: true, cancelable: true })
+      const mDown = new MouseEvent('mousedown', { button: 3, bubbles: true, cancelable: true })
+      const mUp = new MouseEvent('mouseup', { button: 3, bubbles: true, cancelable: true })
+      downTarget.dispatchEvent(pDown)
+      downTarget.dispatchEvent(mDown)
+      upTarget.dispatchEvent(mUp)
+      return { pDown, mDown, mUp }
+    }
+
+    const wrapper = mount(ReleaseDetailModal, {
+      attachTo: document.body,
+      props: { release: unreadRelease(), position: 2, total: 5, hasPrev: true, hasNext: true },
+    })
+    await nextTick()
+
+    // 输入框内按 Alt+ArrowLeft 不触发返回
+    const input = document.createElement('input')
+    document.body.appendChild(input)
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', altKey: true, bubbles: true, cancelable: true }))
+    expect(wrapper.emitted('close')).toBeUndefined()
+    input.remove()
+
+    // 普通焦点下 Alt+ArrowLeft 返回列表（不触发上一版本翻页）
+    const keyEv = new KeyboardEvent('keydown', { key: 'ArrowLeft', altKey: true, bubbles: true, cancelable: true })
+    window.dispatchEvent(keyEv)
+    expect(keyEv.defaultPrevented).toBe(true)
+    expect(wrapper.emitted('close')).toHaveLength(1)
+    expect(wrapper.emitted('navigate')).toBeUndefined()
+
+    // 鼠标后退侧键（pointerdown → mousedown → mouseup）返回列表
+    const { pDown, mDown, mUp } = dispatchBackClick()
+    expect(pDown.defaultPrevented).toBe(true)
+    expect(mDown.defaultPrevented).toBe(true)
+    expect(mUp.defaultPrevented).toBe(true)
+    expect(wrapper.emitted('close')).toHaveLength(2)
+
+    // 模拟 AppContextMenu 在 document capture 阶段的 pointerdown 同步置空 activeAppMenu：
+    // window capture 先观察到菜单仍开着，随后的 mouseup 不得连带关闭详情页
+    const closeMenuOnDocPointerDown = () => { activeAppMenu.value = null }
+    document.addEventListener('pointerdown', closeMenuOnDocPointerDown, true)
+    activeAppMenu.value = {
+      id: 1,
+      items: [{ id: 'a', text: 'A', action: () => {} }],
+      position: { x: 10, y: 10 },
+      returnFocusEl: null,
+      toggleEl: null,
+    }
+    dispatchBackClick()
+    document.removeEventListener('pointerdown', closeMenuOnDocPointerDown, true)
+    expect(activeAppMenu.value).toBeNull()
+    expect(wrapper.emitted('close')).toHaveLength(2)
+
+    // 跨区按下/松开：在 Agent 面板按下侧键、拖到主区松开不得误关
+    const agentPane = document.createElement('div')
+    agentPane.className = 'agent-ws'
+    document.body.appendChild(agentPane)
+    dispatchBackClick(agentPane, document.body)
+    expect(wrapper.emitted('close')).toHaveLength(2)
+    agentPane.remove()
+
+    // 全局模态遮罩（BaseModal 遮罩空白处 / StatsDevPanel）：侧键、Alt+ArrowLeft、Esc 均不穿透
+    const modalOverlay = document.createElement('div')
+    modalOverlay.className = 'base-modal-overlay'
+    document.body.appendChild(modalOverlay)
+    dispatchBackClick(modalOverlay)
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', altKey: true, bubbles: true, cancelable: true }))
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+    expect(wrapper.emitted('close')).toHaveLength(2)
+    modalOverlay.remove()
+
+    wrapper.unmount()
+
+    // 独立窗口模式不响应 Alt+ArrowLeft 与鼠标后退侧键
+    const standaloneWrapper = mount(ReleaseDetailModal, {
+      attachTo: document.body,
+      props: { release: unreadRelease(), position: 1, total: 1, hasPrev: false, hasNext: false, standalone: true },
+    })
+    await nextTick()
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', altKey: true, bubbles: true, cancelable: true }))
+    dispatchBackClick()
+    expect(standaloneWrapper.emitted('close')).toBeUndefined()
+    standaloneWrapper.unmount()
+  })
 })

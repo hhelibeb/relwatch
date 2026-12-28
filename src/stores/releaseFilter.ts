@@ -30,6 +30,8 @@ export const useReleaseFilterStore = defineStore('releaseFilter', () => {
   // 通知下钻定位状态机
   const focusTarget = ref<number | null>(null)
   const focusToken = ref(0)
+  // 跨 Tab 跳回版本列表（如源卡片「查看版本/未读」）的导航计数，用于通知 ReleaseTab 退出二级详情
+  const listNavToken = ref(0)
 
   // 挂起持久化计数：允许批量临时重置筛选而不覆盖用户持久化的默认视图偏好
   let persistSuspendDepth = 0
@@ -98,12 +100,14 @@ export const useReleaseFilterStore = defineStore('releaseFilter', () => {
   function openSourceReleases(query: string): void {
     search.value = query
     statusFilter.value = 'all'
+    listNavToken.value++
     useUiStore().activeTab = 'releases'
   }
 
   function openSourceUnreadReleases(query: string): void {
     search.value = query
     statusFilter.value = 'unread'
+    listNavToken.value++
     useUiStore().activeTab = 'releases'
   }
 
@@ -133,6 +137,7 @@ export const useReleaseFilterStore = defineStore('releaseFilter', () => {
     expandedRepos,
     focusTarget,
     focusToken,
+    listNavToken,
     runWithoutPersist,
     hydrateFromStorage,
     persistViewState,

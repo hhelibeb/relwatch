@@ -213,6 +213,13 @@ html {
   scrollbar-gutter: stable;
 }
 
+/* 版本详情内嵌时锁住主区视口高度，仅详情正文内部滚动；保留 scrollbar-gutter 防止切换抖动 */
+.app-main.is-detail-locked {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
 .tab-content {
   max-width: 900px;
   margin: 0 auto;

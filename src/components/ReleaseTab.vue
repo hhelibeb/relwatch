@@ -67,6 +67,7 @@ const emit = defineEmits<{
   'focus-consumed': []
   'focus-not-found': []
   reload: []
+  'detail-open-change': [open: boolean]
 }>()
 
 const ui = useUiStore()
@@ -137,7 +138,7 @@ async function doFocusTarget(targetId: number) {
     return
   }
 
-  if (detailReleaseId.value !== null) skipNextScrollRestore = true
+  if (isDetailOpen.value) skipNextScrollRestore = true
   closeReleaseDetail()
   filterStore.runWithoutPersist(() => {
     releaseSearch.value = ''
@@ -284,31 +285,82 @@ const {
   onUpdated: () => emit('update'),
 })
 
+const isDetailOpen = computed(() => detailRelease.value !== null)
 let savedListScrollTop = 0
 let skipNextScrollRestore = false
-watch(detailReleaseId, (nextId, prevId) => {
+let pendingScrollRestore: number | null = null
+
+function restoreMainScroll(top: number) {
+  void nextTick(() => {
+    const main = document.querySelector<HTMLElement>('.app-main')
+    if (!main) return
+    main.scrollTop = top
+    // 立即同步 App.vue 的 mainScrolled（吸顶毛玻璃样式），避免等下一帧异步 scroll 事件闪跳
+    main.dispatchEvent(new Event('scroll'))
+  })
+}
+
+watch(isDetailOpen, (open, prevOpen) => {
   const main = document.querySelector<HTMLElement>('.app-main')
-  if (!main) return
-  if (prevId === null && nextId !== null) {
+  // 先读列表滚动位置，再通知 App 锁高并归零外层滚动，避免先归零把原位置冲掉
+  if (main && !prevOpen && open && props.active) {
     savedListScrollTop = main.scrollTop
-    void nextTick(() => { main.scrollTop = 0 })
-  } else if (prevId !== null && nextId !== null) {
-    void nextTick(() => { main.scrollTop = 0 })
-  } else if (prevId !== null && nextId === null) {
+  }
+  emit('detail-open-change', open)
+  if (prevOpen && !open) {
     if (skipNextScrollRestore) {
       skipNextScrollRestore = false
+      pendingScrollRestore = null
       return
     }
-    void nextTick(() => { main.scrollTop = savedListScrollTop })
+    if (props.active) {
+      pendingScrollRestore = null
+      restoreMainScroll(savedListScrollTop)
+    } else {
+      // 非激活 Tab 期间详情被后台关闭（如版本被删除）：不动当前其他 Tab 的滚动条，待切回再恢复
+      pendingScrollRestore = savedListScrollTop
+    }
   }
+}, { immediate: true })
+
+watch(() => props.active, (active) => {
+  if (!active || isDetailOpen.value || pendingScrollRestore === null) return
+  const target = pendingScrollRestore
+  pendingScrollRestore = null
+  restoreMainScroll(target)
+})
+
+watch(() => filterStore.listNavToken, () => {
+  if (isDetailOpen.value) {
+    skipNextScrollRestore = true
+    closeReleaseDetail()
+  }
+  if (selectedDate.value !== null) selectedDate.value = null
+  pendingScrollRestore = null
+  restoreMainScroll(0)
 })
 
 function focusSearch() {
-  if (detailReleaseId.value !== null) skipNextScrollRestore = true
+  if (isDetailOpen.value) skipNextScrollRestore = true
   closeReleaseDetail()
   void nextTick(() => searchBar.value?.focusInput())
 }
-defineExpose({ focusSearch })
+
+function exitDetailView(): boolean {
+  if (isDetailOpen.value) {
+    track('release.detail_close')
+    closeReleaseDetail()
+    return true
+  }
+  if (viewMode.value === 'calendar' && selectedDate.value !== null) {
+    track('calendar.back')
+    backToCalendar()
+    return true
+  }
+  return false
+}
+
+defineExpose({ focusSearch, exitDetailView })
 
 // ── 简单视图键盘导航（抽离到 useListKeyboardNav）──
 useListKeyboardNav({
@@ -524,7 +576,7 @@ onUnmounted(() => document.removeEventListener('click', closeFlagPopover))
 </script>
 
 <template>
-  <section class="tab-content">
+  <section class="tab-content" :class="{ 'is-detail-open': isDetailOpen }">
     <div v-show="!detailRelease">
     <ReleaseSearchBar
       ref="searchBar"
@@ -739,6 +791,14 @@ onUnmounted(() => document.removeEventListener('click', closeFlagPopover))
 </template>
 
 <style scoped>
+.tab-content.is-detail-open {
+  width: 100%;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
 .release-bulk-bar {
   display: flex;
   align-items: center;

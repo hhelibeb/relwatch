@@ -133,12 +133,13 @@ const SourceTabStub = defineComponent({
 })
 
 const mockFocusSearch = vi.fn()
+const mockExitDetailView = vi.fn()
 
 const ReleaseTabStub = defineComponent({
   name: 'ReleaseTab',
   props: ['search', 'statusFilter', 'focusTarget', 'focusToken', 'active'],
-  emits: ['update', 'focus-consumed', 'focus-not-found'],
-  methods: { focusSearch: mockFocusSearch },
+  emits: ['update', 'focus-consumed', 'focus-not-found', 'detail-open-change'],
+  methods: { focusSearch: mockFocusSearch, exitDetailView: mockExitDetailView },
   template:
     '<div class="stub-releasetab"><span class="stub-search">{{ search }}</span><span class="stub-status">{{ statusFilter }}</span><span class="stub-focus-target">{{ focusTarget }}</span><span class="stub-focus-token">{{ focusToken }}</span><span class="stub-active">{{ active }}</span></div>',
 })
@@ -335,6 +336,45 @@ describe('App.vue — Tab 切换', () => {
 
     await buttons[3].trigger('click')
     expect(buttons[3].classes()).toContain('active')
+  })
+
+  it('版本详情打开时锁住主区视口，切去其他 Tab 释放、切回恢复，再点版本 Tab 退回列表', async () => {
+    const wrapper = await mountRealApp()
+    const buttons = wrapper.findAll('nav.tabs button')
+    const main = wrapper.get('main.app-main')
+
+    await buttons[1].trigger('click')
+    expect(main.classes()).not.toContain('is-detail-locked')
+
+    wrapper.findComponent(ReleaseTabStub).vm.$emit('detail-open-change', true)
+    await wrapper.vm.$nextTick()
+    expect(main.classes()).toContain('is-detail-locked')
+    expect(wrapper.find('.app-tab-pane-fill').exists()).toBe(true)
+
+    // 切到其他 Tab 立即释放锁高，避免影响其他页面滚动
+    await buttons[0].trigger('click')
+    expect(main.classes()).not.toContain('is-detail-locked')
+
+    // 切回版本 Tab 恢复锁高
+    await buttons[1].trigger('click')
+    expect(main.classes()).toContain('is-detail-locked')
+
+    // 再次点击当前已激活的「版本」Tab 触发退出二级详情
+    await buttons[1].trigger('click')
+    expect(mockExitDetailView).toHaveBeenCalledTimes(1)
+
+    // 上层全局模态遮罩/灯箱打开时，Ctrl+2 不穿透触发退出二级详情
+    const overlay = document.createElement('div')
+    overlay.className = 'lightbox-stage'
+    document.body.appendChild(overlay)
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: '2', ctrlKey: true, bubbles: true, cancelable: true }))
+    expect(mockExitDetailView).toHaveBeenCalledTimes(1)
+    overlay.remove()
+
+    // 关闭详情后解除锁高
+    wrapper.findComponent(ReleaseTabStub).vm.$emit('detail-open-change', false)
+    await wrapper.vm.$nextTick()
+    expect(main.classes()).not.toContain('is-detail-locked')
   })
 })
 

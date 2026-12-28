@@ -125,6 +125,8 @@ export function useElementFind(options: UseElementFindOptions) {
     if (!sel || sel.rangeCount === 0 || sel.isCollapsed) return ''
     const anchor = sel.anchorNode
     if (!anchor || !el.contains(anchor)) return ''
+    const anchorEl = anchor instanceof Element ? anchor : anchor.parentElement
+    if (options.skipSelector && anchorEl?.closest(options.skipSelector)) return ''
     const text = sel.toString().trim()
     if (!text || text.includes('\n') || text.length > MAX_PREFILL_SELECTION_LEN) return ''
     return text

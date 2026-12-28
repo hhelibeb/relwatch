@@ -19,7 +19,7 @@ import { useReleaseTranslate } from '../composables/useReleaseTranslate'
 import { useElementFind } from '../composables/useElementFind'
 import { t } from '../i18n'
 import { formatDate, statusClass, statusLabel, isUnreadStatus } from '../utils'
-import { isEditableTarget, isInExternalOverlayOrPane } from '../utils/dom'
+import { hasOpenModalOverlay, isEditableTarget, isInExternalOverlayOrPane } from '../utils/dom'
 import { releaseDisplayTitle, releaseSourceName, releaseTagOrTitle, canTranslateRelease } from '../utils/releaseDisplay'
 import { FLAG_ITEMS } from '../utils/releaseFlag'
 import { fromMediaUrl } from '../utils/imageProxy'
@@ -392,6 +392,10 @@ function handleModalKeydown(e: KeyboardEvent) {
     e.preventDefault()
     if (e.shiftKey) prevFindMatch()
     else nextFindMatch()
+  } else if (e.key === 'ArrowLeft' && e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && !props.standalone) {
+    if (isEditableTarget(e.target)) return
+    e.preventDefault()
+    handleClose()
   } else if (e.key === 'ArrowLeft' && props.hasPrev && !e.altKey && !e.ctrlKey && !e.metaKey) {
     if (isEditableTarget(e.target)) return
     emit('navigate', -1)
@@ -401,10 +405,50 @@ function handleModalKeydown(e: KeyboardEvent) {
   }
 }
 
+function canHandleBackMouseButton(target: EventTarget | null): boolean {
+  return !props.standalone
+    && props.active
+    && !lightbox.value
+    && !activeAppMenu.value
+    && !hasOpenModalOverlay()
+    && !isInExternalOverlayOrPane(target)
+}
+
+// 用 window capture 阶段配对 pointerdown → mouseup：早于 document capture 的 AppContextMenu，
+// 避免右键菜单先同步清掉 activeAppMenu 后让随后的 mouseup 误关详情页；同时防止跨区拖拽松开误触发。
+let pendingBackPress = false
+
+function resetPendingBackPress() {
+  pendingBackPress = false
+}
+
+function handleBackPointerDown(e: PointerEvent) {
+  if (e.button !== 3) return
+  if (!canHandleBackMouseButton(e.target)) {
+    pendingBackPress = false
+    return
+  }
+  pendingBackPress = true
+  e.preventDefault()
+}
+
+function handleBackMouseDown(e: MouseEvent) {
+  if (e.button !== 3 || !pendingBackPress) return
+  e.preventDefault()
+}
+
+function handleBackMouseUp(e: MouseEvent) {
+  if (e.button !== 3 || !pendingBackPress) return
+  pendingBackPress = false
+  if (!canHandleBackMouseButton(e.target)) return
+  e.preventDefault()
+  handleClose()
+}
+
 useOverlayEscape({
-  active: () => props.active && !lightbox.value && !activeAppMenu.value && !isInExternalOverlayOrPane(),
+  active: () => props.active && !lightbox.value && !activeAppMenu.value && !hasOpenModalOverlay() && !isInExternalOverlayOrPane(),
   onEscape: (e) => {
-    if (isInExternalOverlayOrPane(e.target)) return
+    if (hasOpenModalOverlay() || isInExternalOverlayOrPane(e.target)) return
     handleModalEscape()
   },
   onKeydown: handleModalKeydown,
@@ -416,9 +460,19 @@ function closeTransientMenus() {
 
 onMounted(() => {
   registerCloser(closeTransientMenus)
+  window.addEventListener('pointerdown', handleBackPointerDown, true)
+  window.addEventListener('mousedown', handleBackMouseDown, true)
+  window.addEventListener('mouseup', handleBackMouseUp, true)
+  window.addEventListener('pointercancel', resetPendingBackPress, true)
+  window.addEventListener('blur', resetPendingBackPress)
 })
 onUnmounted(() => {
   unregisterCloser(closeTransientMenus)
+  window.removeEventListener('pointerdown', handleBackPointerDown, true)
+  window.removeEventListener('mousedown', handleBackMouseDown, true)
+  window.removeEventListener('mouseup', handleBackMouseUp, true)
+  window.removeEventListener('pointercancel', resetPendingBackPress, true)
+  window.removeEventListener('blur', resetPendingBackPress)
 })
 
 // HF 源 tag_name 已含组织名，不重复显示 owner/repo 前缀（注册表能力声明）
@@ -468,7 +522,7 @@ const {
   handleInputKeydown: handleFindInputKeydown,
 } = useElementFind({
   container: bodyEl,
-  skipSelector: 'button, .md-code-lang',
+  skipSelector: 'button, .md-code-lang, .release-detail-meta, .release-detail-title',
   fallbackQuery: () => props.searchQuery ?? '',
   contentSource: () => currentContent.value,
   isStreaming: () => streamingContent.value,
@@ -487,90 +541,100 @@ function toggleFind() {
 
 <template>
   <div class="release-detail-view" :class="{ 'is-standalone': standalone }">
-    <div class="release-detail-header">
-      <button v-if="!standalone" type="button" class="release-detail-back" @click="handleClose">
-        <svg viewBox="0 0 16 16" aria-hidden="true"><use href="/icons.svg#chevron-left-icon"/></svg>
-        <span>{{ t('release.back_list') }}</span>
-      </button>
-      <div class="release-detail-heading">
-        <span v-if="showReleaseRepo" class="release-detail-repo" :title="sourceLabel">{{ sourceLabel }}</span>
-        <span v-if="showReleaseTag" class="release-detail-tag" :class="{ 'is-prerelease': release.prerelease }" :title="release.tag_name">{{ release.tag_name }}</span>
-        <span v-if="release.prerelease" class="pre-release-badge">{{ t('release.prerelease') }}</span>
-        <span class="status-inline" :class="statusClass(release.notification_status)">{{ statusLabel(release.notification_status) }}</span>
-      </div>
-      <button
-        type="button"
-        class="release-detail-close release-detail-find-toggle"
-        :class="{ active: findOpen }"
-        :title="`${t('release.find_in_content')} (Ctrl+F)`"
-        :aria-label="t('release.find_in_content')"
-        @click.stop="toggleFind"
-      >
-        <svg viewBox="0 0 16 16"><use href="/icons.svg#search-icon"/></svg>
-      </button>
-      <div class="release-detail-flag-wrap">
-        <button type="button" class="release-detail-close release-detail-flag-btn" :class="{ flagged }" :style="flagColor ? { color: flagColor } : undefined" :title="flagTitle" @click.stop="flagPopoverOpen = !flagPopoverOpen">
-          <svg viewBox="0 0 16 16"><use href="/icons.svg#flag-tag-icon"/></svg>
+    <div class="release-detail-top">
+      <div class="release-detail-header">
+        <button
+          v-if="!standalone"
+          type="button"
+          class="release-detail-back"
+          :title="`${t('release.back_list')} (Esc)`"
+          @click="handleClose"
+        >
+          <svg viewBox="0 0 16 16" aria-hidden="true"><use href="/icons.svg#chevron-left-icon"/></svg>
+          <span>{{ t('release.back_list') }}</span>
         </button>
-        <div v-if="flagPopoverOpen" class="dropdown-panel filter-dropdown flag-popover" @click.stop>
-          <button
-            v-for="item in FLAG_ITEMS"
-            :key="item.value"
-            type="button"
-            :class="{ selected: props.release.flag === item.value }"
-            @click="applyFlag(item.value)"
-          >
-            <span class="flag-popover-icon" :style="{ color: item.color }"><svg><use href="/icons.svg#flag-tag-icon"/></svg></span>
-            {{ t(item.labelKey) }}
-            <span v-if="props.release.flag === item.value" class="flag-popover-check">✓</span>
-          </button>
-          <template v-if="flagged">
-            <div class="flag-popover-divider"></div>
-            <button type="button" @click="applyFlag(0)">{{ t('release.flag_clear') }}</button>
-          </template>
+        <div class="release-detail-heading">
+          <span v-if="showReleaseRepo" class="release-detail-repo" :title="sourceLabel">{{ sourceLabel }}</span>
+          <span v-if="showReleaseTag" class="release-detail-tag" :class="{ 'is-prerelease': release.prerelease }" :title="release.tag_name">{{ release.tag_name }}</span>
+          <span v-if="release.prerelease" class="pre-release-badge">{{ t('release.prerelease') }}</span>
+          <span class="status-inline" :class="statusClass(release.notification_status)">{{ statusLabel(release.notification_status) }}</span>
         </div>
+        <button
+          type="button"
+          class="release-detail-close release-detail-find-toggle"
+          :class="{ active: findOpen }"
+          :title="`${t('release.find_in_content')} (Ctrl+F)`"
+          :aria-label="t('release.find_in_content')"
+          @click.stop="toggleFind"
+        >
+          <svg viewBox="0 0 16 16"><use href="/icons.svg#search-icon"/></svg>
+        </button>
+        <div class="release-detail-flag-wrap">
+          <button type="button" class="release-detail-close release-detail-flag-btn" :class="{ flagged }" :style="flagColor ? { color: flagColor } : undefined" :title="flagTitle" @click.stop="flagPopoverOpen = !flagPopoverOpen">
+            <svg viewBox="0 0 16 16"><use href="/icons.svg#flag-tag-icon"/></svg>
+          </button>
+          <div v-if="flagPopoverOpen" class="dropdown-panel filter-dropdown flag-popover" @click.stop>
+            <button
+              v-for="item in FLAG_ITEMS"
+              :key="item.value"
+              type="button"
+              :class="{ selected: props.release.flag === item.value }"
+              @click="applyFlag(item.value)"
+            >
+              <span class="flag-popover-icon" :style="{ color: item.color }"><svg><use href="/icons.svg#flag-tag-icon"/></svg></span>
+              {{ t(item.labelKey) }}
+              <span v-if="props.release.flag === item.value" class="flag-popover-check">✓</span>
+            </button>
+            <template v-if="flagged">
+              <div class="flag-popover-divider"></div>
+              <button type="button" @click="applyFlag(0)">{{ t('release.flag_clear') }}</button>
+            </template>
+          </div>
+        </div>
+        <button
+          v-if="!standalone"
+          type="button"
+          class="release-detail-close release-detail-popout"
+          :title="t('release.open_in_window')"
+          :aria-label="t('release.open_in_window')"
+          @click="handlePopOut"
+        >
+          <svg viewBox="0 0 16 16"><use href="/icons.svg#popout-icon"/></svg>
+        </button>
       </div>
-      <button
-        v-if="!standalone"
-        type="button"
-        class="release-detail-close release-detail-popout"
-        :title="t('release.open_in_window')"
-        :aria-label="t('release.open_in_window')"
-        @click="handlePopOut"
-      >
-        <svg viewBox="0 0 16 16"><use href="/icons.svg#popout-icon"/></svg>
-      </button>
+      <div v-if="availableModes.length > 1" class="release-view-tabs release-detail-tabs">
+        <button
+          v-for="m in availableModes"
+          :key="m.mode"
+          class="release-view-tab"
+          :class="{ active: viewMode === m.mode }"
+          @click="switchMode(m.mode)"
+        >{{ m.label }}</button>
+      </div>
+      <FindBar
+        v-if="findOpen"
+        v-model="findQuery"
+        class-prefix="release-detail-find"
+        :match-count="findMatchCount"
+        :current-index="findCurrentIndex"
+        :placeholder="t('release.find_in_content')"
+        :prev-label="t('release.find_prev')"
+        :next-label="t('release.find_next')"
+        :close-label="t('release.find_close')"
+        :set-input-el="setFindInputEl"
+        @prev="prevFindMatch"
+        @next="nextFindMatch"
+        @close="closeFind"
+        @input-keydown="handleFindInputKeydown"
+      />
     </div>
-    <div class="release-detail-meta">
-      <span class="release-detail-date">{{ t('release.published_at', formatDate(release.published_at)) }}</span>
-    </div>
-    <div v-if="releaseDisplayTitle(release)" class="release-detail-title">{{ releaseDisplayTitle(release) }}</div>
-    <div v-if="availableModes.length > 1" class="release-view-tabs release-detail-tabs">
-      <button
-        v-for="m in availableModes"
-        :key="m.mode"
-        class="release-view-tab"
-        :class="{ active: viewMode === m.mode }"
-        @click="switchMode(m.mode)"
-      >{{ m.label }}</button>
-    </div>
-    <FindBar
-      v-if="findOpen"
-      v-model="findQuery"
-      class-prefix="release-detail-find"
-      :match-count="findMatchCount"
-      :current-index="findCurrentIndex"
-      :placeholder="t('release.find_in_content')"
-      :prev-label="t('release.find_prev')"
-      :next-label="t('release.find_next')"
-      :close-label="t('release.find_close')"
-      :set-input-el="setFindInputEl"
-      @prev="prevFindMatch"
-      @next="nextFindMatch"
-      @close="closeFind"
-      @input-keydown="handleFindInputKeydown"
-    />
     <div ref="bodyEl" class="release-detail-body" @click="handleBodyClick" @contextmenu.prevent.stop="handleBodyContextMenu">
+      <div class="release-detail-doc-header">
+        <div class="release-detail-meta">
+          <span class="release-detail-date">{{ t('release.published_at', formatDate(release.published_at)) }}</span>
+        </div>
+        <div v-if="releaseDisplayTitle(release)" class="release-detail-title">{{ releaseDisplayTitle(release) }}</div>
+      </div>
       <div v-if="currentContent" class="release-detail-markdown">
         <MarkdownContent :content="currentContent" :no-cache="streamingContent" />
       </div>
@@ -627,11 +691,14 @@ function toggleFind() {
 
 <style scoped>
 .release-detail-view {
+  flex: 1;
+  min-height: 0;
   display: flex;
   flex-direction: column;
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: var(--radius);
+  overflow: hidden;
   opacity: 1;
   transform: translateY(0);
   transition: opacity var(--dur-state) var(--ease-out), transform var(--dur-state) var(--ease-out);
@@ -651,11 +718,18 @@ function toggleFind() {
 }
 
 .release-detail-view.is-standalone {
-  flex: 1;
-  min-height: 0;
   border: none;
   border-radius: 0;
-  overflow: hidden;
+}
+
+.release-detail-top {
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  position: relative;
+  z-index: var(--z-sticky);
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--border);
 }
 
 .release-detail-header {
@@ -663,7 +737,7 @@ function toggleFind() {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 12px 16px 0;
+  padding: 10px 16px 0;
 }
 
 .release-detail-back {
@@ -831,8 +905,12 @@ function toggleFind() {
   height: 14px;
 }
 
+.release-detail-doc-header {
+  margin-bottom: 10px;
+}
+
 .release-detail-meta {
-  padding: 4px 16px 0;
+  padding: 0;
 }
 
 .release-detail-date {
@@ -841,13 +919,15 @@ function toggleFind() {
 }
 
 .release-detail-title {
-  padding: 4px 16px 0;
+  margin-top: 4px;
+  padding: 0;
   font-size: var(--fs-title);
   font-weight: 600;
   color: var(--text);
 }
 
 .release-detail-tabs {
+  align-self: flex-start;
   margin: 8px 16px 0;
 }
 
@@ -889,9 +969,9 @@ function toggleFind() {
 
 .release-detail-body {
   flex: 1;
-  min-height: 120px;
+  min-height: 0;
   overflow-y: auto;
-  padding: 10px 16px 14px;
+  padding: 12px 16px 16px;
 }
 
 .release-detail-markdown {
@@ -925,6 +1005,7 @@ function toggleFind() {
 }
 
 .release-detail-footer {
+  flex-shrink: 0;
   display: flex;
   align-items: center;
   justify-content: space-between;

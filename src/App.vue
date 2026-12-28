@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, onMounted, onUnmounted, watch, shallowRef, nextTick, type Component, type Ref } from 'vue'
+import { computed, ref, onMounted, onUnmounted, watch, shallowRef, nextTick, type Component, type Ref } from 'vue'
 import { storeToRefs } from 'pinia'
 import { readText } from '@tauri-apps/plugin-clipboard-manager'
 import { syncSourceCapabilities } from './api/sources'
@@ -15,7 +15,7 @@ import { useExternalLinkGuard } from './composables/useExternalLinkGuard'
 import { applyTheme } from './composables/useTheme'
 import { flushUsageTrackingNow, track } from './composables/useUsageTracking'
 import { AGENT_DIVIDER_WIDTH, useAgentPanelLayout } from './composables/useAgentPanelLayout'
-import { isEditableTarget } from './utils/dom'
+import { hasOpenModalOverlay, isEditableTarget } from './utils/dom'
 import { extractErrorMessage } from './services/feedback'
 import { useUiStore, type AppTab } from './stores/ui'
 import { useCatalogStore } from './stores/catalog'
@@ -70,11 +70,20 @@ const {
   focusToken: focusReleaseToken,
 } = storeToRefs(releaseFilter)
 
+const appMainEl = ref<HTMLElement | null>(null)
 const mainScrolled = ref(false)
 function onMainScroll(e: Event) {
   const el = e.currentTarget as HTMLElement
   mainScrolled.value = el.scrollTop > 0
 }
+
+const releaseDetailOpen = ref(false)
+const isReleaseDetailLocked = computed(() => activeTab.value === 'releases' && releaseDetailOpen.value)
+watch(isReleaseDetailLocked, (locked) => {
+  if (!locked) return
+  mainScrolled.value = false
+  if (appMainEl.value) appMainEl.value.scrollTop = 0
+})
 
 const {
   agentPanelOpen,
@@ -141,7 +150,10 @@ const TAB_KEYS: Record<string, AppTab> = {
 }
 
 function selectTab(tab: AppTab) {
-  if (activeTab.value === tab) return
+  if (activeTab.value === tab) {
+    if (tab === 'releases' && !hasOpenModalOverlay()) releaseTab.value?.exitDetailView?.()
+    return
+  }
   activeTab.value = tab
   track(`nav.tab_${tab}`)
 }
@@ -414,7 +426,12 @@ onUnmounted(() => {
           </div>
         </header>
 
-        <main class="app-main" :class="{ 'is-scrolled': mainScrolled }" @scroll.passive="onMainScroll">
+        <main
+          ref="appMainEl"
+          class="app-main"
+          :class="{ 'is-scrolled': mainScrolled, 'is-detail-locked': isReleaseDetailLocked }"
+          @scroll.passive="onMainScroll"
+        >
           <div v-show="activeTab === 'sources'">
             <SourceTab
               :sources="sources"
@@ -431,7 +448,7 @@ onUnmounted(() => {
               @open-unread-releases="releaseFilter.openSourceUnreadReleases"
             />
           </div>
-          <div v-show="activeTab === 'releases'">
+          <div v-show="activeTab === 'releases'" :class="{ 'app-tab-pane-fill': isReleaseDetailLocked }">
             <ReleaseTab
               ref="releaseTab"
               v-model:search="releaseSearch"
@@ -445,6 +462,7 @@ onUnmounted(() => {
               @focus-consumed="releaseFilter.consumeFocus"
               @focus-not-found="releaseFilter.reportFocusNotFound"
               @reload="catalog.loadReleases"
+              @detail-open-change="releaseDetailOpen = $event"
               @update="catalog.scheduleLoadReleases(); ui.scheduleRefreshLogs()"
             />
           </div>
@@ -527,6 +545,13 @@ onUnmounted(() => {
   flex: 1;
   min-width: 0;
   height: 100%;
+}
+
+.app-tab-pane-fill {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
 }
 
 .header-top-actions {
