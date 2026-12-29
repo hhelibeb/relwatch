@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
-import { parse, compileStyle } from '@vue/compiler-sfc'
+import { parse, compileStyle } from 'vue/compiler-sfc'
 import { mount, flushPromises, enableAutoUnmount } from '@vue/test-utils'
 import { setLocale, t } from '../i18n'
 import type { AppMenuItem } from '../composables/useAppContextMenu'
