@@ -7,6 +7,36 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.27.0] - 2027-01-01
+
+### Added
+- 主窗口与独立详情窗启用无边框自定义标题栏，Windows 11 下联动 Mica 材质与深浅主题。(`b8835f1`)
+- Windows 系统托盘新增自绘右键菜单，支持跟随应用主题与多屏自适应定位。(`b54d2c4`)
+- 新增全局快捷键唤起或隐藏主窗口，可在设置页「常规 → 启动与窗口」开启并录制热键。(`b73caad`)
+- 新增定时自动轮转备份，可在设置页「数据」配置备份周期、保存目录与保留份数。(`4d30591`)
+- 新增启动与定期静默检查更新，有新版本时在顶栏显示角标并支持弹窗直接安装。(`4d30591`, `4d472e6`)
+- AI 设置新增摘要/翻译最大并发数与独立翻译目标语言配置，并增强摘要结果的格式兼容性。(`94530d4`)
+- 监控源支持按源单独设置轮询间隔，GitHub 与 Hugging Face 接入条件请求复用与增量翻页。(`a266d8d`)
+
+### Changed
+- 优化版本详情内嵌视图的布局、滚动锁定与返回交互体验。(`b55923c`)
+- Agent 设置页的工作目录、Skill 路径与可执行文件支持通过系统弹窗直接选择。(`b33f0ff`)
+- 补全桌面通知、系统托盘菜单及多处界面文案的中英文国际化，切换语言后实时生效。(`6c20b31`)
+- 项目许可协议由 MIT 切换为 MITNC-1.1（MIT + No Capture License）。(`6b91cd7`)
+- 依赖升级（`vue`、`vite`、`highlight.js`、`tauri-winrt-notification` 等前后端 patch / minor 版本）。(`a573ff7`, `73c1ca4`, `7c5a1e2`)
+
+### Fixed
+- 修复右键菜单三级子菜单向左展开时折返遮挡父菜单的问题。(`8bdbc2a`)
+- 修复日历热力图悬停提示在靠近视口边缘时被挤窄或超出屏幕的问题。(`32ad3aa`)
+- 修复筛选下拉菜单悬停滞留问题，补齐点击外部、按 Esc 及窗口失焦自动收起交互。(`e2c2509`)
+- 修复快速切换 AI 用量统计筛选条件时，旧请求响应覆盖新结果的问题。(`91e739c`)
+
+### Security
+- 升级 `zbus`（5.19.1 / 6.9.0），修复 RUSTSEC-2026-0724 漏洞。(`e2eb850`)
+
+### Removed
+- 移除「稍后提醒」与「AI 重要度分级」功能，升级或导入旧备份时自动恢复已延后条目并暂停受影响的自动化规则。(`fec54e1`)
+
 ## [1.26.0] - 2026-12-22
 
 ### Added
@@ -664,7 +694,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 - Tab styling optimization and spacing unification.
 
-[Unreleased]: https://github.com/hhelibeb/relwatch/compare/v1.26.0...HEAD
+[Unreleased]: https://github.com/hhelibeb/relwatch/compare/v1.27.0...HEAD
+[1.27.0]: https://github.com/hhelibeb/relwatch/compare/v1.26.0...v1.27.0
 [1.26.0]: https://github.com/hhelibeb/relwatch/compare/v1.25.0...v1.26.0
 [1.25.0]: https://github.com/hhelibeb/relwatch/compare/v1.24.0...v1.25.0
 [1.24.0]: https://github.com/hhelibeb/relwatch/compare/v1.23.0...v1.24.0
