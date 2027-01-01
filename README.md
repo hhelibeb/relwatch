@@ -60,12 +60,20 @@
 
 ## 安装
 
+### Windows（WinGet）
+
+```powershell
+winget install hhelibeb.RelWatch
+```
+
+### 手动下载
+
 前往 [GitHub Releases](https://github.com/hhelibeb/relwatch/releases/latest) 下载对应平台的安装包：
 
 - **Windows**：`RelWatch_<version>_x64-setup.exe`（NSIS 安装包）
 - **Linux**：`RelWatch_<version>_amd64.AppImage` / `RelWatch_<version>_amd64.deb`
 
-安装后在「监控源」中添加需要追踪的仓库、组织、频道或 UP 主即可；后续版本可直接在应用内检查更新。
+安装后在「监控源」中添加需要追踪的仓库、组织、频道或 UP 主即可；后续版本可直接在应用内检查更新，或通过 `winget upgrade hhelibeb.RelWatch` 升级。
 
 ---
 
