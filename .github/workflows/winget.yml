@@ -24,7 +24,7 @@ jobs:
           WINGET_TOKEN: ${{ secrets.WINGET_TOKEN }}
         run: |
           if ([string]::IsNullOrWhiteSpace($env:WINGET_TOKEN)) {
-            Write-Host "::notice::未配置仓库 Secret WINGET_TOKEN，跳过自动提交 microsoft/winget-pkgs。如需开启，请先完成首次上架并添加具备 public_repo 权限的 Classic PAT。"
+            Write-Host "::notice::未配置仓库 Secret WINGET_TOKEN，跳过自动提交 microsoft/winget-pkgs。如需开启，请先完成首次上架并添加具备 public_repo 与 workflow 权限的 Classic PAT（同步 fork 上游 workflow 变更需 workflow 权限）。"
             "has_token=false" >> $env:GITHUB_OUTPUT
           } else {
             "has_token=true" >> $env:GITHUB_OUTPUT

@@ -478,7 +478,7 @@ VERSION="<新版本>" curl -sL https://github.com/hhelibeb/relwatch/releases/lat
 
 ### 11.2 确认 WinGet 自动发版
 
-正式发布（`release: types: [released]`）会自动触发 `.github/workflows/winget.yml`，通过 `vedantmgoyal9/winget-releaser` 向 `microsoft/winget-pkgs` 提交 `hhelibeb.RelWatch` 的版本更新 PR（前提：已完成首次上架并在仓库 Secrets 中配置了含 `public_repo` 权限的 Classic PAT `WINGET_TOKEN`，未配置时会优雅跳过）。
+正式发布（`release: types: [released]`）会自动触发 `.github/workflows/winget.yml`，通过 `vedantmgoyal9/winget-releaser` 向 `microsoft/winget-pkgs` 提交 `hhelibeb.RelWatch` 的版本更新 PR（前提：已完成首次上架并在仓库 Secrets 中配置了含 `public_repo` 与 `workflow` 权限的 Classic PAT `WINGET_TOKEN`，其中 `workflow` 权限用于 `komac sync-fork` 同步上游 `.github/workflows/` 变更；未配置时会优雅跳过）。
 
 可查看本次触发状态，或在补配 Secret 后手动补跑：
 
