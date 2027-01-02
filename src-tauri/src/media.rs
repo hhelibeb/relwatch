@@ -66,16 +66,24 @@ const META_SUFFIX: &str = ".json";
 
 // ── 缓存 key 与文件布局 ──
 
+fn url_digest(url: &str) -> String {
+    use std::fmt::Write as _;
+    let hash = Sha256::digest(url.as_bytes());
+    let mut hex = String::with_capacity(hash.len() * 2);
+    for b in hash {
+        let _ = write!(&mut hex, "{b:02x}");
+    }
+    hex
+}
+
 /// URL → 缓存文件绝对路径的确定性映射（不信任外部文件名）。
 fn cache_path_for_url(url: &str) -> PathBuf {
-    let digest = format!("{:x}", Sha256::digest(url.as_bytes()));
-    media_cache_dir().join(digest)
+    media_cache_dir().join(url_digest(url))
 }
 
 /// URL → 元数据文件路径。
 fn meta_path_for_url(url: &str) -> PathBuf {
-    let digest = format!("{:x}", Sha256::digest(url.as_bytes()));
-    media_cache_dir().join(format!("{digest}{META_SUFFIX}"))
+    media_cache_dir().join(format!("{}{META_SUFFIX}", url_digest(url)))
 }
 
 /// 元数据条目。

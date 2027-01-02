@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
 
-use rand::RngCore;
+use rand::TryRng;
 use relwatch_ipc::{
     remove_discovery_if_matches, write_discovery_atomic, DiscoveryInfo, LocalApiMode,
     TransportKind, DEFAULT_DISCOVERY_FILENAME, DEFAULT_INTERNAL_DISCOVERY_FILENAME,
@@ -707,7 +707,9 @@ fn cleanup_unix_socket(socket_path: &std::path::Path, owned_dir: Option<&std::pa
 
 fn generate_hex_bytes(len: usize) -> String {
     let mut buf = vec![0u8; len];
-    rand::rngs::OsRng.fill_bytes(&mut buf);
+    rand::rngs::SysRng
+        .try_fill_bytes(&mut buf)
+        .expect("OS CSPRNG unavailable");
     let mut out = String::with_capacity(len * 2);
     for b in buf {
         out.push_str(&format!("{b:02x}"));

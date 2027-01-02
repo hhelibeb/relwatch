@@ -1,6 +1,5 @@
 use std::future::Future;
 use std::time::Duration;
-use rand::Rng;
 
 /// 指数退避重试配置。
 pub struct RetryConfig {
@@ -50,7 +49,7 @@ where
                 let delay_secs = (config.base_delay_secs.saturating_mul(1 << (attempt - 1)))
                     .min(config.max_delay_secs)
                     .max(1);
-                let jitter = rand::thread_rng().gen_range(0.75..1.25);
+                let jitter = rand::random_range(0.75..1.25);
                 let delay_ms = (delay_secs as f64 * jitter * 1000.0) as u64;
                 log::info!(
                     "retry {}/{}: sleeping {}ms (base_delay={}s, jitter={:.2})",

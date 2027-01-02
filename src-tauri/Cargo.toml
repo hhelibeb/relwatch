@@ -54,13 +54,13 @@ rustls = { version = "0.23", default-features = false, features = ["ring"] }
 # StreamExt：配合 reqwest stream 逐块累加并超限中断
 futures-util = "0.3"
 # WBI 签名需要 MD5（B 站 web 端风控签名）
-md-5 = "0.10"
+md-5 = "0.11"
 tokio = { version = "1", features = ["full"] }
 chrono = { version = "0.4", features = ["serde"] }
 dirs = "7"
-aes-gcm = "0.10"
-sha2 = "0.10"
-rand = "0.8"
+aes-gcm = "0.11"
+sha2 = "0.11"
+rand = "0.10"
 base64 = "0.23"
 hostname = "0.4"
 keyring = "3"

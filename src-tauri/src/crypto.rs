@@ -50,7 +50,7 @@ fn load_or_generate_master_key(entry: &keyring::Entry) -> Result<[u8; 32], Strin
         }
         Err(keyring::Error::NoEntry) => {
             // 首次运行：生成随机 32B 密钥并写入 OS keyring
-            let key: [u8; 32] = rand::Rng::gen(&mut rand::thread_rng());
+            let key: [u8; 32] = rand::random();
             let encoded = BASE64.encode(key);
             entry
                 .set_password(&encoded)
@@ -167,7 +167,7 @@ mod platform {
             }
             Ok(None) => {
                 // 首次运行：生成随机 32B 密钥，使用 CRED_PERSIST_LOCAL_MACHINE 写入
-                let key: [u8; 32] = rand::Rng::gen(&mut rand::thread_rng());
+                let key: [u8; 32] = rand::random();
                 let encoded = super::BASE64.encode(key);
                 write_credential(TARGET_NAME, encoded.as_bytes())?;
                 Ok(key)
@@ -358,10 +358,10 @@ fn v1_derive_key() -> [u8; 32] {
 /// 底层 AES-256-GCM 加密，输出 v2 格式
 fn encrypt_with_key(plaintext: &str, key: &[u8; 32]) -> String {
     let cipher = Aes256Gcm::new_from_slice(key).expect("valid key length");
-    let nonce_bytes = rand::Rng::gen::<[u8; 12]>(&mut rand::thread_rng());
-    let nonce = Nonce::from_slice(&nonce_bytes);
+    let nonce_bytes: [u8; 12] = rand::random();
+    let nonce = Nonce::from(nonce_bytes);
     let ciphertext = cipher
-        .encrypt(nonce, plaintext.as_bytes())
+        .encrypt(&nonce, plaintext.as_bytes())
         .expect("encryption failure");
     let mut combined = Vec::with_capacity(12 + ciphertext.len());
     combined.extend_from_slice(&nonce_bytes);
@@ -377,8 +377,8 @@ fn decrypt_with_key(encoded: &str, key: &[u8; 32]) -> Option<String> {
         return None;
     }
     let (nonce_bytes, ciphertext) = combined.split_at(12);
-    let nonce = Nonce::from_slice(nonce_bytes);
-    let plaintext = cipher.decrypt(nonce, ciphertext).ok()?;
+    let nonce = Nonce::try_from(nonce_bytes).ok()?;
+    let plaintext = cipher.decrypt(&nonce, ciphertext).ok()?;
     String::from_utf8(plaintext).ok()
 }
 
@@ -448,10 +448,10 @@ mod tests {
         let v1_key = v1_derive_key();
         let v1_encrypted = {
             let cipher = Aes256Gcm::new_from_slice(&v1_key).unwrap();
-            let nonce_bytes = rand::Rng::gen::<[u8; 12]>(&mut rand::thread_rng());
-            let nonce = Nonce::from_slice(&nonce_bytes);
+            let nonce_bytes: [u8; 12] = rand::random();
+            let nonce = Nonce::from(nonce_bytes);
             let ciphertext = cipher
-                .encrypt(nonce, plain.as_bytes())
+                .encrypt(&nonce, plain.as_bytes())
                 .expect("encryption failure");
             let mut combined = Vec::with_capacity(12 + ciphertext.len());
             combined.extend_from_slice(&nonce_bytes);
@@ -484,10 +484,10 @@ mod tests {
         let v1_key = v1_derive_key();
         let v1_encrypted = {
             let cipher = Aes256Gcm::new_from_slice(&v1_key).unwrap();
-            let nonce_bytes = rand::Rng::gen::<[u8; 12]>(&mut rand::thread_rng());
-            let nonce = Nonce::from_slice(&nonce_bytes);
+            let nonce_bytes: [u8; 12] = rand::random();
+            let nonce = Nonce::from(nonce_bytes);
             let ciphertext = cipher
-                .encrypt(nonce, plain.as_bytes())
+                .encrypt(&nonce, plain.as_bytes())
                 .expect("encryption failure");
             let mut combined = Vec::with_capacity(12 + ciphertext.len());
             combined.extend_from_slice(&nonce_bytes);
@@ -536,10 +536,10 @@ mod tests {
         let v1_key = v1_derive_key();
         let v1_encrypted = {
             let cipher = Aes256Gcm::new_from_slice(&v1_key).unwrap();
-            let nonce_bytes = rand::Rng::gen::<[u8; 12]>(&mut rand::thread_rng());
-            let nonce = Nonce::from_slice(&nonce_bytes);
+            let nonce_bytes: [u8; 12] = rand::random();
+            let nonce = Nonce::from(nonce_bytes);
             let ciphertext = cipher
-                .encrypt(nonce, plain.as_bytes())
+                .encrypt(&nonce, plain.as_bytes())
                 .expect("encryption failure");
             let mut combined = Vec::with_capacity(12 + ciphertext.len());
             combined.extend_from_slice(&nonce_bytes);

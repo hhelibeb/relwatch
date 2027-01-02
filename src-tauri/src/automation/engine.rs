@@ -147,9 +147,11 @@ fn build_automation_job_input(
 }
 
 fn new_automation_session_key() -> String {
-    use rand::RngCore;
+    use rand::TryRng;
     let mut b = [0u8; 16];
-    rand::rngs::OsRng.fill_bytes(&mut b);
+    rand::rngs::SysRng
+        .try_fill_bytes(&mut b)
+        .expect("OS CSPRNG unavailable");
     b[6] = (b[6] & 0x0f) | 0x40;
     b[8] = (b[8] & 0x3f) | 0x80;
     format!(

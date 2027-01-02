@@ -120,11 +120,19 @@ fn sign_wbi_query(params: &HashMap<String, String>, mixin_key: &str, wts: i64) -
         .map(|(k, v)| format!("{}={}", encode_wbi_component(k), encode_wbi_component(v)))
         .collect();
     let base = base.join("&");
-    let w_rid = format!(
-        "{:x}",
-        md5::Md5::digest(format!("{}{}", base, mixin_key).as_bytes())
-    );
+    let w_rid = encode_lower_hex(&md5::Md5::digest(
+        format!("{}{}", base, mixin_key).as_bytes(),
+    ));
     format!("{}&w_rid={}", base, w_rid)
+}
+
+fn encode_lower_hex(bytes: &[u8]) -> String {
+    use std::fmt::Write as _;
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for &b in bytes {
+        let _ = write!(&mut out, "{b:02x}");
+    }
+    out
 }
 
 async fn bili_get(
@@ -215,7 +223,7 @@ fn hmac_sha256_hex(key: &[u8], msg: &[u8]) -> String {
     let inner_hash = Sha256::digest(&inner);
     let mut outer = opad.clone();
     outer.extend_from_slice(&inner_hash);
-    format!("{:x}", Sha256::digest(&outer))
+    encode_lower_hex(&Sha256::digest(&outer))
 }
 
 async fn fetch_bili_ticket(client: &reqwest::Client) -> Option<String> {

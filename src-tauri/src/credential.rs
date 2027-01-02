@@ -69,9 +69,9 @@ mod tests {
         let v1_encrypted = {
             let key = crate::crypto::test_v1_derive_key();
             let cipher = aes_gcm::Aes256Gcm::new_from_slice(&key).unwrap();
-            let nonce_bytes = rand::Rng::gen::<[u8; 12]>(&mut rand::thread_rng());
-            let nonce = aes_gcm::Nonce::from_slice(&nonce_bytes);
-            let ciphertext = cipher.encrypt(nonce, plain.as_bytes()).expect("encryption failure");
+            let nonce_bytes: [u8; 12] = rand::random();
+            let nonce = aes_gcm::Nonce::from(nonce_bytes);
+            let ciphertext = cipher.encrypt(&nonce, plain.as_bytes()).expect("encryption failure");
             let mut combined = Vec::with_capacity(12 + ciphertext.len());
             combined.extend_from_slice(&nonce_bytes);
             combined.extend_from_slice(&ciphertext);
